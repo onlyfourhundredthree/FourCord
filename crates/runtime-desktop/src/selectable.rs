@@ -70,7 +70,7 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
 }
 
 /// Copies the open page's selection to the clipboard, as Discord's
-/// `CopySelection` action does in its own views, whose key context Sunbird's
+/// `CopySelection` action does in its own views, whose key context FourCord's
 /// pages lack. Returns whether a selection was copied.
 ///
 /// # Safety

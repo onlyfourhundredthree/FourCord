@@ -1,4 +1,4 @@
-//! `sunbird.exe`, the Windows launcher, also `phoenix-inject [phoenix.dll] [--
+//! `fourcord.exe`, the Windows launcher, also `phoenix-inject [phoenix.dll] [--
 //! discord args]`.
 //!
 //! `Discord.exe` resolves its imports from System32 only (`DependentLoadFlags`
@@ -8,17 +8,17 @@
 //! code. Quit Discord first: a second instance hands off to the running one
 //! and exits.
 //!
-//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\Sunbird` with
+//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\FourCord` with
 //! Start Menu and Desktop shortcuts, and fetches the site's newest
 //! `phoenix.dll` there before each launch, replacing itself first when the
 //! site ships a newer launcher. Discord's own files stay untouched, so its
-//! updates never undo Sunbird. `--uninstall` removes both.
+//! updates never undo FourCord. `--uninstall` removes both.
 //!
-//! `--channel <stable|prerelease>`, or `SUNBIRD_CHANNEL`, saves the update
+//! `--channel <stable|prerelease>`, or `FOURCORD_CHANNEL`, saves the update
 //! channel in `launcher.conf` before the download, so an install whose
-//! prerelease won't start can go back to stable without Sunbird's settings.
+//! prerelease won't start can go back to stable without FourCord's settings.
 //!
-//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord Phoenix in
+//! `--discord <dir>`, or `FOURCORD_DISCORD`, starts the Discord Phoenix in
 //! `dir` (an install folder holding `app`, or the folder holding the
 //! executable). Installing saves it in `discord.txt`, which later starts
 //! follow. Without one saved, the launcher looks for Phoenix installs under
@@ -100,14 +100,14 @@ mod windows {
    }
 
    const LAUNCHER_ASSET: &str = if cfg!(target_arch = "aarch64") {
-      "sunbird-windows-aarch64.exe"
+      "fourcord-windows-aarch64.exe"
    } else {
-      "sunbird-windows-x86_64.exe"
+      "fourcord-windows-x86_64.exe"
    };
-   const SITE: &str = "https://assets.sunbird.tools";
+   const SITE: &str = "https://assets.fourcord.tools";
    /// The released launchers. Google Safe Browsing flagged the whole site for
    /// serving them unsigned, so GitHub serves them until they are signed.
-   const RELEASES: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download";
+   const RELEASES: &str = "https://github.com/fourcord-tools/fourcord/releases/latest/download";
    const LOADER_ASSET: &str = if cfg!(target_arch = "aarch64") {
       "phoenix-windows-aarch64.dll"
    } else {
@@ -185,13 +185,13 @@ mod windows {
       fn SendMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
    }
 
-   /// Where the site serves `version.json` and the loaders. `SUNBIRD_SITE`
+   /// Where the site serves `version.json` and the loaders. `FOURCORD_SITE`
    /// points it at a local server for testing; anything else must be https,
    /// since what it serves is loaded into Discord.
    fn site() -> misstep::Result<String> {
-      let site = env::var("SUNBIRD_SITE").unwrap_or_else(|_| SITE.to_owned());
+      let site = env::var("FOURCORD_SITE").unwrap_or_else(|_| SITE.to_owned());
       if !site_allowed(&site) {
-         misstep::bail!("SUNBIRD_SITE must be https:// or a localhost server, not {site}");
+         misstep::bail!("FOURCORD_SITE must be https:// or a localhost server, not {site}");
       }
       Ok(site.trim_end_matches('/').to_owned())
    }
@@ -417,14 +417,14 @@ mod windows {
    }
 
    /// Set for the launcher a self-update starts, so it doesn't update again.
-   const SELF_UPDATED: &str = "SUNBIRD_SELF_UPDATED";
+   const SELF_UPDATED: &str = "FOURCORD_SELF_UPDATED";
    /// Picks the update channel like `--channel`.
-   const CHANNEL_VAR: &str = "SUNBIRD_CHANNEL";
+   const CHANNEL_VAR: &str = "FOURCORD_CHANNEL";
    /// Picks the Discord install like `--discord`. Discord inherits it, so
    /// every restart through the launcher starts the same install.
-   const DISCORD_VAR: &str = "SUNBIRD_DISCORD";
+   const DISCORD_VAR: &str = "FOURCORD_DISCORD";
 
-   /// Where the launcher takes Sunbird from, as `crates/runtime/src/update.rs`
+   /// Where the launcher takes FourCord from, as `crates/runtime/src/update.rs`
    /// names them in `launcher.conf`.
    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
    enum Channel {
@@ -552,7 +552,7 @@ mod windows {
    }
 
    /// The folder holding Discord's executable: `--discord`'s, saved when this
-   /// run installs Sunbird, else `SUNBIRD_DISCORD`'s, else the saved one
+   /// run installs FourCord, else `FOURCORD_DISCORD`'s, else the saved one
    /// unless this run installs, else the only Phoenix install found or the
    /// one the user picks, which is saved. With none found, the one the user
    /// installs from the `wanted` channel's pins. `None` when the user closed a
@@ -903,9 +903,9 @@ mod windows {
    }
 
    /// Whether a self-update started this launcher, and the channel
-   /// `SUNBIRD_CHANNEL` asks for. Both are removed, so Discord and the
+   /// `FOURCORD_CHANNEL` asks for. Both are removed, so Discord and the
    /// launcher an in-app restart starts don't inherit them: that restart
-   /// follows a channel switched in Sunbird's settings since.
+   /// follows a channel switched in FourCord's settings since.
    fn take_env() -> (bool, Option<String>) {
       let self_updated = env::var_os(SELF_UPDATED).is_some();
       let channel = env::var(CHANNEL_VAR).ok().filter(|name| !name.is_empty());
@@ -1211,7 +1211,7 @@ mod windows {
       if !placed? {
          return Ok(None);
       }
-      // What Sunbird staged for the Discord this replaced.
+      // What FourCord staged for the Discord this replaced.
       let _ = fs::remove_dir_all(home.join("discord"));
       save_app(home, &app);
       if installed.is_some()
@@ -1278,10 +1278,10 @@ mod windows {
       // SAFETY: the launcher is single-threaded. Discord and its restart helper
       // inherit these settings with the rest of the environment.
       unsafe {
-         env::set_var("SUNBIRD_RESTART_EXE", launcher);
-         env::set_var("SUNBIRD_RESTART_ARGS", OsString::from_wide(&restart_args));
+         env::set_var("FOURCORD_RESTART_EXE", launcher);
+         env::set_var("FOURCORD_RESTART_ARGS", OsString::from_wide(&restart_args));
          if no_runtime {
-            env::set_var("SUNBIRD_GATE_ONLY", "1");
+            env::set_var("FOURCORD_GATE_ONLY", "1");
          }
       }
    }
@@ -1387,7 +1387,7 @@ mod windows {
 
    /// Copies this launcher into `home`, adds its shortcuts once, and brings
    /// the launcher and `phoenix.dll` up to the site's versions. A failed
-   /// update keeps what is already there, so Sunbird still starts offline.
+   /// update keeps what is already there, so FourCord still starts offline.
    /// `None` when a newer launcher took over the start. A loader from another
    /// channel than the one `asked` or saved is replaced even with updates off,
    /// and a Discord build in `app` the newest loader no longer runs on gets
@@ -1488,7 +1488,7 @@ mod windows {
    }
 
    /// The Discord build `site`'s newest loader is released with, when
-   /// `build`, the one this start runs, is older. Sunbird downloads that build
+   /// `build`, the one this start runs, is older. FourCord downloads that build
    /// in the background (`runtime-desktop/src/discord_update.rs`), and the
    /// start that installs it brings the loader too, so a new loader never runs
    /// on the Discord its release replaced. `None` offline or without a pin,
@@ -1503,9 +1503,9 @@ mod windows {
    /// Whether `dll` is a loader that downloads the pinned Discord by itself
    /// (`runtime-desktop/src/discord_update.rs`), and so may be kept until it
    /// has. An older one asks only once, so keeping it after that answer would
-   /// never update Sunbird again.
+   /// never update FourCord again.
    fn fetches_discord(dll: &Path) -> bool {
-      const MARK: &[u8] = b"sunbird-fetches-discord;";
+      const MARK: &[u8] = b"fourcord-fetches-discord;";
       fs::read(dll).is_ok_and(|bytes| bytes.windows(MARK.len()).any(|window| window == MARK))
    }
 
@@ -1581,7 +1581,7 @@ mod windows {
       Ok(())
    }
 
-   /// Whether `launcher.conf`, which Sunbird's settings write into its home
+   /// Whether `launcher.conf`, which FourCord's settings write into its home
    /// (`crates/runtime-desktop/src/config.rs`), leaves updates on.
    fn auto_update(local: &Path, app: &Path) -> bool {
       fs::read_to_string(conf_path(local, app)).map_or(true, |text| auto_update_in(&text))
@@ -1735,16 +1735,16 @@ mod windows {
 
       #[test]
       fn reads_listed_crcs() {
-         const EXE: &str = "sunbird-windows-x86_64.exe";
+         const EXE: &str = "fourcord-windows-x86_64.exe";
          const DLL: &str = "phoenix-windows-x86_64.dll";
          let manifest = "{\n  \"loader\": \"1\",\n  \"loader_crcs\": {\n    \
                          \"phoenix-windows-x86_64.dll\": 169525743\n  },\n  \
-                         \"launcher_crcs\": {\n    \"sunbird-linux.sh\": 7,\n    \
-                         \"sunbird-windows-x86_64.exe\": 3735928559\n  },\n  \"plugins\": {}\n}";
+                         \"launcher_crcs\": {\n    \"fourcord-linux.sh\": 7,\n    \
+                         \"fourcord-windows-x86_64.exe\": 3735928559\n  },\n  \"plugins\": {}\n}";
          assert_eq!(super::listed_crc(manifest, EXE), Some(0xDEAD_BEEF));
          assert_eq!(super::listed_crc(manifest, DLL), Some(169_525_743));
          assert_eq!(super::listed_crc("{\"loader\": \"1\"}", DLL), None);
-         assert_eq!(super::listed_crc("{\"sunbird-windows-x86_64.exe\": \"x\"}", EXE), None);
+         assert_eq!(super::listed_crc("{\"fourcord-windows-x86_64.exe\": \"x\"}", EXE), None);
       }
 
       #[test]
@@ -1755,10 +1755,10 @@ mod windows {
             Err(std::io::Error::other("HTTP 404")).context("fetching version.json")?;
             Ok(())
          }
-         let err = download().context("Sunbird couldn't download its files.").unwrap_err();
+         let err = download().context("FourCord couldn't download its files.").unwrap_err();
          assert_eq!(
             super::describe(&err),
-            "Sunbird couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
+            "FourCord couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
          );
          let bare: misstep::Report = std::io::Error::other("no context").into();
          assert_eq!(super::describe(&bare), "no context");
@@ -1777,16 +1777,16 @@ mod windows {
 
       #[test]
       fn replaces_a_file_through_old() {
-         let dir = std::env::temp_dir().join(format!("sunbird-replace-{}", std::process::id()));
+         let dir = std::env::temp_dir().join(format!("fourcord-replace-{}", std::process::id()));
          let _ = std::fs::remove_dir_all(&dir);
          std::fs::create_dir_all(&dir).unwrap();
-         let dest = dir.join("sunbird.exe");
-         let fresh = dir.join("sunbird.exe.1.new");
+         let dest = dir.join("fourcord.exe");
+         let fresh = dir.join("fourcord.exe.1.new");
          std::fs::write(&dest, "old").unwrap();
          std::fs::write(&fresh, "new").unwrap();
          super::replace(&dest, &fresh).unwrap();
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
-         assert!(!fresh.exists() && !dir.join("sunbird.exe.old").exists());
+         assert!(!fresh.exists() && !dir.join("fourcord.exe.old").exists());
          // Without a fresh file it fails, and the current one goes back.
          assert!(super::replace(&dest, &fresh).is_err());
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
@@ -1893,7 +1893,7 @@ mod windows {
       #[test]
       fn allows_https_or_localhost_sites() {
          for ok in [
-            "https://assets.sunbird.tools",
+            "https://assets.fourcord.tools",
             "http://127.0.0.1:8765",
             "http://localhost",
             "http://localhost/x",
@@ -1901,7 +1901,7 @@ mod windows {
             assert!(super::site_allowed(ok), "{ok}");
          }
          for bad in [
-            "http://assets.sunbird.tools",
+            "http://assets.fourcord.tools",
             "http://localhost.evil.com",
             "http://127.0.0.1.evil.com",
             "ftp://x",

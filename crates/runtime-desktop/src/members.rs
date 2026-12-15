@@ -229,9 +229,9 @@ impl Decorations {
       self.worker.get_or_init(|| {
          let (tx, rx) = mpsc::channel::<u64>();
          let name = match self.place {
-            Place::Members => "sunbird-members",
-            Place::Headers => "sunbird-headers",
-            Place::Channels => "sunbird-channels",
+            Place::Members => "fourcord-members",
+            Place::Headers => "fourcord-headers",
+            Place::Channels => "fourcord-channels",
          };
          let _ = std::thread::Builder::new()
             .name(name.to_owned())

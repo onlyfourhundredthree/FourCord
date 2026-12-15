@@ -337,8 +337,8 @@ unsafe fn fallback_icon() -> *mut c_void {
    unsafe { CopyIcon(LoadIconW(ptr::null_mut(), IDI_APPLICATION as *const u16)) }
 }
 
-/// Builds a crisp 32×32 ARGB Sunbird amber emblem icon for the system tray.
-unsafe fn create_sunbird_icon() -> *mut c_void {
+/// Builds a crisp 32×32 ARGB FourCord amber emblem icon for the system tray.
+unsafe fn create_fourcord_icon() -> *mut c_void {
    const SIZE: i32 = 32;
    #[expect(
       clippy::cast_possible_truncation,
@@ -382,7 +382,7 @@ unsafe fn create_sunbird_icon() -> *mut c_void {
             let pixel = if dist <= 5.5 {
                0xFFFF_F3B0 // warm bright core (BGRA: 0xAARRGGBB in little-endian u32)
             } else if dist <= 12.5 {
-               0xFFF5_9E0B // Sunbird amber
+               0xFFF5_9E0B // FourCord amber
             } else if dist <= 14.5 {
                0xFF1E_1F22 // dark Discord surface border
             } else {
@@ -518,7 +518,7 @@ fn run_tray_loop() {
          return;
       }
 
-      let icon = create_sunbird_icon();
+      let icon = create_fourcord_icon();
       if icon.is_null() {
          log::warn!("tray: could not create or copy a system icon");
          *tray() = Tray::Gone;
@@ -747,7 +747,7 @@ fn copy(text: &str) -> Result<(), Error> {
 fn open(target: &str) -> Result<(), Error> {
    let target = target.to_owned();
    std::thread::Builder::new()
-      .name("sunbird-open".to_owned())
+      .name("fourcord-open".to_owned())
       .spawn(move || {
          // The target is not logged: the DevTools URL carries the debug
          // shell's token.
@@ -961,7 +961,7 @@ fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
 /// `%LOCALAPPDATA%\FourCord\FourCord.exe`, or the launcher that started this
 /// Discord when it is an installed `FourCord.exe`.
 fn launcher() -> Option<PathBuf> {
-   let started = std::env::var_os("SUNBIRD_RESTART_EXE")
+   let started = std::env::var_os("FOURCORD_RESTART_EXE")
       .map(PathBuf::from)
       .filter(|path| {
          path.is_file()
@@ -987,8 +987,8 @@ fn set_autostart(mode: Autostart) -> Result<(), Error> {
 }
 
 /// Keeps `discord://` links on the launcher. Discord registers its own exe
-/// on every start, later than Sunbird starts, so a link clicked while Discord
-/// is closed would open it without Sunbird. Registrations naming another exe,
+/// on every start, later than FourCord starts, so a link clicked while Discord
+/// is closed would open it without FourCord. Registrations naming another exe,
 /// like the Electron client's, stay untouched.
 fn claim_links() -> Result<(), Error> {
    let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
@@ -1003,7 +1003,7 @@ fn claim_links() -> Result<(), Error> {
 
 /// Sends Discord's own start-at-login entry through the launcher. Discord's
 /// "open on startup" switch writes a Run value naming its exe, which starts it
-/// at login without Sunbird, behind the access gate. Where Sunbird's own entry
+/// at login without FourCord, behind the access gate. Where FourCord's own entry
 /// exists the value is deleted instead, so login never starts Discord twice.
 fn claim_startup() -> Result<(), Error> {
    let launcher = installed_launcher()?.display().to_string();
@@ -1076,7 +1076,7 @@ fn spawn_watch(
       }
    };
    thread::Builder::new()
-      .name(format!("sunbird-{}", what.replace(' ', "-")))
+      .name(format!("fourcord-{}", what.replace(' ', "-")))
       .spawn(watch)
       .map(drop)
       .map_err(|err| {
@@ -1303,7 +1303,7 @@ impl DesktopHost for Host {
 
 /// Toast notifications through the Windows Runtime, for what tray balloons
 /// can't show: buttons, and a progress bar updated in place. Windows shows
-/// toasts only for a registered app id, so Sunbird registers its own under
+/// toasts only for a registered app id, so FourCord registers its own under
 /// `HKCU\Software\Classes\AppUserModelId`, and a press reaches the toast's
 /// `Activated` event while Discord runs. The interfaces are called through
 /// their vtables, in the slot order of the Windows SDK's
@@ -1762,7 +1762,7 @@ mod toast {
    /// the caller's thread never joins an apartment it didn't ask for.
    fn isolated(work: impl FnOnce() -> Option<()> + Send + 'static) -> bool {
       thread::Builder::new()
-         .name("sunbird-toast".to_owned())
+         .name("fourcord-toast".to_owned())
          .spawn(move || {
             // SAFETY: initializes this new thread, which nothing else uses.
             let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };

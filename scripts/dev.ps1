@@ -81,9 +81,9 @@ function Get-DebugHeaders {
    # The loader writes the token under the running install's data folder:
    # DiscordPhoenix for the official install, <channel>\phoenix for a Discord
    # channel install. Take the most recently written, which is the live one.
-   $roots = @("DiscordPhoenix\sunbird")
+   $roots = @("DiscordPhoenix\fourcord")
    foreach ($ch in 'Discord', 'DiscordCanary', 'DiscordPTB', 'DiscordDevelopment') {
-      $roots += "$ch\phoenix\sunbird"
+      $roots += "$ch\phoenix\fourcord"
    }
    $tokenFile = $roots |
       ForEach-Object { Join-Path $env:LOCALAPPDATA "$_\debug-shell-token" } |
@@ -91,7 +91,7 @@ function Get-DebugHeaders {
       Sort-Object { (Get-Item $_).LastWriteTime } -Descending |
       Select-Object -First 1
    if (-not $tokenFile) { return @{} }
-   @{ "X-Sunbird-Token" = (Get-Content $tokenFile -Raw).Trim() }
+   @{ "X-FourCord-Token" = (Get-Content $tokenFile -Raw).Trim() }
 }
 
 function Invoke-DebugGet([string]$Path) {
@@ -130,7 +130,7 @@ if ($Health) {
    exit 0
 }
 if ($ResetOnboarding) {
-   $conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\launcher.conf"
+   $conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\fourcord\launcher.conf"
    Remove-Item $conf -ErrorAction SilentlyContinue
    Write-Host "Removed $conf"
    if (-not $Desktop) { exit 0 }
@@ -203,7 +203,7 @@ if ($HotReload) {
 # the installed plugins. Only the current patch set counts, so an upload after
 # review can't swap in a binary nobody read.
 if ($Change) {
-   $review = "https://review.sunbird.tools/changes/sunbird-tools%2Fsunbird~$Change"
+   $review = "https://review.fourcord.tools/changes/fourcord-tools%2Ffourcord~$Change"
    # Gerrit prefixes its JSON with )]}' against script inclusion.
    $info = (Invoke-WebRequest "$review`?o=CURRENT_REVISION" -UseBasicParsing).Content.Substring(4) | ConvertFrom-Json
    $sha = $info.current_revision
@@ -227,7 +227,7 @@ if ($Change) {
       Where-Object { $_.Path -like "*DiscordPhoenix*" } |
       Stop-Process -Force
    Start-Sleep -Milliseconds 500
-   $env:SUNBIRD_DEVTOOLS = "1"
+   $env:FOURCORD_DEVTOOLS = "1"
    & (Join-Path $outDir "phoenix-inject.exe") (Join-Path $outDir "phoenix.dll")
    exit $LASTEXITCODE
 }
@@ -278,7 +278,7 @@ if ($Desktop) {
       $env:ESBUILD = Find-Esbuild
       node web/tools/bundle-plugins.ts
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\plugins"
+      $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\fourcord\plugins"
       New-Item -ItemType Directory -Force $pluginDir | Out-Null
       (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
          Where-Object { $_.name -ne "example" } |
@@ -293,7 +293,7 @@ if ($Desktop) {
          $injectArgs = @()
          if ($NoRuntime) { $injectArgs += "--no-runtime" }
          # The debug shell otherwise waits for DevTools to open; -Eval and friends need it.
-         $env:SUNBIRD_DEVTOOLS = "1"
+         $env:FOURCORD_DEVTOOLS = "1"
          $injectArgs += (Join-Path $outDir "phoenix.dll")
          & (Join-Path $outDir "phoenix-inject.exe") @injectArgs
          exit $LASTEXITCODE

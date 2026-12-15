@@ -1,14 +1,10 @@
-//! Desktop UI host primitives for Phoenix (Windows / macOS / Linux).
+//! Desktop UI host primitives for Phoenix (Windows).
 //!
 //! Desktop Phoenix renders natively in Rust with GPUI rather than Android's
 //! serialized UI-op bridge (`phoenix-ui-mobile`). This crate owns the
 //! desktop-side UI interactions: clipboard, opening URLs, the system tray,
 //! native notifications, and the `DevTools` page served over localhost.
-//!
-//! Each OS implements `DesktopHost`; everything above it is shared here.
 
-#[cfg(target_os = "linux")] mod linux;
-#[cfg(target_os = "macos")] mod macos;
 #[cfg(windows)] mod webview;
 #[cfg(windows)] pub use webview::alt_gr_down;
 #[cfg(windows)] mod windows;
@@ -25,10 +21,6 @@ use std::{
    },
 };
 
-#[cfg(target_os = "linux")] use linux::Host as Os;
-#[cfg(target_os = "macos")] use macos::Host as Os;
-#[cfg(target_os = "macos")] pub use macos::input;
-#[cfg(target_os = "macos")] pub use macos::redraw_windows;
 #[cfg(windows)] use windows::Host as Os;
 
 /// Self-contained HTML/JS/CSS companion dashboard for Desktop settings,
@@ -57,10 +49,7 @@ pub struct TrayConfig {
 
 /// What the tray menu offers, the same on every OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-   not(any(windows, target_os = "linux", target_os = "macos")),
-   allow(dead_code, reason = "no tray backend on this target")
-)]
+#[cfg_attr(not(windows), allow(dead_code, reason = "no tray backend on this target"))]
 enum TrayAction {
    OpenDevtools,
    ReloadAll,
@@ -73,7 +62,7 @@ enum TrayAction {
 impl TrayAction {
    /// The menu in order, `None` for a separator.
    #[cfg_attr(
-      not(any(target_os = "linux", target_os = "macos", test)),
+      not(test),
       expect(
          dead_code,
          reason = "the Windows menu has its own labels with hotkey hints"
@@ -92,7 +81,7 @@ impl TrayAction {
    ];
 
    #[cfg_attr(
-      not(any(target_os = "linux", target_os = "macos", test)),
+      not(test),
       expect(
          dead_code,
          reason = "the Windows menu has its own labels with hotkey hints"
@@ -109,10 +98,7 @@ impl TrayAction {
       }
    }
 
-   #[cfg_attr(
-      not(any(windows, target_os = "linux", target_os = "macos")),
-      allow(dead_code, reason = "no tray backend on this target")
-   )]
+   #[cfg_attr(not(windows), allow(dead_code, reason = "no tray backend on this target"))]
    fn run(self) {
       let Some(config) = config() else {
          return;
@@ -139,7 +125,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("Sunbird", &format!("Copied {url}"));
+               Os::notify("FourCord", &format!("Copied {url}"));
             }
          },
          Self::OpenPlugins => {
@@ -153,7 +139,7 @@ impl TrayAction {
 }
 
 /// What the OS's notifications can show beyond a title and body. Whatever is
-/// missing falls back to Sunbird's own pages.
+/// missing falls back to FourCord's own pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NotifyCaps {
    /// Buttons, whose presses reach [`set_notification_handler`]'s handler.
@@ -238,8 +224,8 @@ trait DesktopHost {
       false
    }
 
-   /// The installed Sunbird launcher that starts Discord with the loader:
-   /// `sunbird.exe`, the Linux `sunbird` script, or `Sunbird.app`.
+   /// The installed FourCord launcher that starts Discord with the loader:
+   /// `fourcord.exe`, the Linux `fourcord` script, or `FourCord.app`.
    fn launcher() -> Option<PathBuf> {
       None
    }
@@ -261,10 +247,10 @@ trait DesktopHost {
    }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(windows))]
 struct Os;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(windows))]
 impl DesktopHost for Os {}
 
 static CONFIG: OnceLock<TrayConfig> = OnceLock::new();
@@ -279,13 +265,8 @@ pub fn start_tray(config: TrayConfig) {
    Os::start_tray();
 }
 
-/// The `DevTools` shortcut as Sunbird's pages name it: Command on macOS, where
-/// Control-Shift-X would be out of place, Control elsewhere.
-pub const DEVTOOLS_SHORTCUT: &str = if cfg!(target_os = "macos") {
-   "Cmd+Shift+X"
-} else {
-   "Ctrl+Shift+X"
-};
+/// The `DevTools` shortcut as FourCord's pages name it.
+pub const DEVTOOLS_SHORTCUT: &str = "Ctrl+Shift+X";
 
 /// A letter or digit pressed with Control or Alt while Discord's main window
 /// is focused.
@@ -307,7 +288,7 @@ pub fn set_shortcut_handler(handler: fn(Shortcut) -> bool) {
    let _ = SHORTCUT_HANDLER.set(handler);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 fn take_shortcut(shortcut: Shortcut) -> bool {
    SHORTCUT_HANDLER
       .get()
@@ -326,7 +307,7 @@ pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)
 }
 
-/// Opens the Sunbird `DevTools` / Runtime Console in the default browser
+/// Opens the FourCord `DevTools` / Runtime Console in the default browser
 /// ([`DEVTOOLS_SHORTCUT`] while Discord Phoenix is focused).
 pub fn open_devtools() {
    if let Some(config) = config() {
@@ -356,12 +337,12 @@ pub struct Pick {
 
 impl Pick {
    pub const PLUGIN: Self = Self {
-      title:      "Install Sunbird Plugin (.js, .wasm)",
-      label:      "Sunbird Plugins",
+      title:      "Install FourCord Plugin (.js, .wasm)",
+      label:      "FourCord Plugins",
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import Sunbird Theme (.css, .json)",
+      title:      "Import FourCord Theme (.css, .json)",
       label:      "Themes",
       extensions: &["css", "json"],
    };
@@ -374,11 +355,8 @@ impl Pick {
 
    /// `*.js`-style patterns for the extensions.
    #[cfg_attr(
-      not(any(target_os = "linux", windows)),
-      expect(
-         dead_code,
-         reason = "only the Linux and Windows pickers take glob patterns"
-      )
+      not(windows),
+      expect(dead_code, reason = "only the Windows picker takes glob patterns")
    )]
    fn patterns(&self) -> Vec<String> {
       if self.extensions.is_empty() {
@@ -443,23 +421,23 @@ pub fn confirm(title: &str, body: &str) -> bool {
    Os::confirm(title, body)
 }
 
-/// The installed Sunbird launcher, when there is one.
+/// The installed FourCord launcher, when there is one.
 #[must_use]
 pub fn launcher() -> Option<PathBuf> {
    Os::launcher()
 }
 
-/// Adds or removes the OS entry that starts Sunbird's launcher at login.
+/// Adds or removes the OS entry that starts FourCord's launcher at login.
 pub fn set_autostart(mode: Autostart) -> Result<(), Error> {
    Os::set_autostart(mode)
 }
 
-/// Makes `discord://` links open Discord with Sunbird.
+/// Makes `discord://` links open Discord with FourCord.
 pub fn claim_links() -> Result<(), Error> {
    Os::claim_links()
 }
 
-/// Makes Discord's own "open on startup" switch start Discord with Sunbird.
+/// Makes Discord's own "open on startup" switch start Discord with FourCord.
 pub fn claim_startup() -> Result<(), Error> {
    Os::claim_startup()
 }
@@ -474,7 +452,7 @@ pub fn set_notification_handler(handler: fn(&str, &str)) {
 
 /// Hands a press to the handler off the thread the OS delivered it on.
 #[cfg_attr(
-   not(any(windows, target_os = "linux")),
+   not(windows),
    expect(dead_code, reason = "no backend with buttons on this target")
 )]
 fn pressed(tag: &str, button: &str) {
@@ -482,7 +460,7 @@ fn pressed(tag: &str, button: &str) {
    if let Some(&handler) = NOTIFICATION_HANDLER.get() {
       let (tag, button) = (tag.to_owned(), button.to_owned());
       let _ = std::thread::Builder::new()
-         .name("sunbird-notification".to_owned())
+         .name("fourcord-notification".to_owned())
          .spawn(move || handler(&tag, &button));
    }
 }
@@ -511,7 +489,7 @@ pub fn progress(progress: &Progress<'_>) -> bool {
 pub fn toast(message: &str) {
    log::info!("[toast] {message}");
    if !in_app(message, None) {
-      Os::notify("Sunbird", message);
+      Os::notify("FourCord", message);
    }
 }
 
@@ -527,7 +505,7 @@ pub fn notify(title: &str, body: Option<&str>) {
       _ => {
          log::info!("[notify] {title}");
          if !in_app(title, None) {
-            Os::notify("Sunbird", title);
+            Os::notify("FourCord", title);
          }
       },
    }
@@ -555,7 +533,7 @@ mod tests {
 
    #[test]
    fn dashboard_html_is_embedded() {
-      assert!(DASHBOARD_HTML.contains("<title>Sunbird"));
+      assert!(DASHBOARD_HTML.contains("<title>FourCord"));
       assert!(DASHBOARD_HTML.contains("/eval"));
       assert!(DASHBOARD_HTML.contains("/logs"));
    }

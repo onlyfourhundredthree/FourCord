@@ -64,7 +64,7 @@ pub(super) fn render_tab(
    let mut buttons = b.h_row(6.0, false);
    buttons = b.push_button(
       buttons,
-      "sunbird-catalog-add-repo",
+      "fourcord-catalog-add-repo",
       "+ Repository",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -72,7 +72,7 @@ pub(super) fn render_tab(
    );
    buttons = b.push_button(
       buttons,
-      "sunbird-catalog-refresh",
+      "fourcord-catalog-refresh",
       "Refresh",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -130,7 +130,7 @@ pub(super) fn render_tab(
 /// Adds the Hide Installed tick box to `row`, or on a build without
 /// Discord's `Checkbox` a button that does the same.
 fn hide_installed(b: &Builder, row: RawDiv, installed: Installed) -> RawDiv {
-   const ID: &str = "sunbird-catalog-hide-installed";
+   const ID: &str = "fourcord-catalog-hide-installed";
    let (hidden, press) = match installed {
       Installed::Shown => (false, Action::SetCatalogInstalled(Installed::Hidden)),
       Installed::Hidden => (true, Action::SetCatalogInstalled(Installed::Shown)),
@@ -177,7 +177,7 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
             message,
             b.text_block(
                "Fetching catalog...",
-               "Loading official plugins from assets.sunbird.tools.",
+               "Loading official plugins from assets.fourcord.tools.",
             ),
          );
          (b.push_div(root, message), Vec::new())
@@ -187,7 +187,7 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
          message = b.push_div(
             message,
             b.action_row(
-               "sunbird-catalog-retry",
+               "fourcord-catalog-retry",
                "Could not reach catalog",
                &err,
                "Retry",
@@ -248,7 +248,7 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
       row = b.push_div(row, text);
       row = b.push_button(
          row,
-         &format!("sunbird-repo-remove-{index}"),
+         &format!("fourcord-repo-remove-{index}"),
          "Remove",
          BtnVariant::Critical,
          BtnSize::Small,
@@ -299,7 +299,7 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    if item.platform.supported() {
       controls = b.push_button(
          controls,
-         &format!("sunbird-cat-{}", item.name),
+         &format!("fourcord-cat-{}", item.name),
          if installed { "Reinstall" } else { "Install" },
          variant,
          BtnSize::Small,

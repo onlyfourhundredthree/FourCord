@@ -102,11 +102,11 @@ static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
 /// from the resolved active mode's palette.
 static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
-/// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
+/// Lock-free cached `FourCordPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
 static PALETTE_CACHE: [AtomicU32; 9] = {
-   let d = SunbirdPalette::DEFAULT.to_rgba_words();
+   let d = FourCordPalette::DEFAULT.to_rgba_words();
    [
       AtomicU32::new(d[0]),
       AtomicU32::new(d[1]),
@@ -237,7 +237,7 @@ struct BaseSnapshot {
    /// Detected dark/light mode of Discord's base theme.
    base_mode:              ThemeMode,
    /// Discord's original `Option<GradientTheme>` discriminant byte so clearing
-   /// a Sunbird theme restores Nitro gradients cleanly.
+   /// a FourCord theme restores Nitro gradients cleanly.
    orig_gradient_tag:      u8,
    /// Discord's original static (`tag == 0`) `SemanticColors` pointer when the
    /// base theme was static, restored on clear so Discord's own pointer is back.
@@ -256,11 +256,11 @@ struct ThemeState {
    /// stack.
    ephemeral_active:  bool,
    base:              Option<BaseSnapshot>,
-   /// Whether the currently installed `ManaTheme` global is a Sunbird-patched
+   /// Whether the currently installed `ManaTheme` global is a FourCord-patched
    /// copy (so a no-op clear does not overwrite an unmodified Nitro gradient).
    patched_installed: bool,
    /// Most recently installed `SemanticColors` bytes (themed or base), for
-   /// live token inspection and Sunbird UI chrome.
+   /// live token inspection and FourCord UI chrome.
    active_colors:     Option<AlignedBuf>,
    active_mode:       ThemeMode,
    /// Fixed rotating ring of 8-byte-aligned owned `SemanticColors` buffers
@@ -352,7 +352,7 @@ fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
       return false;
    };
    let offset = slot as usize - table.as_mut_ptr() as usize;
-   if lookup_token_mut(get_mut, &mut table, "__sunbird_nonexistent_token__").is_some() {
+   if lookup_token_mut(get_mut, &mut table, "__fourcord_nonexistent_token__").is_some() {
       return false;
    }
    // SAFETY: `lookup_token_mut` verified `slot` is 4-aligned and inside `table`.
@@ -591,7 +591,7 @@ fn publish_watch(gen_id: u64, next: Option<WatchedTheme>) {
    if should_spawn
       && !WATCHER_STARTED.swap(true, Ordering::AcqRel)
       && let Err(err) = std::thread::Builder::new()
-         .name("sunbird-theme-watch".to_owned())
+         .name("fourcord-theme-watch".to_owned())
          .spawn(watch_loop)
    {
       WATCHER_STARTED.store(false, Ordering::Release);
@@ -881,7 +881,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
       let (home, mut cfg) = {
          let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
+            return Err("fourcord home directory is not initialized".to_owned());
          };
          (home, state.config.clone())
       };
@@ -964,7 +964,7 @@ pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
    let recolor = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       if state.home.is_none() {
-         return Err("sunbird home directory is not initialized".to_owned());
+         return Err("fourcord home directory is not initialized".to_owned());
       }
       if picked.is_empty() {
          state.config.settings.remove(file);
@@ -1098,10 +1098,10 @@ pub fn radius_scale() -> Option<f32> {
    val.is_finite().then_some(val)
 }
 
-/// Live semantic colors for Sunbird's own GPUI chrome (settings cards,
+/// Live semantic colors for FourCord's own GPUI chrome (settings cards,
 /// dividers, modals, code blocks, and notification banners).
 #[derive(Clone, Copy, Debug)]
-pub struct SunbirdPalette {
+pub struct FourCordPalette {
    pub bg_surface: Color,
    pub bg_code:    Color,
    pub border:     Color,
@@ -1114,7 +1114,7 @@ pub struct SunbirdPalette {
    pub icon:       Color,
 }
 
-impl SunbirdPalette {
+impl FourCordPalette {
    const DEFAULT: Self = Self {
       bg_surface: Color::rgb(0x2B, 0x2D, 0x31),
       bg_code:    Color::rgb(0x12, 0x14, 0x1A),
@@ -1142,7 +1142,7 @@ impl SunbirdPalette {
    }
 }
 
-impl Default for SunbirdPalette {
+impl Default for FourCordPalette {
    fn default() -> Self {
       Self::DEFAULT
    }
@@ -1165,11 +1165,11 @@ pub const fn color_to_argb(color: Color) -> u32 {
       | (color.b as u32)
 }
 
-/// Lock-free read of Sunbird's cached live UI palette (zero mutex or `get_mut`
+/// Lock-free read of FourCord's cached live UI palette (zero mutex or `get_mut`
 /// work on the render thread).
 #[must_use]
-pub fn sunbird_palette() -> SunbirdPalette {
-   SunbirdPalette {
+pub fn fourcord_palette() -> FourCordPalette {
+   FourCordPalette {
       bg_surface: Color::from_rgba_u32(PALETTE_CACHE[0].load(Ordering::Relaxed)),
       bg_code:    Color::from_rgba_u32(PALETTE_CACHE[1].load(Ordering::Relaxed)),
       border:     Color::from_rgba_u32(PALETTE_CACHE[2].load(Ordering::Relaxed)),
@@ -1182,14 +1182,14 @@ pub fn sunbird_palette() -> SunbirdPalette {
    }
 }
 
-fn store_palette_cache(pal: SunbirdPalette) {
+fn store_palette_cache(pal: FourCordPalette) {
    for (slot, word) in PALETTE_CACHE.iter().zip(pal.to_rgba_words()) {
       slot.store(word, Ordering::Relaxed);
    }
 }
 
 fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
-   let fallback = SunbirdPalette::default();
+   let fallback = FourCordPalette::default();
    let mut table = colors.clone();
    let mut pick = |names: &[&str], default: Color| -> Color {
       for name in names {
@@ -1200,7 +1200,7 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
       }
       default
    };
-   store_palette_cache(SunbirdPalette {
+   store_palette_cache(FourCordPalette {
       bg_surface: pick(
          &["background-surface-high", "background-base-lower"],
          fallback.bg_surface,
@@ -1474,7 +1474,7 @@ unsafe extern "C" fn set_global_detour(app: *mut c_void, incoming: *mut u8) {
 
 /// Discord's theme setters store a window's own `ManaTheme` here instead of
 /// installing it with `set_global` while that window draws, and the window
-/// then draws with it, so it gets the Sunbird theme too.
+/// then draws with it, so it gets the FourCord theme too.
 unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_void) {
    let mut orig = ORIG_POOL_SET.load(Ordering::Acquire);
    while orig == 0 {
@@ -1496,7 +1496,7 @@ unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_v
    unsafe { std::mem::transmute::<usize, PoolSetFn>(orig)(index, theme, app) };
 }
 
-/// Replaces the `ManaTheme` at `theme` with a copy carrying the active Sunbird
+/// Replaces the `ManaTheme` at `theme` with a copy carrying the active FourCord
 /// colors, the way [`handle_set_global`] does for the global.
 fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
    // SAFETY: `pool_set` takes an owned `hooks.size`-byte `ManaTheme` by pointer.
@@ -1509,7 +1509,7 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
    };
    let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
    // A window's theme cloned from one patched here or by `set_global` holds
-   // Sunbird's colors, so Discord's own come from the global's snapshot.
+   // FourCord's colors, so Discord's own come from the global's snapshot.
    let (base, base_mode) = match &state.base {
       Some(base) if is_own_color_ptr(hooks, &state, incoming) => {
          (base.colors.clone(), base.base_mode)
@@ -1552,7 +1552,7 @@ fn valid_theme_ref(hooks: &Hooks, incoming: &[u8]) -> bool {
    }
 }
 
-/// Returns whether `incoming`'s `colors_ref` points to one of Sunbird's own
+/// Returns whether `incoming`'s `colors_ref` points to one of FourCord's own
 /// published `color_ring` slots (or `dummy_colors`), which happens when
 /// Discord clones the currently installed `ManaTheme` to update a non-color
 /// field and passes it back through `set_global`.
@@ -1585,7 +1585,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
          let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          state.active_colors = None;
          state.patched_installed = false;
-         store_palette_cache(SunbirdPalette::default());
+         store_palette_cache(FourCordPalette::default());
          sync_radius_scale(None);
          state.base.take()
       };
@@ -2133,7 +2133,7 @@ pub(crate) mod tests {
    fn hot_reload_reapplies_edits_and_survives_malformed_file() {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       reset_for_test();
-      let tmp = std::env::temp_dir().join(format!("sunbird-watch-test-{}", std::process::id()));
+      let tmp = std::env::temp_dir().join(format!("fourcord-watch-test-{}", std::process::id()));
       let themes_dir = tmp.join("themes");
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
@@ -2185,7 +2185,7 @@ pub(crate) mod tests {
    fn metadata_poll_detects_edit_without_reading_when_unchanged() {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       reset_for_test();
-      let tmp = std::env::temp_dir().join(format!("sunbird-poll-test-{}", std::process::id()));
+      let tmp = std::env::temp_dir().join(format!("fourcord-poll-test-{}", std::process::id()));
       let themes_dir = tmp.join("themes");
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
@@ -2226,7 +2226,7 @@ pub(crate) mod tests {
    fn quick_css_persists_and_layers_over_active_theme() {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       reset_for_test();
-      let tmp = std::env::temp_dir().join(format!("sunbird-qcss-test-{}", std::process::id()));
+      let tmp = std::env::temp_dir().join(format!("fourcord-qcss-test-{}", std::process::id()));
       let themes_dir = tmp.join("themes");
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
@@ -2275,7 +2275,7 @@ pub(crate) mod tests {
    fn hidden_saved_theme_stays_off_and_in_themes_json() {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       reset_for_test();
-      let tmp = std::env::temp_dir().join(format!("sunbird-gate-test-{}", std::process::id()));
+      let tmp = std::env::temp_dir().join(format!("fourcord-gate-test-{}", std::process::id()));
       let themes_dir = tmp.join("themes");
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
@@ -2321,7 +2321,7 @@ pub(crate) mod tests {
    fn writes_at_once_all_stay_in_themes_json() {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       reset_for_test();
-      let tmp = std::env::temp_dir().join(format!("sunbird-persist-test-{}", std::process::id()));
+      let tmp = std::env::temp_dir().join(format!("fourcord-persist-test-{}", std::process::id()));
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(tmp.join("themes")).expect("create temp themes dir");
       load_persisted(&tmp);

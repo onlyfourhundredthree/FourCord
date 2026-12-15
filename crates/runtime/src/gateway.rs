@@ -155,7 +155,7 @@ struct Queued {
 
 /// The key [`mark`] puts first in an injected frame's payload. Discord never
 /// sends it, so a payload carrying it is ours whatever else it holds.
-const MARK: &str = "\"sunbird_queued\":";
+const MARK: &str = "\"fourcord_queued\":";
 
 /// `data` with the queued entry's id as its first key, so [`marked`] can tell
 /// the injected frame from a real event with the same payload.
@@ -1052,12 +1052,12 @@ mod tests {
 
    #[test]
    fn mark_round_trips_and_leaves_real_payloads_unmarked() {
-      assert_eq!(mark(7, r#"{"id":"1"}"#).as_deref(), Some(r#"{"sunbird_queued":7,"id":"1"}"#));
-      assert_eq!(mark(7, " {} ").as_deref(), Some(r#"{"sunbird_queued":7}"#));
+      assert_eq!(mark(7, r#"{"id":"1"}"#).as_deref(), Some(r#"{"fourcord_queued":7,"id":"1"}"#));
+      assert_eq!(mark(7, " {} ").as_deref(), Some(r#"{"fourcord_queued":7}"#));
       assert_eq!(mark(7, "[]"), None);
       assert_eq!(marked(&mark(42, r#"{"id":"1"}"#).unwrap()), Some(42));
       assert_eq!(marked(&mark(42, "{}").unwrap()), Some(42));
-      assert_eq!(marked(r#"{"id":"1","sunbird_queued":3}"#), None);
+      assert_eq!(marked(r#"{"id":"1","fourcord_queued":3}"#), None);
    }
 
    #[test]

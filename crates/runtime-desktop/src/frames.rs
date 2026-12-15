@@ -270,7 +270,7 @@ mod imp {
          return;
       }
       let spawned = std::thread::Builder::new()
-         .name("sunbird-window-frames".to_owned())
+         .name("fourcord-window-frames".to_owned())
          .spawn(|| {
             loop {
                if !ANIMATING.load(Ordering::Acquire) {

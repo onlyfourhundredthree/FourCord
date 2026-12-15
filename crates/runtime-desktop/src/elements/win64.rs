@@ -12,10 +12,10 @@ use super::Call;
 
 unsafe extern "C-unwind" {
    /// Entered by a hook's detour with its `fn(&Call) -> usize` in `rax`.
-   #[link_name = "sunbird_elements_enter"]
+   #[link_name = "fourcord_elements_enter"]
    pub fn enter();
-   #[link_name = "sunbird_elements_forward"]
-   fn sunbird_elements_forward(target: unsafe extern "C" fn(), call: &Call) -> usize;
+   #[link_name = "fourcord_elements_forward"]
+   fn fourcord_elements_forward(target: unsafe extern "C" fn(), call: &Call) -> usize;
 }
 
 /// Calls `target` with the places of `call`.
@@ -24,18 +24,18 @@ unsafe extern "C-unwind" {
 /// `target` takes what `call` holds, in at most eight places.
 pub unsafe fn forward(target: unsafe extern "C" fn(), call: &Call) -> usize {
    // SAFETY: forwarded from the caller.
-   unsafe { sunbird_elements_forward(target, call) }
+   unsafe { fourcord_elements_forward(target, call) }
 }
 
 // `Call` is `#[repr(C)]`: `x` at 0, `d` at 0x40. A caller's place `n` is at
 // `rsp + 8 + 8 * n` on entry, under the return address.
 std::arch::global_asm!(
    ".text",
-   ".globl sunbird_elements_enter",
-   ".def sunbird_elements_enter; .scl 2; .type 32; .endef",
+   ".globl fourcord_elements_enter",
+   ".def fourcord_elements_enter; .scl 2; .type 32; .endef",
    ".p2align 4",
-   ".seh_proc sunbird_elements_enter",
-   "sunbird_elements_enter:",
+   ".seh_proc fourcord_elements_enter",
+   "fourcord_elements_enter:",
    // Home space, then the `Call`, keeping `rsp` 16-byte aligned for the call.
    "sub rsp, 0x88",
    ".seh_stackalloc 0x88",
@@ -62,11 +62,11 @@ std::arch::global_asm!(
    "ret",
    ".seh_endproc",
    "",
-   ".globl sunbird_elements_forward",
-   ".def sunbird_elements_forward; .scl 2; .type 32; .endef",
+   ".globl fourcord_elements_forward",
+   ".def fourcord_elements_forward; .scl 2; .type 32; .endef",
    ".p2align 4",
-   ".seh_proc sunbird_elements_forward",
-   "sunbird_elements_forward:",
+   ".seh_proc fourcord_elements_forward",
+   "fourcord_elements_forward:",
    // Home space and places four to seven, aligned for the call.
    "sub rsp, 0x48",
    ".seh_stackalloc 0x48",

@@ -19,14 +19,14 @@ use crate::{
 };
 
 const ORIGINS: [&str; 2] = [
-   "https://plugins.sunbird.tools",
-   "https://sunbird-tools.github.io/plugins",
+   "https://plugins.fourcord.tools",
+   "https://fourcord-tools.github.io/plugins",
 ];
 
 #[derive(Deserialize)]
 struct Index {
    schema:  u32,
-   #[serde(rename = "min-sunbird")]
+   #[serde(rename = "min-fourcord")]
    minimum: String,
    plugins: Vec<Entry>,
 }
@@ -38,7 +38,7 @@ struct Entry {
    version: Version,
    sha256:  String,
    crc32:   u32,
-   #[serde(rename = "min-sunbird")]
+   #[serde(rename = "min-fourcord")]
    minimum: Option<String>,
 }
 
@@ -131,7 +131,7 @@ mod tests {
          )
       };
       let valid = format!(
-         r#"{{"schema":1,"min-sunbird":"2026.12.06.2239","plugins":[{},{}]}}"#,
+         r#"{{"schema":1,"min-fourcord":"2026.12.06.2239","plugins":[{},{}]}}"#,
          data("1.10.0"),
          data("1.9.0")
       );
@@ -151,7 +151,7 @@ mod tests {
       }
       let stricter = valid.replacen(
          r#""version":"1.10.0""#,
-         r#""version":"1.10.0","min-sunbird":"2026.12.07.0000""#,
+         r#""version":"1.10.0","min-fourcord":"2026.12.07.0000""#,
          1,
       );
       let compatible = parse(stricter.as_bytes(), ORIGINS[0], loader).expect("release history");

@@ -47,7 +47,7 @@ use crate::{
    js,
    mana_theme::{
       color_to_hsla,
-      sunbird_palette,
+      fourcord_palette,
    },
    modal,
 };
@@ -277,7 +277,7 @@ fn decorate(sret: *mut RawAnyElement) {
 /// A button as wide as a server's icon, its label small and centered on the
 /// surface the server list's own controls use.
 fn pill(button: &Button) -> Option<RawDiv> {
-   let palette = sunbird_palette();
+   let palette = fourcord_palette();
    let mut pill = h_row(0.0, false)?;
    style_div(&mut pill, |s| {
       s.length(s.at.size[0], gpui_px(BUTTON_PX));
@@ -291,7 +291,7 @@ fn pill(button: &Button) -> Option<RawDiv> {
    #[cfg(all(windows, x86_desktop))]
    gpui::hover_background(
       &mut pill,
-      &format!("sunbird-server-list-button-{}", button.id),
+      &format!("fourcord-server-list-button-{}", button.id),
       color_to_hsla(palette.bg_surface.mix(palette.text, 0.10), None),
    );
    let mut label = raw_div()?;
@@ -360,7 +360,7 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
    }
    let (tx, rx) = mpsc::channel::<u64>();
    let spawned = std::thread::Builder::new()
-      .name("sunbird-server-list".to_owned())
+      .name("fourcord-server-list".to_owned())
       .spawn(move || {
          while let Ok(id) = rx.recv() {
             if id & phoenix_runtime::wasm::OWNED != 0 {

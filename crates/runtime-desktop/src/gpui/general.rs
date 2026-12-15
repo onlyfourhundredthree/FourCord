@@ -1,4 +1,4 @@
-//! The General and Updater tabs: Sunbird's own switches and its update state.
+//! The General and Updater tabs: FourCord's own switches and its update state.
 
 use std::sync::{
    Arc,
@@ -49,14 +49,14 @@ fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
    root
 }
 
-/// Discord's staff switches, Sunbird's developer mode, and the runtime
+/// Discord's staff switches, FourCord's developer mode, and the runtime
 /// controls.
 fn developer_card(b: &Builder) -> RawDiv {
    let mut dev_card = b.card(12.0, 16.0, 8.0, 0.20);
    dev_card = b.push_div(
       dev_card,
       b.switch_row(
-         "sunbird-staff-unlock",
+         "fourcord-staff-unlock",
          "Staff Unlock",
          Some("Unlock Discord staff-only settings, experiments, and internal developer menus."),
          phoenix_runtime::staff_enabled(),
@@ -67,7 +67,7 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(
       dev_card,
       b.switch_row(
-         "sunbird-developer-mode",
+         "fourcord-developer-mode",
          "Developer Mode",
          Some(
             "Unlock unsupported options such as installing any Windows Discord build from \
@@ -81,7 +81,7 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(
       dev_card,
       b.action_row(
-         "sunbird-open-devtools",
+         "fourcord-open-devtools",
          "Runtime Console & DevTools",
          &format!(
             "Evaluate JavaScript in QuickJS and view live runtime logs ({}).",
@@ -98,7 +98,7 @@ fn developer_card(b: &Builder) -> RawDiv {
       (
          "Plugins are off for this start. Restart to load them again.",
          "Restart Normally",
-         Action::RestartSunbird,
+         Action::RestartFourCord,
       )
    } else {
       (
@@ -111,7 +111,7 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(
       dev_card,
       b.action_row(
-         "sunbird-safe-mode",
+         "fourcord-safe-mode",
          "Safe Mode",
          desc,
          button,
@@ -123,14 +123,14 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card
 }
 
-/// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
+/// How the launcher starts FourCord (`launcher.conf`), and what failed to hook.
 fn startup_card(b: &Builder) -> RawDiv {
    let config = crate::config::load();
    let mut start_card = b.card(12.0, 16.0, 8.0, 0.20);
    start_card = b.push_div(
       start_card,
       b.switch_row(
-         "sunbird-auto-start",
+         "fourcord-auto-start",
          "Start FourCord on login",
          Some("Open Discord with FourCord when you sign in to your computer."),
          config.auto_start,
@@ -143,7 +143,7 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card = b.push_div(
          start_card,
          b.switch_row(
-            "sunbird-start-minimized",
+            "fourcord-start-minimized",
             "Start minimized on login",
             Some("Open Discord in the system tray when FourCord starts at Windows sign-in."),
             config.start_minimized,
@@ -155,7 +155,7 @@ fn startup_card(b: &Builder) -> RawDiv {
    start_card = b.push_div(
       start_card,
       b.switch_row(
-         "sunbird-auto-update",
+         "fourcord-auto-update",
          "Auto-update FourCord on launch",
          Some("Download the newest FourCord loader each time the launcher starts Discord."),
          config.auto_update,
@@ -192,7 +192,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
    card = b.push_div(
       card,
       b.action_row(
-         "sunbird-updates",
+         "fourcord-updates",
          "FourCord Updates",
          &desc,
          button,
@@ -253,7 +253,7 @@ fn channel_row(b: &Builder) -> RawDiv {
       },
    };
    let switch = b.switch_row(
-      "sunbird-prerelease",
+      "fourcord-prerelease",
       "Prerelease Channel",
       Some(&desc),
       chosen == Channel::Prerelease,
@@ -274,14 +274,14 @@ fn channel_row(b: &Builder) -> RawDiv {
    ) {
       Action::DiscordUpdate(DiscordStep::Restart)
    } else {
-      Action::RestartSunbird
+      Action::RestartFourCord
    };
    #[cfg(not(any(windows, target_os = "linux")))]
-   let restart = Action::RestartSunbird;
+   let restart = Action::RestartFourCord;
    b.push_div(
       stack,
       b.action_row(
-         "sunbird-channel-restart",
+         "fourcord-channel-restart",
          "Restart Needed",
          &format!(
             "The launcher fetches FourCord from {} when it starts Discord again.",
@@ -306,7 +306,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          let mut buttons = b.h_row(8.0, false);
          buttons = b.push_button(
             buttons,
-            "sunbird-channel-download",
+            "fourcord-channel-download",
             "Download",
             BtnVariant::Primary,
             BtnSize::Medium,
@@ -314,7 +314,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          );
          buttons = b.push_button(
             buttons,
-            "sunbird-channel-cancel",
+            "fourcord-channel-cancel",
             "Cancel",
             BtnVariant::Secondary,
             BtnSize::Medium,
@@ -329,7 +329,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          stack = b.push_div(
             stack,
             b.action_row(
-               "sunbird-channel-staging",
+               "fourcord-channel-staging",
                &format!("Downloading Discord {} for Prerelease", pin.version),
                &line,
                "Cancel",
@@ -351,7 +351,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
    stack
 }
 
-/// Asks for explicit confirmation before enabling Sunbird Developer Mode.
+/// Asks for explicit confirmation before enabling FourCord Developer Mode.
 pub(super) fn confirm_developer_mode() {
    use crate::modal::{
       ModalButton,
@@ -382,7 +382,7 @@ pub(super) fn confirm_developer_mode() {
                }
                crate::config::update(|config| config.developer_mode = true);
                std::thread::spawn(crate::config::save_or_report);
-               log::warn!("sunbird developer mode enabled");
+               log::warn!("fourcord developer mode enabled");
                crate::settings::refresh();
             }),
          }]),
@@ -439,7 +439,7 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
          b.push_div(
             stack,
             b.action_row(
-               "sunbird-discord-manifest-loading",
+               "fourcord-discord-manifest-loading",
                "Discord Manifest Builds",
                "Fetching live Discord manifests (canary, development, ptb, stable) and FourCord's \
                 pinned build...",
@@ -470,7 +470,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
       let install_label = if busy { "Working..." } else { "Install" };
       actions = b.push_button(
          actions,
-         "sunbird-discord-manifest-install",
+         "fourcord-discord-manifest-install",
          install_label,
          BtnVariant::Primary,
          BtnSize::Medium,
@@ -479,7 +479,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    }
    actions = b.push_button(
       actions,
-      "sunbird-discord-manifest-custom",
+      "fourcord-discord-manifest-custom",
       "Custom...",
       BtnVariant::Secondary,
       BtnSize::Medium,
@@ -487,7 +487,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    );
    b.push_button(
       actions,
-      "sunbird-discord-manifest-refresh",
+      "fourcord-discord-manifest-refresh",
       "Refresh",
       BtnVariant::Secondary,
       BtnSize::Medium,
@@ -514,7 +514,7 @@ fn discord_manifest_picker(
    let mut controls = b.h_row(12.0, true);
    if b.sym.div_push_any.is_some()
       && let Some(mut select) = native_select(
-         "sunbird-discord-manifest-select",
+         "fourcord-discord-manifest-select",
          &names,
          Some(chosen),
          &raw const SELECT_FN_VTBL,
@@ -605,7 +605,7 @@ fn discord_row(b: &Builder) -> RawDiv {
       State::Failed(_) => ("Try Again", BtnVariant::Secondary, DiscordStep::Check),
    };
    let row = b.action_row(
-      "sunbird-discord-update",
+      "fourcord-discord-update",
       "Discord",
       &line,
       label,
@@ -621,7 +621,7 @@ fn discord_row(b: &Builder) -> RawDiv {
    b.push_div(stack, b.progress_bar(fraction))
 }
 
-/// The installed Discord and the builds Sunbird is tested with. Discord's
+/// The installed Discord and the builds FourCord is tested with. Discord's
 /// own updater keeps it current on macOS, so there is nothing to download.
 #[cfg(target_os = "macos")]
 fn discord_info_row(b: &Builder) -> Option<RawDiv> {
@@ -643,7 +643,7 @@ fn discord_info_row(b: &Builder) -> Option<RawDiv> {
 
 fn server_row(b: &Builder) -> RawDiv {
    b.action_row(
-      "sunbird-join-server",
+      "fourcord-join-server",
       "FourCord Discord Server",
       "Get help, report bugs, and follow new releases.",
       "Join Server",
@@ -671,7 +671,7 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
             format!("FourCord {version} is ready. Restart to apply it."),
             "Restart FourCord",
             BtnVariant::Primary,
-            Action::RestartSunbird,
+            Action::RestartFourCord,
          );
       }
       if let Some(version) = &found.loader

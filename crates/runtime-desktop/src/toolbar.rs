@@ -60,7 +60,7 @@ pub struct HeaderButton {
    pub icon:     u16,
    pub label:    String,
    pub priority: i32,
-   /// Element id, `sunbird-header-{id}`.
+   /// Element id, `fourcord-header-{id}`.
    element:      &'static str,
 }
 
@@ -150,7 +150,7 @@ pub fn set(id: u64, icon: u16, label: String, priority: i32) {
             icon,
             label,
             priority,
-            element: gpui::intern_str(&format!("sunbird-header-{id}")),
+            element: gpui::intern_str(&format!("fourcord-header-{id}")),
          });
       },
    }
@@ -269,7 +269,7 @@ fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
    }
 }
 
-/// The `Fn::call` slot of the click handler, shaped like Sunbird's own
+/// The `Fn::call` slot of the click handler, shaped like FourCord's own
 /// buttons' (`gpui::button_callback`).
 unsafe extern "C" fn on_click(
    data: *const u64,
@@ -289,7 +289,7 @@ fn worker() -> &'static mpsc::Sender<u64> {
    WORKER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<u64>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-header".to_owned())
+         .name("fourcord-header".to_owned())
          .spawn(move || {
             while let Ok(id) = rx.recv() {
                if id & phoenix_runtime::wasm::OWNED != 0 {

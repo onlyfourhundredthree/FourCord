@@ -3,7 +3,7 @@
 //!
 //! Discord's own shortcuts are pointed at the launcher too. Pinning Discord's
 //! window copies its Start Menu shortcut, so once Discord crashed or quit,
-//! that pin and the Start Menu entry would start it without Sunbird, at the
+//! that pin and the Start Menu entry would start it without FourCord, at the
 //! access gate.
 
 use std::{
@@ -226,11 +226,6 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    let links = [
       (programs.join("FourCord.lnk"), "", "Discord with FourCord"),
       (desktop.join("FourCord.lnk"), "", "Discord with FourCord"),
-      (
-         programs.join("FourCord (access gate only).lnk"),
-         "--no-runtime",
-         "Discord past the access gate, without plugins",
-      ),
    ];
    let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
    if remove {

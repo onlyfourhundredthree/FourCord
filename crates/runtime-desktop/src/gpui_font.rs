@@ -839,7 +839,7 @@ mod tests {
 
    #[test]
    fn a_font_file_over_the_cap_is_refused() {
-      let path = std::env::temp_dir().join(format!("sunbird-large-font-{}", std::process::id()));
+      let path = std::env::temp_dir().join(format!("fourcord-large-font-{}", std::process::id()));
       let file = std::fs::File::create(&path).expect("font file");
       file.set_len(LARGEST + 1).expect("sparse file");
       let refused = load(&path).expect_err("over the cap");

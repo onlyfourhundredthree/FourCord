@@ -190,7 +190,7 @@ pub enum Error {
    NotUtf8 { url: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
-   #[error("update Sunbird to {version} first, the site's plugins need it")]
+   #[error("update FourCord to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
@@ -335,9 +335,9 @@ pub struct Header {
    /// `// @enabled false`, for plugins that stay off until the user turns
    /// them on.
    pub default_off: bool,
-   /// `// @min-sunbird <version>`, the oldest loader the plugin runs on,
+   /// `// @min-fourcord <version>`, the oldest loader the plugin runs on,
    /// compared to [`update::VERSION`] as a string.
-   pub min_sunbird: Option<String>,
+   pub min_fourcord: Option<String>,
    /// `// @restart`, for plugins whose switch and settings apply only after
    /// Discord restarts.
    pub restart:     bool,
@@ -368,7 +368,7 @@ impl From<&str> for Header {
                header.platform = PluginPlatform::AnyOf(targets);
             },
             "enabled" => header.default_off = value == "false",
-            "min-sunbird" => header.min_sunbird = Some(value.to_owned()),
+            "min-fourcord" => header.min_fourcord = Some(value.to_owned()),
             "restart" => header.restart = value != "false",
             _ => {},
          }
@@ -909,7 +909,7 @@ pub fn cancel_restart(name: &str) {
 }
 
 /// Offers to restart Discord for the plugins changed since the last offer.
-/// Platforms call it when the user leaves Sunbird's settings.
+/// Platforms call it when the user leaves FourCord's settings.
 pub fn offer_pending_restart() {
    let names = std::mem::take(
       &mut *RESTART_PENDING

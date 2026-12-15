@@ -1023,7 +1023,7 @@ declare namespace Phoenix {
     /// the user's current choice, so read it when needed instead of caching it. Text and number
     /// fields save when the keyboard's go key is pressed.
     define<const S extends Record<string, SettingSpec>>(schema: S): SettingValues<S>;
-    /// Offers to restart Discord once the user leaves Sunbird's settings, for a change that
+    /// Offers to restart Discord once the user leaves FourCord's settings, for a change that
     /// applies only after a restart. A plugin whose every change does sets `restart` in its
     /// manifest instead.
     requestRestart(): void;
@@ -1156,12 +1156,12 @@ declare namespace Phoenix {
     warning?: string;
     /// Ships only in dev builds, never on the site or in its updates.
     unlisted?: true;
-    /// The oldest Sunbird the plugin runs on, in the loader's dotted form like
+    /// The oldest FourCord the plugin runs on, in the loader's dotted form like
     /// `2026.11.27`. Updates needing a newer loader wait, and such a copy fails
     /// to load, until Phoenix Unlock updates.
-    minSunbird?: string;
+    minFourCord?: string;
     /// Its switch and settings apply only after Discord restarts. Changing either offers a
-    /// restart when the user leaves Sunbird's settings.
+    /// restart when the user leaves FourCord's settings.
     restart?: true;
     permissions?: Permission[];
   }
@@ -1181,16 +1181,16 @@ declare namespace Phoenix {
   type PluginPlatform = "mobile" | "desktop" | Platform
     | `${Platform}-${"x86" | "arm" | "i686" | "x86_64" | "armv7" | "arm64" | "aarch64"}`;
 
-  /// A library exports `int sunbird_native_init(const SunbirdApi *api)` (0 on success) and may
-  /// export `void sunbird_native_unload(void)`. `api` is `Api` in `crates/runtime/src/native.rs`
+  /// A library exports `int fourcord_native_init(const FourCordApi *api)` (0 on success) and may
+  /// export `void fourcord_native_unload(void)`. `api` is `Api` in `crates/runtime/src/native.rs`
   /// (version 1): `u32 version`, `usize context`, then `log`, `hook`, `unhook`, `query`,
   /// `observe_draw`, `redraw`, `index`, `cached`, `cache`, `keep_frames`, `present_again` and
   /// `backdrop` (ask `query("backdrop")` before reading it), each taking `context` first. Hooks
-  /// go through Sunbird's ShadowHook, so they don't collide with Sunbird's own, and come off
+  /// go through FourCord's ShadowHook, so they don't collide with FourCord's own, and come off
   /// when the plugin unloads or reloads, after `unload`. The library stays mapped after that,
   /// and a reload calls `init` again.
-  /// A library may also export `int sunbird_native_early(const SunbirdApi *api)`: from the next
-  /// start on, while its plugin stays on, it runs from Sunbird's constructor before Discord's own
+  /// A library may also export `int fourcord_native_early(const FourCordApi *api)`: from the next
+  /// start on, while its plugin stays on, it runs from FourCord's constructor before Discord's own
   /// code, and the first `load` of such a library asks the user to restart.
   /// On Desktop the debug console's inspection methods (`strings`, `read`, `dis`, ...) are here too.
   interface Native {
@@ -1973,7 +1973,7 @@ declare namespace Phoenix {
 
   /// Slash commands typed in the message box. Matching ones are listed first in Discord's `/`
   /// suggestions, and picking one fills in `/name `. Desktop lists them with Discord's built-in
-  /// commands, in a Sunbird section, with the declared `options` and none when a command
+  /// commands, in a FourCord section, with the declared `options` and none when a command
   /// declares none.
   interface Commands {
     /// `execute` runs when `/name ...` is sent, with the text after the name as `args` (the

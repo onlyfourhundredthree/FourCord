@@ -483,7 +483,7 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
    WORKER_TX.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<PendingClick>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-msg-act".to_owned())
+         .name("fourcord-msg-act".to_owned())
          .spawn(move || {
             while let Ok(click) = rx.recv() {
                let owner = ACTIONS.read().ok().and_then(|actions| {
@@ -1350,7 +1350,7 @@ fn finish_item(
    action: &ActionMeta,
 ) -> RawMenuItem {
    let label_ss = SharedString::from_str(&action.label);
-   let id_str = gpui::intern_str(&format!("sunbird-msg-action-{}", action.id));
+   let id_str = gpui::intern_str(&format!("fourcord-msg-action-{}", action.id));
    // SAFETY: `props_new` fills `props_size` bytes at `props`, inside the item;
    // the builders take the item by value and return it through buffers that
    // fit it.

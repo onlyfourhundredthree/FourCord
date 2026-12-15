@@ -1,4 +1,4 @@
-//! The Sunbird page shell: the content column, the hero card, the tab bar,
+//! The FourCord page shell: the content column, the hero card, the tab bar,
 //! and the toolbar shared by the plugins and catalog tabs.
 
 use std::{
@@ -80,7 +80,7 @@ pub(super) fn render(
    b.write_any(page, sret);
 }
 
-/// The one card above every tab: which Sunbird this is, what state it is in,
+/// The one card above every tab: which FourCord this is, what state it is in,
 /// and the two actions that matter everywhere.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
@@ -111,7 +111,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut actions = b.h_row(8.0, false);
    actions = b.push_button(
       actions,
-      "sunbird-header-reload",
+      "fourcord-header-reload",
       "Reload All",
       BtnVariant::Secondary,
       BtnSize::Medium,
@@ -119,7 +119,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    );
    actions = b.push_button(
       actions,
-      "sunbird-header-devtools",
+      "fourcord-header-devtools",
       "DevTools",
       BtnVariant::Secondary,
       BtnSize::Medium,
@@ -166,7 +166,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    b.push_div(hero, chips)
 }
 
-/// The tab row shown when the native sidebar cannot host Sunbird's pages.
+/// The tab row shown when the native sidebar cannot host FourCord's pages.
 fn tabs(b: &Builder, ui: &UiState) -> RawDiv {
    let mut bar = b.h_row(8.0, false);
    for tab in Tab::ALL.into_iter().filter(|tab| tab.shown()) {
@@ -229,8 +229,8 @@ pub(super) fn toolbar(
          .collect(),
    ));
    let id = match dropdown.toggle {
-      Action::ToggleCatalogFilterMenu => "sunbird-catalog-filter",
-      _ => "sunbird-plugin-filter",
+      Action::ToggleCatalogFilterMenu => "fourcord-catalog-filter",
+      _ => "fourcord-plugin-filter",
    };
    if b.sym.div_push_any.is_some()
       && let Some(mut select) = native_select(id, &names, chosen, &raw const SELECT_FN_VTBL, choose)

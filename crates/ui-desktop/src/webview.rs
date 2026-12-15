@@ -1,6 +1,6 @@
 //! Keyboard shortcuts in Discord's main window for Desktop Phoenix.
 //!
-//! Pressing `Ctrl+Shift+X` while Discord Phoenix is focused opens the Sunbird
+//! Pressing `Ctrl+Shift+X` while Discord Phoenix is focused opens the FourCord
 //! `DevTools` / Runtime Console without a global hotkey that would steal it
 //! from browsers or editors, and plugin shortcuts (`phoenix.ui.addShortcut`)
 //! come the same way.
@@ -91,7 +91,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Whether a key press is Sunbird's: `Ctrl+Shift+X`, a plugin's shortcut, or F1
+/// Whether a key press is FourCord's: `Ctrl+Shift+X`, a plugin's shortcut, or F1
 /// while the `no-f1` tweak holds it.
 fn take_key(wparam: usize, lparam: isize) -> bool {
    // Repeats too, or holding F1 reaches Discord after the first press.

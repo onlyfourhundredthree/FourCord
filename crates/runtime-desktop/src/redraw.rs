@@ -533,7 +533,7 @@ mod transport {
    pub(super) struct Wake(isize);
 
    const HWND_MESSAGE: isize = -3;
-   const WM_SUNBIRD_NOTIFY: u32 = 0x0400 + 0x42;
+   const WM_FOURCORD_NOTIFY: u32 = 0x0400 + 0x42;
    const WM_TIMER: u32 = 0x0113;
    const RETRY_TIMER: usize = 1;
    const RETRY_MS: u32 = 10;
@@ -588,7 +588,7 @@ mod transport {
    fn create_wake_window() -> isize {
       // SAFETY: null selects the executable instance in this process.
       let instance = unsafe { GetModuleHandleW(ptr::null()) };
-      let name = "SunbirdRedraw\0".encode_utf16().collect::<Vec<_>>();
+      let name = "FourCordRedraw\0".encode_utf16().collect::<Vec<_>>();
       let class = WindowClass {
          style: 0,
          proc: window_proc,
@@ -633,7 +633,7 @@ mod transport {
 
       pub(super) fn post(&self) -> bool {
          // SAFETY: PostMessage takes a cross-thread HWND and queues the callback.
-         (unsafe { PostMessageW(self.0, WM_SUNBIRD_NOTIFY, 0, 0) }) != 0
+         (unsafe { PostMessageW(self.0, WM_FOURCORD_NOTIFY, 0, 0) }) != 0
       }
 
       pub(super) fn retry(&self) -> bool {
@@ -649,7 +649,7 @@ mod transport {
       lparam: isize,
    ) -> isize {
       if super::WAKE.get().is_some_and(|wake| wake.0 == hwnd) {
-         if msg == WM_SUNBIRD_NOTIFY {
+         if msg == WM_FOURCORD_NOTIFY {
             drain();
             return 0;
          }

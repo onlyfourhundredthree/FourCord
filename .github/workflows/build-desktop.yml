@@ -33,7 +33,9 @@ jobs:
       - name: Build Windows release binaries
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
-        run: cargo build --release -p phoenix-loader -p phoenix-inject -p sigscan
+        run: |
+          cargo build --release -p phoenix-loader
+          cargo build --release -p phoenix-inject -p sigscan
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4

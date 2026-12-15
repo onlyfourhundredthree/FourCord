@@ -1,6 +1,6 @@
-//! What the locators found on this Discord build, kept in the Sunbird home so
+//! What the locators found on this Discord build, kept in the FourCord home so
 //! the next start reuses it instead of reading the 500 MB binary again, which
-//! is most of the time Sunbird adds to Discord's start.
+//! is most of the time FourCord adds to Discord's start.
 //!
 //! The saved results are keyed to the exact Discord file and to the locators'
 //! own sources ([`phoenix_sigs::SOURCE`]), so an update to either reads the
@@ -250,9 +250,6 @@ impl<T: Serialize + DeserializeOwned> Prefetch for Locator<T> {
    }
 }
 
-pub static ACCESS_GATE: Locator<usize> = Locator::new("locate::access_gate", |ix| {
-   locate::access_gate(ix).map(|func| func.start)
-});
 pub static BUILD_EXPIRY: Locator<BuildExpiry> =
    Locator::new("build_expiry::state", |ix| build_expiry::state(ix));
 pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::gpui(ix));
@@ -450,7 +447,6 @@ pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
 /// index, so they run while it builds.
 pub fn prefetch(ix: &LazyIndex<'_>) {
    let locators: &[&dyn Prefetch] = &[
-      &ACCESS_GATE,
       #[cfg(any(x86_desktop, arm64_desktop))]
       &COMPOSER_INPUT,
       &TEXT_FIELDS,

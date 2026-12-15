@@ -49,7 +49,7 @@ const ARCH: &str = if cfg!(target_arch = "aarch64") {
 } else {
    "x64"
 };
-/// Discord's own release channels, kept apart from Sunbird's.
+/// Discord's own release channels, kept apart from FourCord's.
 const CHANNELS: [&str; 4] = ["development", "canary", "ptb", "stable"];
 const CHUNK: u64 = 4 << 20;
 const TRIES: u32 = 3;
@@ -62,7 +62,7 @@ pub struct Build {
 
 /// Why a build is offered.
 pub enum Source {
-   /// The channel's `discord.json` pins it, so Sunbird is tested with it.
+   /// The channel's `discord.json` pins it, so FourCord is tested with it.
    Pinned,
    /// The newest on this Discord channel.
    Latest(&'static str),
@@ -254,9 +254,9 @@ mod tests {
 
    #[test]
    fn installs_where_the_launcher_finds_discord() {
-      let local = std::env::temp_dir().join(format!("sunbird-install-{}", std::process::id()));
+      let local = std::env::temp_dir().join(format!("fourcord-install-{}", std::process::id()));
       let app = local.join(r"DiscordPhoenix\app");
-      let work = local.join(r"DiscordPhoenix\app.sunbird-install");
+      let work = local.join(r"DiscordPhoenix\app.fourcord-install");
       let staged = work.join("app");
       fs::create_dir_all(&staged).unwrap();
       fs::write(staged.join("DiscordDevelopment.exe"), "new").unwrap();

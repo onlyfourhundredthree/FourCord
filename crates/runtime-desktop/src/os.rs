@@ -894,7 +894,7 @@ mod macos {
       }
 
       /// Points Discord's relaunch after an update at the launcher in
-      /// `$SUNBIRD`, set by the copy's Info.plist, since the updated bundle is
+      /// `$FOURCORD`, set by the copy's Info.plist, since the updated bundle is
       /// signed by Discord again and ignores the loader.
       fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          match crate::located::get("macos::relaunch", || {
@@ -902,7 +902,7 @@ mod macos {
          }) {
             Ok(Relaunch::Script(at)) => rewrite_relaunch_script(image, at),
             Ok(Relaunch::Helper(_)) => redirect_relaunch_helper(image),
-            Err(err) => log::warn!("relaunch: {err}, an update restarts without Sunbird"),
+            Err(err) => log::warn!("relaunch: {err}, an update restarts without FourCord"),
          }
       }
 
@@ -973,14 +973,14 @@ mod macos {
 
    fn rewrite_relaunch_script(image: &Image<'static>, at: usize) {
       const SCRIPT: &[u8] =
-         br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${SUNBIRD:-$1}";rm -rf "$2""#;
+         br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${FOURCORD:-$1}";rm -rf "$2""#;
 
       let mut script = SCRIPT.to_vec();
       script.resize(RELAUNCH_SCRIPT.len(), b' ');
       // SAFETY: a string no thread reads while the loader's constructor
       // runs, replaced by one of the same length.
       match unsafe { image.write_code(at, &script) } {
-         Ok(()) => log::info!("relaunch: Discord's updater restarts through Sunbird"),
+         Ok(()) => log::info!("relaunch: Discord's updater restarts through FourCord"),
          Err(err) => log::warn!("relaunch: {err}"),
       }
    }
@@ -988,8 +988,8 @@ mod macos {
    /// Swaps Discord's `posix_spawnp` import, which std's `Command` spawns the
    /// relaunch helper through.
    fn redirect_relaunch_helper(image: &Image<'static>) {
-      if std::env::var_os("SUNBIRD").is_none() {
-         log::warn!("relaunch: no SUNBIRD launcher, an update restarts without Sunbird");
+      if std::env::var_os("FOURCORD").is_none() {
+         log::warn!("relaunch: no FOURCORD launcher, an update restarts without FourCord");
          return;
       }
       let header = Macos::image_base(image);
@@ -1005,7 +1005,7 @@ mod macos {
          )
       };
       if header == 0 || start.is_null() {
-         log::warn!("relaunch: Discord has no __got, an update restarts without Sunbird");
+         log::warn!("relaunch: Discord has no __got, an update restarts without FourCord");
          return;
       }
       let start = start.addr();
@@ -1018,19 +1018,19 @@ mod macos {
          .collect::<Vec<_>>();
       if slots.is_empty() {
          log::warn!(
-            "relaunch: Discord doesn't import posix_spawnp, an update restarts without Sunbird"
+            "relaunch: Discord doesn't import posix_spawnp, an update restarts without FourCord"
          );
          return;
       }
       // SAFETY: import slots in Discord's `__got`, swapped before its threads
       // spawn anything, and the detour has the import's C signature.
       match unsafe { image.swap_words(&slots) } {
-         Ok(_) => log::info!("relaunch: Discord's relaunch helper restarts through Sunbird"),
+         Ok(_) => log::info!("relaunch: Discord's relaunch helper restarts through FourCord"),
          Err(err) => log::warn!("relaunch: {err}"),
       }
    }
 
-   /// Runs a waiter that opens `$SUNBIRD` in place of the relaunch helper
+   /// Runs a waiter that opens `$FOURCORD` in place of the relaunch helper
    /// Discord starts after an update or for Restart, which would open the
    /// bundle itself without the loader or the launcher's loader update.
    unsafe extern "C" fn spawnp(
@@ -1042,13 +1042,13 @@ mod macos {
       envp: *const *mut c_char,
    ) -> c_int {
       const WAITER: &CStr =
-         c"while kill -0 $0 2>&-;do sleep .2;done;exec /usr/bin/open -n \"$SUNBIRD\"";
+         c"while kill -0 $0 2>&-;do sleep .2;done;exec /usr/bin/open -n \"$FOURCORD\"";
 
       // SAFETY: std's NUL-terminated argv for the spawn.
       if unsafe { relaunches(argv) }
          && let Ok(waited) = CString::new(std::process::id().to_string())
       {
-         log::info!("relaunch: Discord restarts through Sunbird's launcher");
+         log::info!("relaunch: Discord restarts through FourCord's launcher");
          let shell = c"/bin/sh";
          let waiter = [
             shell.as_ptr().cast_mut(),

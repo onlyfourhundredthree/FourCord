@@ -1,4 +1,4 @@
-//! Whether the running loader is the one Sunbird's launcher installed, which
+//! Whether the running loader is the one FourCord's launcher installed, which
 //! an in-app update replaces, or a development build (`dev.ps1 -Desktop`,
 //! `phoenix-inject` with a local DLL, `LD_PRELOAD` of a local library, a dylib
 //! injected from `target/`) that every restart loads again. Offering the site's
@@ -24,7 +24,7 @@ use phoenix_runtime::update::{
 /// `crates/inject` keeps the installed loader's version here.
 #[cfg(windows)]
 pub const STAMP: &str = "version.txt";
-/// `sunbird-{linux,macos}.sh` keep the installed loader's version here.
+/// `fourcord-{linux,macos}.sh` keep the installed loader's version here.
 #[cfg(unix)]
 pub const STAMP: &str = "version";
 
@@ -121,16 +121,16 @@ fn managed_path() -> Option<PathBuf> {
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-      Some(data.join("sunbird"))
+      Some(data.join("fourcord"))
    })?;
    Some(home.join("libphoenix.so"))
 }
 
-/// Where `sunbird-macos.sh` keeps the loader its `Sunbird.app` copy loads.
+/// Where `fourcord-macos.sh` keeps the loader its `FourCord.app` copy loads.
 #[cfg(target_os = "macos")]
 fn managed_path() -> Option<PathBuf> {
    let home = std::env::var_os("HOME").filter(|dir| !dir.is_empty())?;
-   Some(PathBuf::from(home).join("Library/Application Support/Sunbird/libphoenix.dylib"))
+   Some(PathBuf::from(home).join("Library/Application Support/FourCord/libphoenix.dylib"))
 }
 
 /// The file this loader was mapped from.
@@ -236,7 +236,7 @@ impl Kept {
             auto_update: true,
          } => {
             format!(
-               "Sunbird's launcher replaced it with {by} when Discord restarted, the loader the \
+               "FourCord's launcher replaced it with {by} when Discord restarted, the loader the \
                 site lists for the {} channel and this Discord build (auto update is on in \
                 launcher.conf)",
                Channel::of_version(by).label()
@@ -247,7 +247,7 @@ impl Kept {
             auto_update: false,
          } => {
             format!(
-               "Sunbird's launcher replaced it with {by} when Discord restarted. Auto update is \
+               "FourCord's launcher replaced it with {by} when Discord restarted. Auto update is \
                 off in launcher.conf, so the launcher only does that when the channel there \
                 differs from the installed loader's"
             )
@@ -255,7 +255,7 @@ impl Kept {
          Self::NotLoaded { running } => {
             format!(
                "it is installed, but Discord started with {running}. Quit Discord from the tray \
-                and open Sunbird again"
+                and open FourCord again"
             )
          },
       }
@@ -358,7 +358,7 @@ mod tests {
    use super::*;
 
    fn scratch(name: &str) -> PathBuf {
-      let dir = std::env::temp_dir().join(format!("sunbird-managed-{name}-{}", std::process::id()));
+      let dir = std::env::temp_dir().join(format!("fourcord-managed-{name}-{}", std::process::id()));
       let _ = fs::remove_dir_all(&dir);
       fs::create_dir_all(&dir).unwrap();
       dir
@@ -367,14 +367,14 @@ mod tests {
    #[test]
    fn compares_canonical_paths() {
       let dir = scratch("paths");
-      let home = dir.join("Sunbird");
+      let home = dir.join("FourCord");
       fs::create_dir_all(&home).unwrap();
       let loader = home.join("loader.bin");
       fs::write(&loader, b"loader").unwrap();
       let other = dir.join("loader.bin");
       fs::write(&other, b"loader").unwrap();
       assert!(same_file(&loader, &loader));
-      assert!(same_file(&home.join("../Sunbird/./loader.bin"), &loader));
+      assert!(same_file(&home.join("../FourCord/./loader.bin"), &loader));
       assert!(!same_file(&other, &loader));
       assert!(!same_file(
          &home.join("missing.bin"),
@@ -392,7 +392,7 @@ mod tests {
    #[test]
    fn tells_managed_loaders_from_development_builds() {
       let dir = scratch("classify");
-      let home = dir.join("Sunbird");
+      let home = dir.join("FourCord");
       let target = dir.join("target");
       fs::create_dir_all(&home).unwrap();
       fs::create_dir_all(&target).unwrap();
@@ -413,10 +413,10 @@ mod tests {
       );
       assert_eq!(
          classify(
-            Some(home.join("../Sunbird/loader.bin")),
+            Some(home.join("../FourCord/loader.bin")),
             Some(installed.clone())
          ),
-         Loader::Managed(home.join("../Sunbird/loader.bin"))
+         Loader::Managed(home.join("../FourCord/loader.bin"))
       );
       // A local build, even with a version file beside it.
       fs::write(target.join(STAMP), "2026.12.07.1200-abc1234\n").unwrap();

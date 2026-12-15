@@ -49,9 +49,7 @@ regress                 = "0.12"
 rquickjs                = { features = [ "parallel" ], version = "0.14" }
 rusqlite                = { default-features = false, features = [ "bundled" ], version = "0.43" }
 serde                   = { features = [ "derive" ], version = "1" }
-serde_ignored           = "0.1"
 serde_json              = { features = [ "raw_value" ], version = "1" }
-sha1_smol               = "1"
 syn                     = { default-features = false, features = [ "derive", "parsing", "printing", "proc-macro" ], version = "3" }
 sunhook-sys             = { git = "https://github.com/sunbird-tools/sunhook" }
 wasmtime                = { default-features = false, features = [
@@ -66,7 +64,6 @@ wasmtime                = { default-features = false, features = [
 wasmparser              = { default-features = false, features = [ "component-model", "std" ], version = "0.264" }
 wit-component           = "0.264"
 wit-parser              = "0.263"
-zip                     = { default-features = false, version = "9" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
