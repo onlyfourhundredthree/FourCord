@@ -239,9 +239,8 @@ pub fn select_channel(channel: Channel) -> Result<(), String> {
    atomic_file::replace(&path, with_channel(&text, channel).as_bytes())
       .map_err(|err| format!("{}: {err}", path.display()))?;
    *CHANNEL.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
-   // What the last check found and the catalog came from the other channel.
+   // What the last check found came from the other channel.
    *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
-   *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = Catalog::Unfetched;
    log::info!("update channel: {}", channel.name());
    crate::refresh_settings();
    Ok(())
@@ -333,8 +332,6 @@ fn offered(loader: &str, running: &str, channel: Channel, updates: &LoaderUpdate
 
 #[derive(serde::Deserialize)]
 pub(crate) struct Site {
-   #[serde(skip)]
-   registry:        crate::plugin_registry::Releases,
    loader:          String,
    #[serde(default)]
    loader_crcs:     BTreeMap<String, u32>,
@@ -368,10 +365,7 @@ impl Site {
    pub(crate) fn fetch() -> Result<Self, String> {
       let body =
          crate::fetch::get(&format!("{}version.json", assets())).map_err(|err| err.to_string())?;
-      let mut site: Self =
-         serde_json::from_slice(&body).map_err(|err| format!("version.json: {err}"))?;
-      site.registry = crate::plugin_registry::fetch();
-      Ok(site)
+      serde_json::from_slice(&body).map_err(|err| format!("version.json: {err}"))
    }
 
    /// The CRC-32 of the site's copy of plugin `name` when it should replace
@@ -404,16 +398,6 @@ impl Site {
    }
 
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
-      if let Some(release) = self.registry.available.get(name)
-         && let Some(download) = &release.item.download
-      {
-         return crate::repos::fetch_verified(download)
-            .map(crate::Code::Wasm)
-            .map_err(|e| e.to_string());
-      }
-      if self.registry.names.contains(name) {
-         return Err(format!("{name} is incompatible with this FourCord build"));
-      }
       if outdated(&self.loader) {
          return Err(format!("update FourCord to {} first", self.loader));
       }
@@ -441,60 +425,8 @@ pub struct Update {
    pub plugin_crcs: BTreeMap<String, u32>,
    /// The plugins in [`Self::plugins`] the site ships as components.
    pub wasm:        BTreeSet<String>,
-   /// Where the plugins in [`Self::plugins`] installed from a repository
-   /// (`crate::repos`) come from instead of the site.
-   pub origins:     BTreeMap<String, crate::repos::Download>,
 }
 
-/// A plugin the site offers, as `plugins/index.json` lists it, or one a
-/// repository the user added lists.
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub struct Listed {
-   pub name:        String,
-   pub description: String,
-   #[serde(default)]
-   pub warning:     Option<String>,
-   #[serde(default, skip_serializing_if = "crate::PluginPlatform::unrestricted")]
-   pub platform:    crate::PluginPlatform,
-   #[serde(default)]
-   pub format:      Format,
-   /// The index of the repository that lists it, `None` for the site's.
-   #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-   pub repo:        Option<String>,
-   /// Where that repository serves it.
-   #[serde(skip)]
-   pub download:    Option<crate::repos::Download>,
-}
-
-/// How the site ships a plugin.
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-   #[default]
-   Js,
-   Wasm,
-}
-
-impl Format {
-   #[must_use]
-   pub const fn extension(self) -> &'static str {
-      match self {
-         Self::Js => "js",
-         Self::Wasm => "wasm",
-      }
-   }
-}
-
-/// The site's plugin list, fetched when the install page first opens.
-#[derive(Clone)]
-pub enum Catalog {
-   Unfetched,
-   Loading,
-   Loaded(Vec<Listed>),
-   Failed(String),
-}
-
-static CATALOG: Mutex<Catalog> = Mutex::new(Catalog::Unfetched);
 static FOUND: Mutex<Option<Update>> = Mutex::new(None);
 /// The launchers' CRC-32s from the last `version.json`, kept apart from
 /// [`FOUND`] since a launcher refresh alone is no update to tell anyone about.
@@ -612,81 +544,6 @@ pub fn busy() -> bool {
    matches!(*progress(), Progress::Running(_))
 }
 
-pub fn catalog() -> Catalog {
-   CATALOG
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .clone()
-}
-
-/// Fetches the site's plugin list in the background, unless it is loaded or
-/// on its way. A failed fetch is retried on the next call.
-pub fn fetch_catalog() {
-   {
-      let mut catalog = CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
-      if matches!(*catalog, Catalog::Loading | Catalog::Loaded(_)) {
-         return;
-      }
-      *catalog = Catalog::Loading;
-   }
-   thread::spawn(|| {
-      let fetched = crate::fetch::get(&format!("{}plugins/index.json", assets()))
-         .map_err(|err| err.to_string())
-         .and_then(|body| {
-            serde_json::from_slice::<Vec<Listed>>(&body).map_err(|err| err.to_string())
-         });
-      let releases = crate::plugin_registry::fetch();
-      let fetched = if releases.names.is_empty() {
-         fetched
-      } else {
-         let mut listed = fetched.unwrap_or_default();
-         listed.retain(|item| !releases.names.contains(&item.name));
-         listed.extend(releases.available.into_values().map(|release| release.item));
-         listed.sort_by(|a, b| a.name.cmp(&b.name));
-         Ok(listed)
-      };
-      *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = match fetched {
-         Ok(listed) => Catalog::Loaded(listed),
-         Err(err) => {
-            log::info!("plugin list: {err}");
-            Catalog::Failed(err)
-         },
-      };
-      crate::refresh_settings();
-   });
-}
-
-/// Installs a plugin the site lists. Site plugins can call API an older loader
-/// lacks, so they wait until the loader is current.
-pub fn install_listed(name: &str) -> Result<crate::installer::Installed, crate::Error> {
-   let item = match catalog() {
-      Catalog::Loaded(listed) => listed.into_iter().find(|item| item.name == name),
-      _ => None,
-   };
-   if let Some(download) = item.as_ref().and_then(|entry| entry.download.as_ref()) {
-      let bytes = crate::repos::fetch_verified(download)?;
-      return crate::add(name.to_owned(), bytes, &download.url, None);
-   }
-   if let Some(version) = found().and_then(|update| update.loader) {
-      return Err(crate::Error::LoaderOutdated { version });
-   }
-   let format = item.map_or(Format::Js, |entry| entry.format);
-   crate::install(&format!(
-      "{}plugins/{name}.{}",
-      assets(),
-      format.extension()
-   ))
-}
-
-/// Installs `item` from the catalog that lists it: the site's, or the
-/// repository [`Listed::repo`] names.
-pub fn install_item(item: &Listed) -> Result<crate::installer::Installed, crate::Error> {
-   match (&item.repo, &item.download) {
-      (Some(repo), Some(download)) => crate::repos::install(repo, &item.name, download),
-      _ => install_listed(&item.name),
-   }
-}
-
 /// Whether a plugin that needs loader `min_fourcord` is held back on this one.
 /// Versions are `<UTC date>-<hash>`, which sort by date first as strings.
 #[must_use]
@@ -735,31 +592,7 @@ fn query() -> Result<Option<Update>, String> {
    } else {
       crate::plugins()
    };
-   // A plugin installed from a repository updates from there only, even when
-   // the site ships one of the same name.
-   let sources = crate::repos::sources();
-   let mut from_repos = Vec::new();
-   let mut origins = BTreeMap::new();
    for plugin in running.into_iter().filter(|plugin| plugin.state.supported()) {
-      if let Some(repo) = sources.get(&plugin.name) {
-         from_repos.push((plugin.name, repo.clone()));
-         continue;
-      }
-      if let Some(release) = site.registry.available.get(&plugin.name) {
-         if let Some(running) = plugin.header.version.as_deref().and_then(plugin_version)
-            && release.version.cmp_precedence(&running).is_gt()
-            && let Some(download) = &release.item.download
-         {
-            wasm.insert(plugin.name.clone());
-            plugin_crcs.insert(plugin.name.clone(), release.crc);
-            origins.insert(plugin.name.clone(), download.clone());
-            plugins.push(plugin.name);
-         }
-         continue;
-      }
-      if site.registry.names.contains(&plugin.name) {
-         continue;
-      }
       let Some((crc, component)) = site.update_for(
          &plugin.name,
          plugin.header.version.as_deref(),
@@ -777,14 +610,6 @@ fn query() -> Result<Option<Update>, String> {
       plugin_crcs.insert(plugin.name.clone(), crc);
       plugins.push(plugin.name);
    }
-   for newer in crate::repos::updates(&from_repos) {
-      if newer.wasm {
-         wasm.insert(newer.name.clone());
-      }
-      plugin_crcs.insert(newer.name.clone(), newer.crc);
-      origins.insert(newer.name.clone(), newer.download);
-      plugins.push(newer.name);
-   }
    *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
    let update = (loader.is_some() || !plugins.is_empty()).then_some(Update {
       loader,
@@ -792,7 +617,6 @@ fn query() -> Result<Option<Update>, String> {
       plugins,
       plugin_crcs,
       wasm,
-      origins,
    });
    FOUND
       .lock()
@@ -1111,7 +935,6 @@ fn forget_updated(updated: &[String]) {
          .plugin_crcs
          .retain(|name, _| !updated.contains(name));
       pending.wasm.retain(|name| !updated.contains(name));
-      pending.origins.retain(|name, _| !updated.contains(name));
       if pending.loader.is_none() && pending.plugins.is_empty() {
          *guard = None;
       }
@@ -1133,7 +956,7 @@ fn restore_permissions(update: &Update) -> Vec<String> {
    for name in update
       .plugins
       .iter()
-      .filter(|name| !update.wasm.contains(*name) && !update.origins.contains_key(*name))
+      .filter(|name| !update.wasm.contains(*name))
    {
       if crate::source(name).is_none_or(|source| declares(&source)) {
          continue;
@@ -1164,15 +987,6 @@ enum Fetched {
 /// Downloads `name` in the form `update` lists it.
 fn download(name: &str, update: &Update) -> Result<Fetched, String> {
    let crc = update.plugin_crcs.get(name).copied();
-   if let Some(origin) = update.origins.get(name) {
-      let bytes = crate::repos::fetch_verified(origin).map_err(|err| err.to_string())?;
-      if bytes.starts_with(crate::WASM_MAGIC) {
-         return Ok(Fetched::Wasm(bytes));
-      }
-      return String::from_utf8(bytes)
-         .map(Fetched::Js)
-         .map_err(|err| format!("invalid UTF-8: {err}"));
-   }
    if update.wasm.contains(name) {
       return download_component(name, crc).map(Fetched::Wasm);
    }
@@ -1507,7 +1321,6 @@ mod tests {
          plugins:     Vec::new(),
          plugin_crcs: BTreeMap::new(),
          wasm:        BTreeSet::new(),
-         origins:     BTreeMap::new(),
       }
    }
 

@@ -398,7 +398,9 @@ pub(super) fn confirm_developer_mode() {
             title: Some("Bu mod açıkken destek verilmez".to_owned()),
             text:  "Geliştirici Modu, manifestlerden doğrulanmamış veya eski Discord sürümleri \
                     yüklemek gibi desteklenmeyen araçları açar. Bu şekilde yüklenen sürümler FourCord \
-                    yamalarını bozabilir veya Discord'u çökertebilir.\n\nGeliştirici Modu açıkken \
+                    yamalarını bozabilir veya Discord'u çökertebilir.\n\nAyrıca eklentiler klasörüne \
+                    koyduğun, onaylanmamış eklenti dosyaları da yüklenir; bunu yalnızca kendi \
+                    eklentini denemek için kullan.\n\nGeliştirici Modu açıkken \
                     destek verilmeyecektir."
                .to_owned(),
          },
@@ -411,6 +413,7 @@ pub(super) fn confirm_developer_mode() {
                   crate::modal::close_page(id);
                }
                crate::config::update(|config| config.developer_mode = true);
+               phoenix_runtime::set_developer_plugins(true);
                std::thread::spawn(crate::config::save_or_report);
                log::warn!("fourcord developer mode enabled");
                crate::settings::refresh();

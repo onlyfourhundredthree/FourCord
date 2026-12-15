@@ -1,10 +1,7 @@
 //! The FourCord page shell: the content column, the hero card, the tab bar,
-//! and the toolbar shared by the plugins and catalog tabs.
+//! and the toolbar above the plugin list.
 
-use std::{
-   collections::HashSet,
-   ffi::c_void,
-};
+use std::ffi::c_void;
 
 use phoenix_runtime::{
    PluginInfo,
@@ -24,7 +21,6 @@ use super::{
    UiState,
    W_FULL,
    backup_tab,
-   catalog,
    chrome,
    general,
    gpui_px,
@@ -67,11 +63,6 @@ pub(super) fn render(
          let search = crate::modal::search_field(app, window);
          plugins::render_tab(b, column, all, ui, search)
       },
-      Tab::Catalog => {
-         let search = crate::modal::search_field(app, window);
-         let installed: HashSet<String> = all.iter().map(|plugin| plugin.name.clone()).collect();
-         catalog::render_tab(b, column, &installed, ui, search)
-      },
       Tab::Themes => themes::render_tab(b, column),
       Tab::General => general::render_tab(b, column),
       Tab::Updater => b.push_div(column, general::updater_card(b)),
@@ -85,8 +76,11 @@ pub(super) fn render(
 /// The one card above every tab: which FourCord this is, what state it is in,
 /// and the two actions that matter everywhere.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
-   let total = all.len();
-   let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
+   let total = crate::official::PLUGINS.len();
+   let enabled = all
+      .iter()
+      .filter(|plugin| crate::official::find(&plugin.name).is_some() && plugin.state.is_on())
+      .count();
    let counts = if total == 0 {
       format!("v{RELEASE} · Henüz eklenti yüklü değil")
    } else {
@@ -229,10 +223,7 @@ pub(super) fn toolbar(
          .map(|(.., action)| action.clone())
          .collect(),
    ));
-   let id = match dropdown.toggle {
-      Action::ToggleCatalogFilterMenu => "fourcord-catalog-filter",
-      _ => "fourcord-plugin-filter",
-   };
+   let id = "fourcord-plugin-filter";
    if b.sym.div_push_any.is_some()
       && let Some(mut select) = native_select(id, &names, chosen, &raw const SELECT_FN_VTBL, choose)
    {

@@ -3,7 +3,6 @@ members  = [
   "crates/hook",
   "crates/inject",
   "crates/loader",
-  "crates/plugin-pack",
   "crates/runtime",
   "crates/runtime-desktop",
   "crates/sdk",
@@ -62,8 +61,6 @@ wasmtime                = { default-features = false, features = [
   "std"
 ], version = "51" }
 wasmparser              = { default-features = false, features = [ "component-model", "std" ], version = "0.264" }
-wit-component           = "0.264"
-wit-parser              = "0.263"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

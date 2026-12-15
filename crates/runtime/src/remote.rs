@@ -54,11 +54,6 @@ use crate::{
    MountSlot,
    PluginInfo,
    Setting,
-   update::{
-      self,
-      Catalog,
-      Listed,
-   },
 };
 
 pub const ADDR: &str = "127.0.0.1:4242";
@@ -737,12 +732,6 @@ fn dispatch(req: &Request) -> Reply {
          crate::refresh_settings();
          ok_json(&Done::Started)
       },
-      ("GET", "/catalog") => catalog_state(),
-      ("POST", "/catalog/refresh") => {
-         update::fetch_catalog();
-         ok_json(&Done::Started)
-      },
-      ("POST", "/catalog/install") => catalog_install(body),
       ("GET", "/logs") => {
          let mut lines = crate::console::lines();
          lines.reverse();
@@ -794,8 +783,7 @@ fn dispatch(req: &Request) -> Reply {
          let routes = crate::platform().map_or("", |platform| platform.routes());
          let help = format!(
             "endpoints: GET /status, GET /plugins, POST /plugins/reload-all, GET|PUT|DELETE \
-             /plugins/<name>, POST /plugins/<name>/{{reload,enable,disable,setting,press}}, GET \
-             /catalog, POST /catalog/{{refresh,install}}, GET /update, POST \
+             /plugins/<name>, POST /plugins/<name>/{{reload,enable,disable,setting,press}}, GET /update, POST \
              /update/{{check,apply}}, POST /eval, POST /complete, GET /logs, GET /events[?match=&limit=], GET \
              /http[/<id>], POST /clear{routes}"
          );
@@ -1161,52 +1149,6 @@ fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
          ok_json(&Done::Button(req.slot))
       },
       _ => err("404 Not Found", "unknown plugin route"),
-   }
-}
-
-fn catalog_state() -> Reply {
-   #[derive(Serialize)]
-   #[serde(tag = "state", rename_all = "lowercase")]
-   enum CatalogJson {
-      Unfetched,
-      Loading,
-      Loaded { plugins: Vec<Listed> },
-      Failed { error: String },
-   }
-
-   let current = update::catalog();
-   if matches!(current, Catalog::Unfetched) {
-      update::fetch_catalog();
-   }
-   match current {
-      Catalog::Unfetched => ok_json(&CatalogJson::Unfetched),
-      Catalog::Loading => ok_json(&CatalogJson::Loading),
-      Catalog::Loaded(plugins) => ok_json(&CatalogJson::Loaded { plugins }),
-      Catalog::Failed(error) => ok_json(&CatalogJson::Failed { error }),
-   }
-}
-
-fn catalog_install(body: &[u8]) -> Reply {
-   #[derive(Deserialize)]
-   struct InstallRequest {
-      name: Option<String>,
-      url:  Option<String>,
-   }
-
-   let Ok(req) = serde_json::from_slice::<InstallRequest>(body) else {
-      return err("400 Bad Request", "expected JSON with a name or a url");
-   };
-   let outcome = match (req.name, req.url) {
-      (Some(name), _) => update::install_listed(&name),
-      (None, Some(url)) => crate::install(&url),
-      (None, None) => return err("400 Bad Request", "provide either name or url"),
-   };
-   match outcome {
-      Ok(installed) => {
-         crate::refresh_settings();
-         ok_json(&Done::Installed(&installed.name))
-      },
-      Err(message) => err("400 Bad Request", &message.to_string()),
    }
 }
 

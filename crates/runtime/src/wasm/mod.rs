@@ -785,7 +785,7 @@ impl Host {
          restart:      manifest.restart,
       };
       let crc = crc32fast::hash(bytes);
-      let sha256 = crate::repos::sha256(bytes);
+      let sha256 = crate::sha256(bytes);
       let token = token();
       let (state, pre) = match code {
          Code::Foreign => (Lifecycle::Unsupported { requested }, None),
@@ -1050,6 +1050,11 @@ impl Host {
          else {
             continue;
          };
+         // Only FourCord's own plugins run.
+         if !crate::official::allowed(&name) {
+            log::info!("{}: not a FourCord plugin, skipped", path.display());
+            continue;
+         }
          let entry = std::fs::read(&path).map(|bytes| (Source::file(path, &bytes), bytes));
          found.insert(name, entry);
       }

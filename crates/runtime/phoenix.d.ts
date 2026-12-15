@@ -1066,6 +1066,8 @@ declare namespace Phoenix {
     /// every signed-in account connected and a switch only changes which one is shown, so no
     /// `READY` marks it. By then `phoenix.discord` requests go out as the new account. Desktop only.
     onAccountSwitch(handler: (userId: string) => void): void;
+    /// The signed-in account in front, or null before Phoenix has one.
+    currentUserId(): string | null;
     /// Reaches any host with `http`, and throws without it.
     fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
     /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.

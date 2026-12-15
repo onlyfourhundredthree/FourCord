@@ -72,6 +72,7 @@ mod message_fade;
 mod modal;
 mod notices;
 mod observers;
+mod official;
 mod onboarding;
 mod os;
 mod pending_delete;

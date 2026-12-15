@@ -45,6 +45,7 @@ pub mod arguments;
 mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
+pub mod community;
 pub mod console;
 pub mod debug;
 pub mod discord;
@@ -59,13 +60,12 @@ pub mod local;
 pub mod located;
 pub mod markup;
 pub mod native;
+pub mod official;
 pub mod permissions;
 mod platform;
 mod plugin_platform;
-mod plugin_registry;
 pub mod presence;
 pub mod remote;
-pub mod repos;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -192,6 +192,8 @@ pub enum Error {
    Fetch(#[from] fetch::FetchError),
    #[error("update FourCord to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
+   #[error("{name}: FourCord yalnızca kendi eklentilerini ve onaylı topluluk eklentilerini kurar")]
+   NotOfficial { name: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
       url:      String,
@@ -215,6 +217,19 @@ static STAFF: AtomicBool = AtomicBool::new(false);
 /// Keeps every plugin off for this start without saving that over the user's
 /// choices. Set by the platform before [`start`].
 static SAFE_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Lets any plugin file in the plugins folder load, for authors trying a
+/// plugin before they submit it. Set by the platform from its developer mode.
+static DEVELOPER_PLUGINS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_developer_plugins(on: bool) {
+   DEVELOPER_PLUGINS.store(on, Ordering::Release);
+}
+
+#[must_use]
+pub fn developer_plugins() -> bool {
+   DEVELOPER_PLUGINS.load(Ordering::Acquire)
+}
 
 pub fn set_safe_mode(on: bool) {
    SAFE_MODE.store(on, Ordering::Release);
@@ -596,7 +611,14 @@ pub fn code_sha256(name: &str) -> Option<String> {
    if let Some(host) = wasm_owner(name) {
       return host.code_sha256(name);
    }
-   source(name).map(|source| repos::sha256(source.as_bytes()))
+   source(name).map(|source| sha256(source.as_bytes()))
+}
+
+/// `bytes`' SHA-256 as lowercase hex.
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> String {
+   use sha2::Digest as _;
+   hex(&sha2::Sha256::digest(bytes))
 }
 
 /// Whether plugin `name` runs as a wasm component.
@@ -972,47 +994,47 @@ pub fn evaluate(code: &str) {
    }
 }
 
-/// Downloads a plugin into `home/plugins` and loads it, replacing a plugin of
-/// the same name. Takes direct links, GitHub file pages and gists.
-pub fn install(url: &str) -> Result<installer::Installed, Error> {
-   let (download, name) = match installer::parse(url)? {
-      installer::Link::File { url, name } => (url, name),
-      installer::Link::Gist { id, anchor } => installer::gist(url, &id, anchor.as_deref())?,
-   };
-   let bytes = fetch::get(&download)?;
-   add(name, bytes, &download, None)
-}
-
-/// Installs a bundle the user picked from the device, named by its file name.
-pub fn install_file(file: &str, bytes: Vec<u8>) -> Result<installer::Installed, Error> {
-   let name = installer::name_of(file, &[file], None).map_err(|err| {
-      match err {
-         Error::PluginUrl { .. } => {
-            Error::PluginFile {
-               name: file.to_owned(),
-            }
-         },
-         other => other,
-      }
-   })?;
-   add(name, bytes, file, None)
+/// Installs FourCord's own plugin `name`: the copy published at `url` when it
+/// can be fetched, else `bundled`, the copy this loader was built with. An
+/// offline or blocked network still gets the plugin, just not its newest copy.
+pub fn install_official(
+   name: &str,
+   url: &str,
+   bundled: &str,
+) -> Result<installer::Installed, Error> {
+   match fetch::get(url) {
+      Ok(bytes) => {
+         match add(name.to_owned(), bytes, url) {
+            Ok(installed) => return Ok(installed),
+            Err(err) => log::warn!("{name}: published copy at {url} failed: {err}"),
+         }
+      },
+      Err(err) => log::info!("{name}: {url} unavailable ({err}), using the bundled copy"),
+   }
+   add(
+      name.to_owned(),
+      bundled.as_bytes().to_vec(),
+      "fourcord:bundled",
+   )
 }
 
 /// Saves `bytes` from `origin` as plugin `name`, a wasm component by its magic
-/// bytes or else JS source, and records `repo` as where its updates come from.
+/// bytes or else JS source.
 fn add(
    name: String,
    bytes: Vec<u8>,
    origin: &str,
-   repo: Option<&str>,
 ) -> Result<installer::Installed, Error> {
+   let reviewed = state().is_some_and(|state| community::approved(&state.home, &name, &bytes));
+   if !official::allowed(&name) && !reviewed {
+      return Err(Error::NotOfficial { name });
+   }
    native::forget(&name);
    let previous = plugins().into_iter().find(|plugin| plugin.name == name);
    if bytes.starts_with(WASM_MAGIC) {
       {
          let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
          save_wasm(&name, &bytes)?;
-         repos::record(&name, repo);
          needs_restart(&name);
          return Ok(installer::Installed { name, replaced });
       }
@@ -1025,7 +1047,6 @@ fn add(
    installer::check(&name, &source)?;
    let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
    save_source(&name, source)?;
-   repos::record(&name, repo);
    needs_restart(&name);
    Ok(installer::Installed { name, replaced })
 }
@@ -1171,7 +1192,6 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       let file = state.plugins_dir().join(format!("{name}.wasm"));
       std::fs::remove_file(&file).map_err(io_error(&file))?;
       native::forget(name);
-      repos::record(name, None);
       let Some(prepared) = prepared else {
          host.unload(name);
          return Ok(Uninstalled::Removed);
@@ -1182,7 +1202,6 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    let file = state.plugins_dir().join(format!("{name}.js"));
    std::fs::remove_file(&file).map_err(io_error(&file))?;
    native::forget(name);
-   repos::record(name, None);
    Ok(engine().map_or(Uninstalled::Removed, |mut engine| engine.uninstall(name)))
 }
 
@@ -1304,6 +1323,8 @@ pub fn start_hooked(
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
    platform.started(first_run, &plugins);
+   // Brings community plugins in line with the maintainers' approved list.
+   community::refresh();
    Ok(Started {
       target: state.image.path.clone(),
       build: state.image.build_id,

@@ -8,10 +8,8 @@ use super::{
    BtnSize,
    BtnVariant,
    Builder,
-   DesktopCompat,
    PluginFilter,
    RawDiv,
-   Tab,
    UiState,
    chain,
    chrome::Theme,
@@ -66,24 +64,121 @@ pub(super) fn render_tab(
    };
    let (root, query) = super::page::toolbar(b, root, search, &dropdown, toolbar_actions(b));
 
-   let cards = plugins
+   // FourCord's own plugins, like Vencord's fixed set, then the community
+   // plugins the maintainers approved. Nothing is downloaded until a plugin is
+   // first switched on; other files in the plugins folder are never offered.
+   let cards = crate::official::PLUGINS
+      .iter()
+      .filter_map(|official| {
+         let info = plugins.iter().find(|plugin| plugin.name == official.id);
+         let on = info.is_some_and(|plugin| plugin.state.is_on());
+         let found = matches_query(official.name, Some(official.description), &query)
+            || matches_query(official.id, Some(&official.tags.join(" ")), &query);
+         (ui.filter.keeps(on) && found).then(|| {
+            plugin_card(
+               b,
+               official.id,
+               official.name,
+               official.description,
+               &official.tags.join(" · "),
+               TAG,
+               info,
+            )
+         })
+      })
+      .collect();
+   let root = b.push_div(
+      root,
+      grid(b, "Eklentiler", cards, "Mevcut filtrelere uyan eklenti yok."),
+   );
+
+   if phoenix_runtime::community::status() == phoenix_runtime::community::Status::Idle {
+      phoenix_runtime::community::refresh();
+   }
+   let entries = phoenix_runtime::community::entries();
+   let community = entries
+      .iter()
+      .filter_map(|entry| {
+         let info = plugins.iter().find(|plugin| plugin.name == entry.id);
+         let on = info.is_some_and(|plugin| plugin.state.is_on());
+         let found = matches_query(&entry.name, Some(&entry.description), &query)
+            || matches_query(&entry.id, Some(&entry.tags.join(" ")), &query)
+            || matches_query(&entry.author, None, &query);
+         (ui.filter.keeps(on) && found).then(|| {
+            let mut desc = entry.description.clone();
+            let reach = entry.reach();
+            if !reach.is_empty() {
+               let names: Vec<_> = reach
+                  .iter()
+                  .map(|permission| phoenix_runtime::community::turkish(*permission))
+                  .collect();
+               desc.push_str(" · İzinler: ");
+               desc.push_str(&names.join(", "));
+            }
+            plugin_card(
+               b,
+               &entry.id,
+               &entry.name,
+               &desc,
+               &format!("Topluluk · {} · v{}", entry.author, entry.version),
+               COMMUNITY,
+               info,
+            )
+         })
+      })
+      .collect();
+   let empty = match phoenix_runtime::community::status() {
+      phoenix_runtime::community::Status::Failed(err) if entries.is_empty() => {
+         format!("Topluluk listesi alınamadı: {err}")
+      },
+      phoenix_runtime::community::Status::Loading | phoenix_runtime::community::Status::Idle
+         if entries.is_empty() =>
+      {
+         "Topluluk eklentileri yükleniyor...".to_owned()
+      },
+      _ if entries.is_empty() => "Henüz onaylı topluluk eklentisi yok.".to_owned(),
+      _ => "Mevcut filtrelere uyan topluluk eklentisi yok.".to_owned(),
+   };
+   let root = b.push_div(root, grid(b, "Topluluk Eklentileri", community, &empty));
+
+   // Developer mode loads any file in the plugins folder, so an author can try
+   // a plugin before submitting it; those files are listed apart.
+   if !phoenix_runtime::developer_plugins() {
+      return root;
+   }
+   let own = plugins
       .iter()
       .filter(|plugin| {
-         ui.filter.keeps(plugin)
+         crate::official::find(&plugin.name).is_none()
+            && !entries.iter().any(|entry| entry.id == plugin.name)
             && matches_query(&plugin.name, plugin.header.description.as_deref(), &query)
+            && ui.filter.keeps(plugin.state.is_on())
       })
-      .map(|plugin| card(b, plugin))
+      .map(|plugin| {
+         plugin_card(
+            b,
+            &plugin.name,
+            &plugin.name,
+            plugin.header.description.as_deref().unwrap_or_default(),
+            "Geliştirici · onaylanmamış",
+            BROKEN,
+            Some(plugin),
+         )
+      })
       .collect();
-   let empty = if plugins.is_empty() {
-      "Eklenti yüklemek için Eklenti Kataloğu düğmesini kullan."
-   } else {
-      "Mevcut filtrelere uyan eklenti yok."
-   };
-   b.push_div(root, grid(b, "Eklentiler", cards, empty))
+   b.push_div(
+      root,
+      grid(
+         b,
+         "Geliştirici Eklentileri",
+         own,
+         "Denemek istediğin .js dosyasını eklentiler klasörüne koy ve Tümünü Yenile'ye bas.",
+      ),
+   )
 }
 
-/// Shows FourCord's plugins folder in the file manager. The opener waits for
-/// its child, so it runs off Discord's UI thread.
+/// Shows FourCord's plugins folder in the file manager, off Discord's UI
+/// thread since the opener waits for its child.
 pub(super) fn open_folder() {
    let Some(dir) = phoenix_runtime::state().map(phoenix_runtime::State::plugins_dir) else {
       return;
@@ -91,43 +186,83 @@ pub(super) fn open_folder() {
    std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
 }
 
-/// The install buttons, the folder button and the bulk switches beside the
-/// filter.
+/// A plugin's card: its name, description and `tag`, then the settings gear
+/// once it is installed and its switch.
+fn plugin_card(
+   b: &Builder,
+   id: &str,
+   name: &str,
+   description: &str,
+   tag: &str,
+   tint: [f32; 4],
+   info: Option<&PluginInfo>,
+) -> RawDiv {
+   let mut desc = description.to_owned();
+   if let Some(err) = info
+      .and_then(|plugin| plugin.state.error())
+      .and_then(|err| err.lines().next())
+   {
+      desc.push_str(" · Hata: ");
+      desc.push_str(err);
+   }
+   let broken = info.is_some_and(|plugin| {
+      plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty()
+   });
+   let badge = if broken {
+      b.chip("Bu Discord sürümünde çalışmıyor", BROKEN, 0.14)
+   } else {
+      b.chip(tag, tint, 0.12)
+   };
+   let text = card_text(b, name, &desc, badge);
+
+   let mut controls = b.h_row(8.0, false);
+   if let Some(plugin) = info {
+      let (svg, fallback) = if plugin.settings.is_empty() {
+         (INFO_SVG, "i")
+      } else {
+         (GEAR_SVG, "\u{2699}")
+      };
+      if let Some(icon) = b.icon_button(svg, fallback, Action::OpenPlugin(plugin.name.clone())) {
+         controls = b.push_div(controls, icon);
+      }
+   }
+   if info.is_none_or(|plugin| plugin.state.supported()) {
+      controls = b.push_div(
+         controls,
+         b.switch_row(
+            &format!("fourcord-plugin-{id}"),
+            "",
+            None,
+            info.is_some_and(|plugin| plugin.state.is_on()),
+            Action::TogglePlugin(id.to_owned()),
+         ),
+      );
+   }
+   frame(b, text, controls)
+}
+/// The community refresh and the bulk switches beside the filter. Plugins come
+/// only from FourCord's own list and the approved community list, so there is
+/// nothing to install from a URL, file or catalog here.
 fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
    actions = b.push_button(
       actions,
-      "fourcord-open-catalog",
-      "Eklenti Kataloğu",
-      BtnVariant::Primary,
-      BtnSize::Small,
-      Action::SetTab(Tab::Catalog),
-   );
-   actions = b.push_button(
-      actions,
-      "fourcord-toolbar-install-url",
-      "+ URL",
-      BtnVariant::Primary,
-      BtnSize::Small,
-      Action::OpenInstallUrl,
-   );
-   actions = b.push_button(
-      actions,
-      "fourcord-toolbar-install-file",
-      "+ Dosya",
+      "fourcord-community-refresh",
+      "Topluluk Listesini Yenile",
       BtnVariant::Secondary,
       BtnSize::Small,
-      Action::InstallFromFile,
+      Action::RefreshCommunity,
    );
-   actions = b.push_button(
-      actions,
-      "fourcord-plugins-folder",
-      "Klasörü Aç",
-      BtnVariant::Secondary,
-      BtnSize::Small,
-      Action::OpenPluginsFolder,
-   );
-
+   if phoenix_runtime::developer_plugins() {
+      actions = b.push_button(
+         actions,
+         "fourcord-plugins-folder",
+         "Klasörü Aç",
+         BtnVariant::Secondary,
+         BtnSize::Small,
+         Action::OpenPluginsFolder,
+      );
+   }
    actions = b.push_button(
       actions,
       "fourcord-bulk-enable",
@@ -149,51 +284,10 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
 
 /// HSLA red for a plugin whose patch this Discord build lacks.
 const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
-
-/// A plugin's card: its name, description and desktop support on the left,
-/// the gear or info icon and its switch on the right.
-fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
-   let mut desc = plugin.header.description.clone().unwrap_or_default();
-   // The modal shows the whole error; a stack trace would stretch the card.
-   if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
-      if !desc.is_empty() {
-         desc.push_str(" · ");
-      }
-      desc.push_str("Hata: ");
-      desc.push_str(err);
-   }
-   let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
-   let badge = if broken {
-      b.chip("Bu Discord sürümünde çalışmıyor", BROKEN, 0.14)
-   } else {
-      b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
-   };
-   let text = card_text(b, &plugin.name, &desc, badge);
-
-   let mut controls = b.h_row(8.0, false);
-   let (svg, fallback) = if plugin.settings.is_empty() {
-      (INFO_SVG, "i")
-   } else {
-      (GEAR_SVG, "\u{2699}")
-   };
-   if let Some(icon) = b.icon_button(svg, fallback, Action::OpenPlugin(plugin.name.clone())) {
-      controls = b.push_div(controls, icon);
-   }
-   // A plugin this platform cannot run has nothing to switch.
-   if plugin.state.supported() {
-      controls = b.push_div(
-         controls,
-         b.switch_row(
-            &format!("fourcord-plugin-{}", plugin.name),
-            "",
-            None,
-            plugin.state.is_on(),
-            Action::TogglePlugin(plugin.name.clone()),
-         ),
-      );
-   }
-   frame(b, text, controls)
-}
+/// HSLA green for a community plugin's author line.
+const COMMUNITY: [f32; 4] = [0.40, 0.60, 0.62, 1.0];
+/// HSLA blurple for an official plugin's tags.
+const TAG: [f32; 4] = [0.65, 0.83, 0.74, 1.0];
 
 /// A card's name over its description, with `badge` under them.
 pub(super) fn card_text(b: &Builder, name: &str, desc: &str, badge: Option<RawDiv>) -> RawDiv {

@@ -25,10 +25,7 @@ use std::{
    },
 };
 
-use phoenix_runtime::update::{
-   self,
-   Listed,
-};
+use phoenix_runtime::update;
 use phoenix_sigs::{
    layout,
    locate::{
@@ -50,7 +47,6 @@ use phoenix_sigs::{
 };
 
 mod backup_tab;
-mod catalog;
 mod chrome;
 mod general;
 pub mod hosted;
@@ -523,8 +519,6 @@ static SYMBOLS: OnceLock<GpuiSymbols> = OnceLock::new();
 pub enum Tab {
    Plugins,
    Themes,
-   /// Opened from the Plugins tab, so it has no sidebar row of its own.
-   Catalog,
    General,
    Updater,
    Backup,
@@ -539,13 +533,9 @@ impl Tab {
       Self::Backup,
    ];
 
-   /// The sidebar row that stands for the tab: the catalog is part of the
-   /// Plugins row.
+   /// The sidebar row that stands for the tab.
    pub(crate) const fn sidebar(self) -> Self {
-      match self {
-         Self::Catalog => Self::Plugins,
-         other => other,
-      }
+      self
    }
 
    pub(crate) const fn title(self) -> &'static str {
@@ -553,7 +543,6 @@ impl Tab {
          Self::General => "Genel",
          Self::Plugins => "Eklentiler",
          Self::Themes => "Temalar",
-         Self::Catalog => "Eklenti Kataloğu",
          Self::Updater => "Güncelleyici",
          Self::Backup => "Yedekle / Geri Yükle",
       }
@@ -574,7 +563,6 @@ impl Tab {
          Self::General => "fourcord-settings",
          Self::Plugins => "fourcord-plugins",
          Self::Themes => "fourcord-themes",
-         Self::Catalog => "fourcord-catalog",
          Self::Updater => "fourcord-updater",
          Self::Backup => "fourcord-backup",
       }
@@ -605,9 +593,6 @@ struct UiState {
    tab:                 Tab,
    filter:              PluginFilter,
    filter_open:         bool,
-   catalog_filter:      Option<CatalogGroup>,
-   catalog_filter_open: bool,
-   catalog_installed:   Installed,
    #[cfg(any(windows, target_os = "linux"))]
    manifest_open:       bool,
 }
@@ -616,30 +601,12 @@ struct UiState {
 /// the site compares, which reads as noise in the header.
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
-/// Whether the catalog lists the plugins that are already installed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Installed {
-   Shown,
-   Hidden,
-}
-
-/// The catalog's plugins by desktop support.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CatalogGroup {
-   Desktop,
-   Partial,
-   Other,
-}
-
 impl Default for UiState {
    fn default() -> Self {
       Self {
          tab:                 Tab::General,
          filter:              PluginFilter::All,
          filter_open:         false,
-         catalog_filter:      None,
-         catalog_filter_open: false,
-         catalog_installed:   Installed::Shown,
          #[cfg(any(windows, target_os = "linux"))]
          manifest_open:       false,
       }
@@ -651,7 +618,10 @@ static UI_STATE: LazyLock<Mutex<UiState>> = LazyLock::new(|| Mutex::new(UiState:
 /// Turns every plugin this platform can run on or off.
 fn set_all_plugins(on: bool) {
    for plugin in phoenix_runtime::plugins() {
-      if plugin.state.supported() && plugin.state.is_on() != on {
+      if crate::official::find(&plugin.name).is_some()
+         && plugin.state.supported()
+         && plugin.state.is_on() != on
+      {
          phoenix_runtime::set_enabled(&plugin.name, on);
       }
    }
@@ -663,10 +633,6 @@ enum Action {
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
-   SetCatalogFilter(Option<CatalogGroup>),
-   ToggleCatalogFilterMenu,
-   /// The catalog's Hide Installed tick box, with what a press sets.
-   SetCatalogInstalled(Installed),
    OpenPlugin(String),
    ToggleStaff,
    ToggleDeveloperMode,
@@ -685,17 +651,13 @@ enum Action {
    RestartWithoutPlugins,
    #[cfg(any(windows, target_os = "linux"))]
    DiscordUpdate(DiscordStep),
-   RefreshCatalog,
+   /// Fetches the maintainers' approved community list again.
+   RefreshCommunity,
+   /// Developer mode's plugins folder button.
+   OpenPluginsFolder,
    TogglePlugin(String),
    EditPluginCode(String),
-   OpenInstallUrl,
-   InstallFromFile,
    UninstallPlugin(String),
-   InstallCatalog(String),
-   /// A plugin a repository lists: the repository's index URL and the name.
-   InstallFromRepo(String, String),
-   AddRepository,
-   RemoveRepository(String),
    ToggleTheme(String),
    ImportThemeFile,
    ImportThemeUrl,
@@ -705,7 +667,6 @@ enum Action {
    /// Opens a theme's `@param` settings.
    ThemeSettings(String),
    OpenThemesFolder,
-   OpenPluginsFolder,
    ExportBackup,
    ImportBackup,
    /// A native `Select`'s options, picked by index.
@@ -776,6 +737,7 @@ unsafe fn switch_callback(
                general::confirm_developer_mode();
             } else {
                crate::config::update(|config| config.developer_mode = false);
+               phoenix_runtime::set_developer_plugins(false);
                std::thread::spawn(crate::config::save_or_report);
                log::info!("fourcord developer mode disabled");
             }
@@ -798,19 +760,8 @@ unsafe fn switch_callback(
             // Redrawn either way, so a held-back switch shows off again.
             crate::settings::refresh();
          },
-         Action::TogglePlugin(name) => phoenix_runtime::set_enabled(&name, on),
+         Action::TogglePlugin(name) => crate::official::set_enabled(&name, on),
          Action::ToggleTheme(file) => themes::toggle(file, on),
-         Action::SetCatalogInstalled(_) => {
-            UI_STATE
-               .lock()
-               .unwrap_or_else(PoisonError::into_inner)
-               .catalog_installed = if on {
-               Installed::Hidden
-            } else {
-               Installed::Shown
-            };
-            crate::settings::refresh();
-         },
          _ => {},
       }
    });
@@ -878,24 +829,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter_open = !ui.filter_open;
          },
-         Action::SetCatalogFilter(group) => {
-            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.catalog_filter = group;
-            ui.catalog_filter_open = false;
-         },
-         Action::ToggleCatalogFilterMenu => {
-            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.catalog_filter_open = !ui.catalog_filter_open;
-         },
-         Action::SetCatalogInstalled(installed) => {
-            UI_STATE
-               .lock()
-               .unwrap_or_else(PoisonError::into_inner)
-               .catalog_installed = installed;
-         },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
+         Action::RefreshCommunity => phoenix_runtime::community::refresh(),
+         Action::OpenPluginsFolder => plugins::open_folder(),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
@@ -918,44 +856,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          #[cfg(any(windows, target_os = "linux"))]
          Action::DiscordUpdate(step) => general::run_discord_step(step),
-         Action::RefreshCatalog => {
-            update::fetch_catalog();
-            phoenix_runtime::repos::fetch_all(true);
-         },
-         Action::AddRepository => open_add_repository(),
-         Action::RemoveRepository(url) => {
-            if let Err(err) = phoenix_runtime::repos::remove(&url) {
-               log::warn!("fourcord settings: remove repository {url}: {err}");
-               phoenix_ui_desktop::toast(&format!("Depo kaldırılamadı: {err}"));
-            }
-         },
          Action::EditPluginCode(name) => {
             let Some(source) = phoenix_runtime::source(&name) else {
                phoenix_ui_desktop::toast(&format!("{name} kaynağı okunamadı"));
                return;
             };
             crate::modal::open_code_editor(name, source);
-         },
-         Action::OpenInstallUrl => {
-            crate::modal::open_install_url();
-         },
-         Action::InstallFromFile => {
-            std::thread::spawn(|| {
-               let Some((file_name, bytes)) = phoenix_ui_desktop::pick_plugin_file() else {
-                  return;
-               };
-               match phoenix_runtime::install_file(&file_name, bytes) {
-                  Ok(installed) => {
-                     log::info!("fourcord settings: {installed} from {file_name}");
-                     phoenix_ui_desktop::toast(&installed.to_string());
-                     crate::settings::refresh();
-                  },
-                  Err(err) => {
-                     log::warn!("fourcord settings: install file {file_name}: {err}");
-                     phoenix_ui_desktop::toast(&format!("Kurulum başarısız: {err}"));
-                  },
-               }
-            });
          },
          Action::UninstallPlugin(name) => {
             if let Err(err) = phoenix_runtime::uninstall(&name) {
@@ -968,63 +874,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::EditTheme(file) => themes::edit(file),
          Action::ThemeSettings(file) => themes::open_settings(file),
          Action::OpenThemesFolder => themes::open_folder(),
-         Action::OpenPluginsFolder => plugins::open_folder(),
          Action::ExportBackup => backup_tab::export(),
          Action::ImportBackup => backup_tab::import(),
-         Action::InstallCatalog(name) => {
-            std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
-         },
-         Action::InstallFromRepo(repo, name) => {
-            std::thread::spawn(move || install_from_repo(&repo, &name));
-         },
          _ => {},
       }
    });
-}
-
-/// Asks for a plugin repository to add to the catalog.
-fn open_add_repository() {
-   crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Eklenti deposu: https:// index bağlantısı veya GitHub sahibi/repo".to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("{label} deposu eklendi"));
-            },
-            Err(err) => {
-               log::warn!("fourcord settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Depo eklenemedi: {err}"));
-            },
-         }
-      }),
-   });
-}
-
-/// Installs plugin `name` as repository `repo` last listed it.
-fn install_from_repo(repo: &str, name: &str) {
-   let Some(item) = phoenix_runtime::repos::find(repo, name) else {
-      phoenix_ui_desktop::toast(&format!("{name} artık bu depoda bulunmuyor"));
-      return;
-   };
-   announce_install(name, update::install_item(&item));
-}
-
-/// Logs and toasts how a catalog install of `name` went.
-fn announce_install(
-   name: &str,
-   result: Result<phoenix_runtime::installer::Installed, phoenix_runtime::Error>,
-) {
-   match result {
-      Ok(installed) => {
-         log::info!("fourcord settings: {installed}");
-         phoenix_ui_desktop::toast(&installed.to_string());
-      },
-      Err(err) => {
-         log::warn!("fourcord settings: install {name}: {err}");
-         phoenix_ui_desktop::toast(&format!("Kurulum başarısız: {err}"));
-      },
-   }
 }
 
 /// Whether [`locate()`] resolved the builders.
@@ -1353,22 +1207,8 @@ impl Builder {
       d
    }
 
-   /// Compact tinted tag matching Mana's 6px button geometry for non-confirmed
-   /// desktop plugins, when `str_into_any` and `div_push_any` are available.
-   fn compat_badge(&self, compat: DesktopCompat) -> Option<RawDiv> {
-      let label = compat.tag()?;
-      let (bg, text) = compat.colors()?;
-      let mut badge = self.text_line(label, text, 12.0)?;
-      self.style_div(&mut badge, |s| {
-         s.solid_background(bg);
-         s.lengths(&s.at.corner_radii, gpui_px(6.0));
-         s.pad_xy(10.0, 4.0);
-      });
-      Some(badge)
-   }
-
    /// A small pill in `tint`, filled with the same color at `alpha`, for the
-   /// header's status chips, in [`Self::compat_badge`]'s geometry.
+   /// header's status chips and plugin tags.
    fn chip(&self, label: &str, tint: [f32; 4], alpha: f32) -> Option<RawDiv> {
       let mut pill = self.text_line(label, tint, 12.0)?;
       self.style_div(&mut pill, |s| {
@@ -2863,24 +2703,6 @@ impl DesktopCompat {
       }
    }
 
-   const fn tag(self) -> Option<&'static str> {
-      match self {
-         Self::Full => None,
-         Self::Partial => Some("Kısmi Masaüstü"),
-         Self::Unsupported => Some("Desteklenmiyor"),
-      }
-   }
-
-   /// `(background, text)` HSLA colors for non-full compat badges.
-   const fn colors(self) -> Option<([f32; 4], [f32; 4])> {
-      match self {
-         Self::Full => None,
-         // Warm amber
-         Self::Partial => Some(([0.10, 0.85, 0.52, 0.14], [0.11, 0.92, 0.72, 1.0])),
-         // Soft violet/purple — distinct from neutral buttons and red Remove
-         Self::Unsupported => Some(([0.76, 0.72, 0.62, 0.18], [0.76, 0.86, 0.82, 1.0])),
-      }
-   }
 }
 
 /// Draws the FourCord page into `sret`. `window` and `app` are the settings
@@ -2919,30 +2741,12 @@ impl PluginFilter {
       }
    }
 
-   const fn keeps(self, plugin: &phoenix_runtime::PluginInfo) -> bool {
+   /// Whether a plugin that is on or off shows under this filter.
+   const fn keeps(self, on: bool) -> bool {
       match self {
          Self::All => true,
-         Self::Enabled => plugin.state.is_on(),
-         Self::Disabled => !plugin.state.is_on(),
-      }
-   }
-}
-
-impl CatalogGroup {
-   const fn label(group: Option<Self>) -> &'static str {
-      match group {
-         None => "Tümü",
-         Some(Self::Desktop) => "Masaüstüne Hazır",
-         Some(Self::Partial) => "Kısmi Masaüstü Desteği",
-         Some(Self::Other) => "Desteklenmiyor",
-      }
-   }
-
-   fn of(item: &Listed) -> Self {
-      match DesktopCompat::of(&item.name, &item.platform) {
-         DesktopCompat::Full => Self::Desktop,
-         DesktopCompat::Partial => Self::Partial,
-         DesktopCompat::Unsupported => Self::Other,
+         Self::Enabled => on,
+         Self::Disabled => !on,
       }
    }
 }
@@ -2974,7 +2778,6 @@ mod tests {
          plugins:     vec!["example".to_owned()],
          plugin_crcs: [("example".to_owned(), 42)].into(),
          wasm:        BTreeSet::new(),
-         origins:     BTreeMap::new(),
       };
       let mut installed = crate::InstalledUpdate {
          version: "1".to_owned(),

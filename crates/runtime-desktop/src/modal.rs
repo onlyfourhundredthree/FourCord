@@ -156,10 +156,6 @@ fn col_error() -> u32 {
    crate::mana_theme::color_to_argb(crate::mana_theme::fourcord_palette().danger)
 }
 
-fn col_ok() -> u32 {
-   crate::mana_theme::color_to_argb(crate::mana_theme::fourcord_palette().positive)
-}
-
 // ---------------------------------------------------------------------------
 // Public Modal Specs
 // ---------------------------------------------------------------------------
@@ -370,7 +366,6 @@ impl Excerpt {
 #[derive(Clone)]
 enum FieldStatus {
    Idle,
-   Working(String),
    Failed(String),
 }
 
@@ -378,7 +373,6 @@ impl FieldStatus {
    fn line(&self) -> Option<(&str, u32)> {
       match self {
          Self::Idle => None,
-         Self::Working(msg) => Some((msg, col_ok())),
          Self::Failed(msg) => Some((msg, col_error())),
       }
    }
@@ -407,7 +401,6 @@ pub struct Prompt {
 /// What the one-line field modal's text goes to.
 #[derive(Clone)]
 enum FieldTarget {
-   Install,
    Setting(SettingField),
    Prompt(Prompt),
 }
@@ -1655,9 +1648,7 @@ unsafe extern "C" fn modal_button_callback(
 )]
 pub fn submit_on_enter(app: *mut c_void) -> bool {
    let action = match active_modal().active.as_ref() {
-      Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
-         ModalAction::SubmitInstallUrl
-      },
+      Some(ActiveModal::InstallUrl(_)) => ModalAction::SubmitInstallUrl,
       Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(multiline) => {
          let Some(primary) = spec.sections.iter().find_map(|section| {
             match section {
@@ -1719,7 +1710,6 @@ fn run_action(action: ModalAction, app: *mut c_void) {
             _ => return,
          };
          match target {
-            FieldTarget::Install => {},
             FieldTarget::Setting(field) => {
                save_setting(app, &field);
                return;
@@ -1737,34 +1727,8 @@ fn run_action(action: ModalAction, app: *mut c_void) {
                }
                close_active();
                std::thread::spawn(move || (prompt.on_submit)(text));
-               return;
             },
          }
-         let Some(raw) = read_field(app, FieldSlot::Url) else {
-            set_install_status(FieldStatus::Failed("URL alanı okunamadı".to_owned()));
-            return;
-         };
-         let url = raw.trim().to_owned();
-         if url.is_empty() {
-            set_install_status(FieldStatus::Failed(
-               "Bir .js veya .wasm eklentisinin https:// bağlantısını girin".to_owned(),
-            ));
-            return;
-         }
-         set_install_status(FieldStatus::Working(
-            "Eklenti indiriliyor ve kuruluyor...".to_owned(),
-         ));
-         std::thread::spawn(move || {
-            match phoenix_runtime::install(&url) {
-               Ok(installed) => {
-                  close_active();
-                  phoenix_ui_desktop::toast(&installed.to_string());
-               },
-               Err(err) => {
-                  set_install_status(FieldStatus::Failed(err.to_string()));
-               },
-            }
-         });
       },
    }
 }
@@ -2006,17 +1970,6 @@ pub fn open_code_editor(plugin: String, initial_source: String) {
       excerpt: None,
       preview: None,
       under,
-   }));
-}
-
-/// Opens a native GPUI single-line URL installer modal.
-pub fn open_install_url() {
-   resolve_pending_choice();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      target:       FieldTarget::Install,
-      pending_init: Some(String::new()),
-      status:       FieldStatus::Idle,
-      under:        None,
    }));
 }
 
@@ -4602,7 +4555,6 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if let Some(ref mut b) = body {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
             let placeholder = match &inst.target {
-               FieldTarget::Install => "https://example.com/plugin.js",
                FieldTarget::Setting(_) => "Temizlemek için boş bırakın",
                FieldTarget::Prompt(_) => "",
             };
@@ -4642,31 +4594,19 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             BtnVariant::Secondary,
             ModalAction::Close,
          ));
-         if !matches!(inst.status, FieldStatus::Working(_)) {
-            let submit = match inst.target {
-               FieldTarget::Install => "Eklentiyi Kur",
-               FieldTarget::Setting(_) => "Kaydet",
-               FieldTarget::Prompt(_) => "Gönder",
-            };
-            footer.extend(footer_button(
-               "fourcord-url-install",
-               submit,
-               BtnVariant::Primary,
-               ModalAction::SubmitInstallUrl,
-            ));
-         }
+         let submit = match inst.target {
+            FieldTarget::Setting(_) => "Kaydet",
+            FieldTarget::Prompt(_) => "Gönder",
+         };
+         footer.extend(footer_button(
+            "fourcord-url-install",
+            submit,
+            BtnVariant::Primary,
+            ModalAction::SubmitInstallUrl,
+         ));
          let (title, subtitle) = match &inst.target {
             FieldTarget::Setting(field) => (field.title.clone(), Some(field.plugin.clone())),
             FieldTarget::Prompt(prompt) => (prompt.title.clone(), None),
-            FieldTarget::Install => {
-               (
-                  "URL'den Eklenti Kur".to_owned(),
-                  Some(
-                     "Bir FourCord .js veya .wasm eklentisinin https:// bağlantısını yapıştırın."
-                        .to_owned(),
-                  ),
-               )
-            },
          };
          (title, subtitle, 2, body, footer)
       },

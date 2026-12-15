@@ -50,6 +50,8 @@ static REASON: OnceLock<Reason> = OnceLock::new();
 /// mode on for the runtime when it should be. Runs before plugins load.
 pub fn begin(home: &Path) {
    let _ = HOME.set(home.to_path_buf());
+   // Developer mode lets an author's own plugin files load before review.
+   phoenix_runtime::set_developer_plugins(crate::config::load().developer_mode);
    let asked = std::fs::remove_file(home.join(ASKED_FILE)).is_ok();
    let streak = std::fs::read_to_string(home.join(STREAK_FILE))
       .ok()

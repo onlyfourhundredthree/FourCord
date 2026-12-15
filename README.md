@@ -30,8 +30,9 @@ değiştirilmeden miras alınmıştır.
 
 ## Özellikler
 
-- **Eklenti sistemi**: Discord Phoenix içine eklentiler yükleyip tek tek açıp
-  kapatabilme, eklenti kataloğundan kurulum, otomatik eklenti güncellemeleri.
+- **Eklenti sistemi**: Vencord'daki gibi sabit bir resmi eklenti listesi. Her eklenti
+  tek tıkla açılıp kapatılır ve ayarlanır; ilk açılışta GitHub'dan indirilir, sonra
+  otomatik güncellenir. FourCord listede olmayan hiçbir eklentiyi yüklemez.
 - **Temalar**: dosya tabanlı temalar, özelleştirilebilir parametreler ve canlı önizleme.
 - **Yerleşik geliştirici araçları**: konsol, Discord'un kendi API isteklerini izleyen bir
   ağ sekmesi, gateway/HTTP/native olaylarını gösteren bir olaylar sekmesi ve arayüz

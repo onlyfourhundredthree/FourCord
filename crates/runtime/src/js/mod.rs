@@ -1060,6 +1060,14 @@ fn api<'js>(
          Ok::<_, rquickjs::Error>(())
       })?,
    )?;
+   // The signed-in account's id as a string (snowflakes pass 2^53), or null
+   // before Phoenix has one.
+   api.set(
+      "currentUserId",
+      Function::new(ctx.clone(), || {
+         crate::account::current_user().map(|id| id.to_string())
+      })?,
+   )?;
    if permissions.allows(Permission::Gateway) {
       api.set("stores", stores_object(ctx, plugin)?)?;
    }
@@ -1150,10 +1158,22 @@ fn installed(dir: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
       else {
          continue;
       };
-      match fs::read_to_string(&path) {
-         Ok(source) => found.push((name.to_owned(), source)),
-         Err(err) => log::error!("{}: {err}, loading the other plugins", path.display()),
+      let source = match fs::read_to_string(&path) {
+         Ok(source) => source,
+         Err(err) => {
+            log::error!("{}: {err}, loading the other plugins", path.display());
+            continue;
+         },
+      };
+      // Only FourCord's own plugins and the exact files the maintainers
+      // approved run; anything else in the folder is never evaluated.
+      let reviewed = crate::state()
+         .is_some_and(|state| crate::community::approved(&state.home, name, source.as_bytes()));
+      if !crate::official::allowed(name) && !reviewed && !crate::developer_plugins() {
+         log::info!("{}: not an official or approved plugin, skipped", path.display());
+         continue;
       }
+      found.push((name.to_owned(), source));
    }
    Ok(found)
 }
@@ -1252,15 +1272,27 @@ mod tests {
    fn a_file_that_cannot_be_read_leaves_the_other_plugins() {
       let dir = std::env::temp_dir().join(format!("phoenix-installed-{}", std::process::id()));
       fs::create_dir_all(&dir).unwrap();
-      fs::write(dir.join("works.js"), "const works = 1;").unwrap();
+      fs::write(dir.join("call-timer.js"), "const works = 1;").unwrap();
       fs::write(dir.join("broken.js"), [0xFF, 0xFE, 0x00]).unwrap();
       fs::write(dir.join("notes.txt"), "not a plugin").unwrap();
       let found = installed(&dir);
       fs::remove_dir_all(&dir).unwrap();
       assert_eq!(found.unwrap(), [(
-         "works".to_owned(),
+         "call-timer".to_owned(),
          "const works = 1;".to_owned()
       )]);
+   }
+
+   #[test]
+   fn plugins_outside_the_official_list_are_never_loaded() {
+      let dir = std::env::temp_dir().join(format!("phoenix-unofficial-{}", std::process::id()));
+      fs::create_dir_all(&dir).unwrap();
+      fs::write(dir.join("call-timer.js"), "const ok = 1;").unwrap();
+      fs::write(dir.join("stranger.js"), "const evil = 1;").unwrap();
+      let found = installed(&dir);
+      fs::remove_dir_all(&dir).unwrap();
+      let names: Vec<_> = found.unwrap().into_iter().map(|(name, _)| name).collect();
+      assert_eq!(names, ["call-timer"]);
    }
 
    #[test]

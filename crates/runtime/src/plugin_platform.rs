@@ -59,9 +59,6 @@ impl PluginPlatform {
       }
    }
 
-   pub(crate) const fn unrestricted(&self) -> bool {
-      matches!(self, Self::All)
-   }
 }
 
 #[cfg(test)]
