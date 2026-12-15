@@ -864,11 +864,14 @@ mod windows {
    }
 
    /// FourCord's newest loader the site lists, which blocks on the network.
-   fn latest_fourcord(wanted: Option<Channel>) -> Option<String> {
-      let root = site().ok()?;
+   fn latest_fourcord(wanted: Option<Channel>) -> misstep::Result<String> {
+      let root = site()?;
       let base = wanted.unwrap_or_default().base(&root);
-      let manifest = crate::http::text(&format!("{base}/version.json"), Duration::from_secs(10)).ok()?;
-      loader_version(&manifest).map(str::to_owned)
+      let manifest = crate::http::text(&format!("{base}/version.json"), Duration::from_secs(10))
+         .map_err(|err| err.context("FourCord'un sitesine (GitHub) bağlanılamadı."))?;
+      loader_version(&manifest)
+         .map(str::to_owned)
+         .ok_or_else(|| misstep::report!("FourCord'un sürüm bilgisi okunamadı."))
    }
 
    /// The FourCord loader installed in `home`, if any.
@@ -883,33 +886,71 @@ mod windows {
    fn check_updates(home: &Path, wanted: Option<Channel>, app: Option<&Path>) -> String {
       let installed = installed_fourcord(home);
       let mut lines = vec![match (&installed, latest_fourcord(wanted)) {
-         (Some(have), Some(last)) if *have == last => format!("FourCord güncel (v{have})."),
-         (Some(have), Some(last)) => format!("FourCord güncellemesi var: v{have} -> v{last}."),
-         (None, Some(last)) => format!("FourCord kurulu değil; son sürüm v{last}."),
-         (_, None) => "FourCord'un son sürümü denetlenemedi (internet yok olabilir).".to_owned(),
+         (Some(have), Ok(last)) if *have == last => format!("FourCord güncel (v{have})."),
+         (Some(have), Ok(last)) => format!("FourCord güncellemesi var: v{have} -> v{last}."),
+         (None, Ok(last)) => format!("FourCord kurulu değil; son sürüm v{last}."),
+         (_, Err(err)) => describe(&err),
       }];
       if let Some(app) = app {
          let have = crate::discord::phoenix(app).and_then(|exe| crate::discord::version(&exe));
          let last = crate::install::latest_package(&phoenix_manifest(), phoenix_channel(app))
             .map(|package| package.version);
          lines.push(match (have, last) {
-            (Some(have), Some(last)) if crate::loaders::older(&have, &last) => {
+            (Some(have), Ok(last)) if crate::loaders::older(&have, &last) => {
                format!("Discord Phoenix güncellemesi var: v{have} -> v{last}.")
             },
-            (Some(have), Some(_)) => format!("Discord Phoenix güncel (v{have})."),
-            (None, Some(last)) => format!("Discord Phoenix'in son sürümü v{last}."),
-            (_, None) => "Discord Phoenix'in son sürümü denetlenemedi.".to_owned(),
+            (Some(have), Ok(_)) => format!("Discord Phoenix güncel (v{have})."),
+            (None, Ok(last)) => format!("Discord Phoenix'in son sürümü v{last}."),
+            (_, Err(err)) => describe(&err),
          });
       }
-      lines.join("\n")
+      lines.join("\n\n")
+   }
+
+   /// Installs FourCord for the Discord Phoenix at `app`, the install the
+   /// user picked, without downloading Discord: copies this launcher into
+   /// `home`, saves `app` as the one to start, adds the shortcuts and brings
+   /// the loader up to date. `repair` forgets the loader's recorded version
+   /// first, so it is fetched again.
+   fn install_selected(
+      local: &Path,
+      home: &Path,
+      app: &Path,
+      wanted: Option<Channel>,
+      repair: bool,
+   ) -> misstep::Result<String> {
+      phoenix_exe(app)?;
+      fs::create_dir_all(home)
+         .with_context(|| format!("{} oluşturulamadı", home.display()))?;
+      // A loader shipped beside this launcher lets a first install work
+      // offline; the next start still updates it from the site.
+      let sibling = env::current_exe()?.with_file_name("FourCord.dll");
+      if sibling.is_file() && !home.join("FourCord.dll").is_file() {
+         let _ = fs::copy(&sibling, home.join("FourCord.dll"));
+      }
+      if repair {
+         let _ = fs::remove_file(home.join("version.txt"));
+      }
+      save_app(home, app);
+      install(local, home, app, true, wanted)?;
+      Ok(format!(
+         "FourCord, {} için {} konumuna kuruldu. Discord'u FourCord kısayolundan açın.",
+         channel_label(app),
+         home.display()
+      ))
    }
 
    /// One row of the install list: its label and the install itself.
    struct Install {
-      app:   PathBuf,
-      title: String,
-      path:  String,
+      app:     PathBuf,
+      title:   String,
+      path:    String,
+      /// Whether the install holds a Phoenix build. Discord only downloads
+      /// one while the account's early access is on.
+      phoenix: bool,
    }
+
+   const NO_PHOENIX: &str = "Bu Discord kurulumunda Phoenix yok. Discord'da Ayarlar > Phoenix'ten erken erişimi açıp Discord'u yeniden başlatın, sonra Yenile'ye basın.";
 
    /// The `--manage` window: a real native window (not a task dialog) built
    /// with `egui`/`eframe`, so the installer looks like Vencord's rather than
@@ -938,7 +979,7 @@ mod windows {
          // Off the window's thread, so a slow network never delays it.
          let slot = Arc::clone(&latest);
          thread::spawn(move || {
-            let found = latest_fourcord(wanted);
+            let found = latest_fourcord(wanted).ok();
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
          });
          let mut app = Self {
@@ -963,9 +1004,26 @@ mod windows {
             .map(|app| {
                let title = channel_label(&app).to_owned();
                let path = crate::discord::saved_path(&app).display().to_string();
-               Install { app, title, path }
+               Install { app, title, path, phoenix: true }
             })
             .collect();
+         // Channel installs without a Phoenix build are listed too, so the
+         // missing early access is said rather than guessed at.
+         for (name, title) in [
+            ("Discord", "Discord Stable"),
+            ("DiscordPTB", "Discord PTB"),
+            ("DiscordCanary", "Discord Canary"),
+         ] {
+            let root = self.local.join(name);
+            let known = self
+               .installs
+               .iter()
+               .any(|install| crate::discord::saved_path(&install.app) == root);
+            if !known && root.join("Update.exe").is_file() {
+               let path = root.display().to_string();
+               self.installs.push(Install { app: root, title: title.to_owned(), path, phoenix: false });
+            }
+         }
          if self.selected >= self.installs.len() {
             self.selected = 0;
          }
@@ -1154,8 +1212,8 @@ mod windows {
                if self.installs.is_empty() {
                   ui.label(
                      egui::RichText::new(
-                        "Discord Phoenix kurulumu bulunamadı. Kur'a basarak yeni bir tane \
-                         kurabilirsiniz.",
+                        "Discord kurulumu bulunamadı. Discord'u kurup Ayarlar > Phoenix'ten erken \
+                         erişimi açın, sonra Yenile'ye basın.",
                      )
                      .size(16.0)
                      .color(GREY),
@@ -1182,28 +1240,25 @@ mod windows {
 
             let gap = ui.spacing().item_spacing.x;
             let width = (ui.available_width() - gap * 3.0) / 4.0;
-            let has_selection = !self.installs.is_empty();
+            // Only an install with a Phoenix build can have FourCord.
+            let has_selection = self.installs.get(self.selected).is_some_and(|install| install.phoenix);
             ui.horizontal(|ui| {
-               if action_button(ui, "Kur", OLIVE, width, !busy) {
+               if action_button(ui, "Kur", OLIVE, width, has_selection && !busy)
+                  && let Some(install) = self.installs.get(self.selected)
+               {
                   let (local, home, wanted) = (self.local.clone(), self.home.clone(), self.wanted);
+                  let app = install.app.clone();
                   self.run_action("Kuruluyor...", move || {
-                     let app = default_app(&local);
-                     install_discord(&local, &home, channel(&local, &app, wanted)?)?.map_or_else(
-                        || Ok("İptal edildi.".to_owned()),
-                        |version| Ok(format!("Discord {version}, {} konumuna kuruldu.", app.display())),
-                     )
+                     install_selected(&local, &home, &app, wanted, false)
                   });
                }
-               if action_button(ui, "Yeniden Kur / Onar", AQUA, width, has_selection && !busy) {
+               if action_button(ui, "Yeniden Kur / Onar", AQUA, width, has_selection && !busy)
+                  && let Some(install) = self.installs.get(self.selected)
+               {
                   let (local, home, wanted) = (self.local.clone(), self.home.clone(), self.wanted);
+                  let app = install.app.clone();
                   self.run_action("Onarılıyor...", move || {
-                     let app = default_app(&local);
-                     install_discord(&local, &home, channel(&local, &app, wanted)?)?.map_or_else(
-                        || Ok("İptal edildi.".to_owned()),
-                        |version| {
-                           Ok(format!("Discord {version}, {} konumuna onarıldı.", app.display()))
-                        },
-                     )
+                     install_selected(&local, &home, &app, wanted, true)
                   });
                }
                if action_button(ui, "Kaldır", CORAL, width, has_selection && !busy)
@@ -1225,6 +1280,10 @@ mod windows {
                }
             });
 
+            if self.installs.get(self.selected).is_some_and(|install| !install.phoenix) {
+               ui.add_space(10.0);
+               ui.label(egui::RichText::new(NO_PHOENIX).size(15.0).color(egui::Color32::from_rgb(250, 189, 47)));
+            }
             let status = self.status.lock().unwrap_or_else(PoisonError::into_inner).clone();
             if !status.is_empty() {
                ui.add_space(10.0);
@@ -1259,9 +1318,10 @@ mod windows {
    /// and writes its executable's path to `staged.txt` there, for the
    /// `phoenix-watch` workflow to run sigscan on.
    fn stage_phoenix(channel: &str, dir: &Path) -> misstep::Result<()> {
-      let package = crate::install::latest_package(&phoenix_manifest(), channel)
-         .filter(crate::install::usable)
-         .context("Discord bu kanal için kullanılabilir bir Phoenix sürümü bildirmedi")?;
+      let package = crate::install::latest_package(&phoenix_manifest(), channel)?;
+      if !crate::install::usable(&package) {
+         misstep::bail!("Discord bu kanal için kullanılabilir bir Phoenix sürümü bildirmedi");
+      }
       let staged = crate::install::stage(
          &package,
          &dir.join("stage"),
@@ -1711,12 +1771,11 @@ mod windows {
       let pins = site()
          .ok()
          .map(|root| format!("{}/discord.json", channel.base(&root)));
-      let builds = crate::install::builds(pins.as_deref(), PLATFORM);
+      let builds = crate::install::builds(pins.as_deref(), PLATFORM)?;
       let Some(first) = builds.first() else {
          misstep::bail!(
-            "Discord Phoenix erken erişimi bu hesapta aktif görünmüyor, bu yüzden Discord \
-             kurulmadı.\n\nÖnce Discord hesabınızda Phoenix erken erişimini etkinleştirin, ya da \
-             zaten etkinse internet bağlantınızı kontrol edip FourCord'u tekrar açın."
+            "Discord şu anda indirilebilir bir Discord Phoenix sürümü listelemiyor, bu yüzden \
+             Discord kurulmadı. Biraz sonra tekrar deneyin."
          );
       };
       let labels: Vec<String> = builds

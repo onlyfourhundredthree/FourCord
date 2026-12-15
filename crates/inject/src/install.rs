@@ -91,25 +91,42 @@ impl Progress {
 /// The build the channel's `discord.json` at `pins` pins for `platform`, then
 /// the newest on each of Discord's channels whose version isn't listed yet.
 /// Only Discord's own packages for this computer with a SHA-256 are listed.
-pub fn builds(pins: Option<&str>, platform: &str) -> Vec<Build> {
-   let (pinned, latest) = thread::scope(|scope| {
+///
+/// An error only when Discord's updater could not be reached at all, so a
+/// blocked connection never reads as an empty list.
+pub fn builds(pins: Option<&str>, platform: &str) -> misstep::Result<Vec<Build>> {
+   let (pinned, results) = thread::scope(|scope| {
       let pinned = scope.spawn(|| {
          let pins = crate::http::text(pins?, Duration::from_secs(10)).ok()?;
          crate::loaders::pin(&pins, platform)
       });
       let latest = CHANNELS.map(|channel| {
          scope.spawn(move || {
-            let url = format!(
-               "https://discord.com/api/updates/distributions/phoenix/manifests/latest?channel={channel}&platform=win&arch={ARCH}"
-            );
-            crate::loaders::latest(&crate::http::text(&url, Duration::from_secs(10)).ok()?)
+            let url = format!("{MANIFEST}?channel={channel}&platform=win&arch={ARCH}");
+            crate::http::text(&url, Duration::from_secs(10)).map(|text| crate::loaders::latest(&text))
          })
       });
-      (
-         pinned.join().ok().flatten(),
-         latest.map(|latest| latest.join().ok().flatten()),
-      )
+      (pinned.join().ok().flatten(), latest.map(|latest| latest.join().ok()))
    });
+   let mut latest = Vec::new();
+   let mut first_error = None;
+   for result in results {
+      match result {
+         Some(Ok(package)) => latest.push(package),
+         Some(Err(err)) => {
+            first_error.get_or_insert(err);
+            latest.push(None);
+         },
+         None => latest.push(None),
+      }
+   }
+   if pinned.is_none()
+      && latest.iter().all(Option::is_none)
+      && let Some(err) = first_error
+   {
+      return Err(err.context(NETWORK_HELP));
+   }
+   let latest: [Option<Package>; 4] = latest.try_into().unwrap_or([None, None, None, None]);
    let found = pinned
       .map(|package| (package, Source::Pinned))
       .into_iter()
@@ -129,20 +146,27 @@ pub fn builds(pins: Option<&str>, platform: &str) -> Vec<Build> {
          builds.push(Build { package, source });
       }
    }
-   builds
+   Ok(builds)
 }
 
 /// Discord's updater, which lists the newest Phoenix build per channel.
-pub const MANIFEST: &str =
-   "https://discord.com/api/updates/distributions/phoenix/manifests/latest";
+pub const MANIFEST: &str = "https://discord.com/api/updates/distributions/phoenix/manifests/latest";
 
 /// The newest build `manifest` (a [`MANIFEST`]-style URL) lists on Discord
 /// `channel` (`stable`, `ptb`, `canary`, `development`) for this computer.
-/// `None` without a network or a usable package, which never stops anything.
-pub fn latest_package(manifest: &str, channel: &str) -> Option<Package> {
+/// An error says whether Discord couldn't be reached (with [`NETWORK_HELP`])
+/// or answered with something unreadable.
+pub fn latest_package(manifest: &str, channel: &str) -> misstep::Result<Package> {
    let url = format!("{manifest}?channel={channel}&platform=win&arch={ARCH}");
-   crate::loaders::latest(&crate::http::text(&url, Duration::from_secs(10)).ok()?)
+   let text = crate::http::text(&url, Duration::from_secs(10))
+      .map_err(|err| err.context(NETWORK_HELP))?;
+   crate::loaders::latest(&text)
+      .ok_or_else(|| misstep::report!("Discord, {channel} kanalı için beklenmeyen bir yanıt verdi."))
 }
+
+/// What to tell someone whose connection to Discord is blocked, as it is in
+/// Turkey: app-based tunnels only carry the programs they list.
+pub const NETWORK_HELP: &str = "Discord sunucularına (discord.com) bağlanılamadı. Türkiye'deki erişim engeli nedeniyle SplitWire, WireSock, GoodbyeDPI gibi bir araç kullanıyorsanız FourCord.exe'yi de izin verilen uygulamalara ekleyin.";
 
 /// Whether `package` is Discord's own, for this computer, with a SHA-256 to
 /// check it by.
