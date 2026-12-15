@@ -776,13 +776,13 @@ impl Host {
       let Choices { enabled, chosen } = choices;
       let requested = manifest.starts(enabled);
       let header = Header {
-         platform:    manifest.platform,
-         description: manifest.description,
-         version:     manifest.version,
-         author:      manifest.author,
-         default_off: manifest.enabled == Some(false),
-         min_sunbird: manifest.min_sunbird,
-         restart:     manifest.restart,
+         platform:     manifest.platform,
+         description:  manifest.description,
+         version:      manifest.version,
+         author:       manifest.author,
+         default_off:  manifest.enabled == Some(false),
+         min_fourcord: manifest.min_sunbird,
+         restart:      manifest.restart,
       };
       let crc = crc32fast::hash(bytes);
       let sha256 = crate::repos::sha256(bytes);
