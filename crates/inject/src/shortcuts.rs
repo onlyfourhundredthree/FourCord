@@ -224,8 +224,8 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
    let links = [
-      (programs.join("FourCord.lnk"), "", "Discord with FourCord"),
-      (desktop.join("FourCord.lnk"), "", "Discord with FourCord"),
+      (programs.join("FourCord.lnk"), "", "FourCord ile Discord"),
+      (desktop.join("FourCord.lnk"), "", "FourCord ile Discord"),
    ];
    let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
    if remove {

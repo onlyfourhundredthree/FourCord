@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="tr">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>FourCord DevTools</title>
+<title>FourCord Geliştirici Araçları</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23f59e0b'/><circle cx='16' cy='16' r='5' fill='%23fff3b0'/></svg>" />
 <style>
   :root {
@@ -384,57 +384,57 @@
 </head>
 <body>
 <header>
-  <div class="brand">FourCord DevTools</div>
-  <div class="levels" id="tabs" role="group" aria-label="Panels">
-    <button data-tab="console" aria-pressed="true">Console</button>
-    <button data-tab="network" aria-pressed="false">Network</button>
-    <button data-tab="events" aria-pressed="false">Events</button>
-    <button data-tab="elements" aria-pressed="false">Elements</button>
+  <div class="brand">FourCord Geliştirici Araçları</div>
+  <div class="levels" id="tabs" role="group" aria-label="Paneller">
+    <button data-tab="console" aria-pressed="true">Konsol</button>
+    <button data-tab="network" aria-pressed="false">Ağ</button>
+    <button data-tab="events" aria-pressed="false">Olaylar</button>
+    <button data-tab="elements" aria-pressed="false">Öğeler</button>
   </div>
-  <div class="status" id="status">Connected</div>
+  <div class="status" id="status">Bağlandı</div>
   <div class="spacer"></div>
   <div class="tools" data-for="console">
-    <div class="levels" id="levels" role="group" aria-label="Log levels">
-      <button data-level="all" aria-pressed="true">All</button>
-      <button data-level="warn" aria-pressed="false">Warnings</button>
-      <button data-level="error" aria-pressed="false">Errors</button>
+    <div class="levels" id="levels" role="group" aria-label="Günlük düzeyleri">
+      <button data-level="all" aria-pressed="true">Tümü</button>
+      <button data-level="warn" aria-pressed="false">Uyarılar</button>
+      <button data-level="error" aria-pressed="false">Hatalar</button>
     </div>
-    <input type="search" id="filter" placeholder="Filter logs" aria-label="Filter logs" />
-    <label class="follow"><input type="checkbox" id="follow" checked /> Follow</label>
-    <button id="clear" class="ghost" title="Clear the view">Clear</button>
-    <button id="reload" title="Reload every plugin">Reload plugins</button>
+    <input type="search" id="filter" placeholder="Günlükleri filtrele" aria-label="Günlükleri filtrele" />
+    <label class="follow"><input type="checkbox" id="follow" checked /> Takip Et</label>
+    <button id="clear" class="ghost" title="Görünümü temizle">Temizle</button>
+    <button id="reload" title="Tüm eklentileri yeniden yükle">Eklentileri Yenile</button>
   </div>
   <div class="tools hidden" data-for="network">
     <span id="net-note" role="status"></span>
     <span id="net-hidden"></span>
-    <label class="follow" title="Hides telemetry (/science, /metrics) and game build polling"><input type="checkbox" id="net-noise" checked /> Hide noise</label>
-    <input type="search" id="net-filter" placeholder="Filter, -term hides" aria-label="Filter requests, a leading minus hides matches" />
-    <button id="net-clear" class="ghost" title="Clear the list">Clear</button>
+    <label class="follow" title="Telemetriyi (/science, /metrics) ve oyun derlemesi yoklamalarını gizler"><input type="checkbox" id="net-noise" checked /> Gürültüyü gizle</label>
+    <input type="search" id="net-filter" placeholder="Filtrele (-terim gizler)" aria-label="İstekleri filtrele, başındaki eksi eşleşmeleri gizler" />
+    <button id="net-clear" class="ghost" title="Listeyi temizle">Temizle</button>
   </div>
   <div class="tools hidden" data-for="events">
     <span id="ev-count" class="status"></span>
-    <div class="levels" id="ev-sources" role="group" aria-label="Sources">
-      <button data-source="all" aria-pressed="true">All</button>
+    <div class="levels" id="ev-sources" role="group" aria-label="Kaynaklar">
+      <button data-source="all" aria-pressed="true">Tümü</button>
       <button data-source="gateway" aria-pressed="false">Gateway</button>
       <button data-source="http" aria-pressed="false">HTTP</button>
-      <button data-source="native" aria-pressed="false">Hooks</button>
+      <button data-source="native" aria-pressed="false">Kancalar</button>
     </div>
-    <input type="search" id="ev-filter" placeholder="Filter, -term hides" aria-label="Filter events, a leading minus hides matches" />
-    <button id="ev-group" class="ghost" aria-pressed="false" title="Count each event instead of listing every one">Group</button>
-    <button id="ev-pause" class="ghost" aria-pressed="false" title="Stop taking new events into the view">Pause</button>
-    <button id="ev-clear" class="ghost" title="Clear the list">Clear</button>
+    <input type="search" id="ev-filter" placeholder="Filtrele (-terim gizler)" aria-label="Olayları filtrele, başındaki eksi eşleşmeleri gizler" />
+    <button id="ev-group" class="ghost" aria-pressed="false" title="Her olayı tek tek listelemek yerine say">Grupla</button>
+    <button id="ev-pause" class="ghost" aria-pressed="false" title="Yeni olayları görünüme almayı durdur">Duraklat</button>
+    <button id="ev-clear" class="ghost" title="Listeyi temizle">Temizle</button>
   </div>
   <div class="tools hidden" data-for="elements">
     <span id="el-note" role="status"></span>
     <span id="el-count" class="status"></span>
-    <input type="search" id="el-filter" placeholder="Filter IDs" aria-label="Filter element IDs" />
-    <button id="el-expand" class="ghost" title="Open or close every branch">Expand all</button>
-    <button id="el-unlight" class="ghost hidden" title="Stop painting over the selected element">Clear highlight</button>
-    <button id="el-reset" class="ghost" title="Forget what the recording saw">Reset</button>
-    <button id="el-record" aria-pressed="false" title="Record the IDs of the containers Discord lays out">Record</button>
+    <input type="search" id="el-filter" placeholder="Kimlikleri filtrele" aria-label="Öğe kimliklerini filtrele" />
+    <button id="el-expand" class="ghost" title="Tüm dalları aç veya kapat">Tümünü genişlet</button>
+    <button id="el-unlight" class="ghost hidden" title="Seçili öğeyi boyamayı durdur">Vurguyu temizle</button>
+    <button id="el-reset" class="ghost" title="Kaydedilenleri unut">Sıfırla</button>
+    <button id="el-record" aria-pressed="false" title="Discord'un yerleştirdiği kapsayıcıların kimliklerini kaydet">Kaydet</button>
   </div>
 </header>
-<main id="elements" class="hidden" data-for="elements" role="tree" aria-label="Element IDs">
+<main id="elements" class="hidden" data-for="elements" role="tree" aria-label="Öğe kimlikleri">
   <div id="el-tree"></div>
   <p class="empty" id="el-empty"></p>
 </main>
@@ -450,56 +450,56 @@
   <div id="requests">
     <table>
       <thead><tr>
-        <th class="c-method">Method</th><th class="c-path">Path</th><th class="c-status">Status</th>
-        <th class="c-ms">Duration</th><th class="c-size">Size</th><th class="c-time">Time</th>
+        <th class="c-method">Yöntem</th><th class="c-path">Yol</th><th class="c-status">Durum</th>
+        <th class="c-ms">Süre</th><th class="c-size">Boyut</th><th class="c-time">Saat</th>
       </tr></thead>
       <tbody id="net-rows"></tbody>
     </table>
-    <p class="empty" id="net-empty">No requests yet. Discord's API requests show up here as Phoenix sends them.</p>
+    <p class="empty" id="net-empty">Henüz istek yok. Phoenix gönderdikçe Discord API istekleri burada görünür.</p>
   </div>
-  <aside id="detail" class="hidden" aria-label="Request details">
+  <aside id="detail" class="hidden" aria-label="İstek ayrıntıları">
     <div class="detail-head">
       <span id="detail-method" class="badge"></span>
       <strong id="detail-title"></strong>
-      <button id="detail-close" class="ghost" title="Close" aria-label="Close">Close</button>
+      <button id="detail-close" class="ghost" title="Kapat" aria-label="Kapat">Kapat</button>
     </div>
     <div id="detail-meta"></div>
-    <div class="subtabs" id="subtabs" role="group" aria-label="Request details">
-      <button data-sub="headers" aria-pressed="true">Headers</button>
-      <button data-sub="payload" aria-pressed="false">Payload</button>
-      <button data-sub="response" aria-pressed="false">Response</button>
+    <div class="subtabs" id="subtabs" role="group" aria-label="İstek ayrıntıları">
+      <button data-sub="headers" aria-pressed="true">Başlıklar</button>
+      <button data-sub="payload" aria-pressed="false">Yük</button>
+      <button data-sub="response" aria-pressed="false">Yanıt</button>
     </div>
     <section class="pane" data-sub="headers">
-      <h3>General</h3>
+      <h3>Genel</h3>
       <dl class="kv" id="d-general"></dl>
-      <h3>Response headers <span class="count" id="d-res-count"></span></h3>
+      <h3>Yanıt başlıkları <span class="count" id="d-res-count"></span></h3>
       <dl class="kv" id="d-res-headers"></dl>
-      <h3>Request headers <span class="count" id="d-req-count"></span></h3>
+      <h3>İstek başlıkları <span class="count" id="d-req-count"></span></h3>
       <dl class="kv" id="d-req-headers"></dl>
     </section>
     <section class="pane hidden" data-sub="payload">
-      <div class="pane-tools"><button class="ghost" data-copy="request">Copy</button></div>
+      <div class="pane-tools"><button class="ghost" data-copy="request">Kopyala</button></div>
       <div id="detail-request"></div>
     </section>
     <section class="pane hidden" data-sub="response">
-      <div class="pane-tools"><button class="ghost" data-copy="response">Copy</button></div>
+      <div class="pane-tools"><button class="ghost" data-copy="response">Kopyala</button></div>
       <div id="detail-response"></div>
     </section>
   </aside>
 </main>
 <div class="menu hidden" id="menu" role="menu">
-  <button role="menuitem" data-act="copy">Copy as phoenix request</button>
-  <button role="menuitem" data-act="send">Send in console</button>
+  <button role="menuitem" data-act="copy">phoenix isteği olarak kopyala</button>
+  <button role="menuitem" data-act="send">Konsolda gönder</button>
   <hr />
-  <button role="menuitem" data-act="path">Copy path</button>
-  <button role="menuitem" data-act="response">Copy response</button>
+  <button role="menuitem" data-act="path">Yolu kopyala</button>
+  <button role="menuitem" data-act="response">Yanıtı kopyala</button>
 </div>
 <footer>
   <span aria-hidden="true">›</span>
-  <textarea id="prompt" rows="1" spellcheck="false" aria-label="JavaScript to run in the plugin runtime"
-    placeholder="Run JavaScript in the plugin runtime, like Object.keys(phoenix) or await phoenix.sleep(100)"></textarea>
-  <ul class="complete hidden" id="complete" role="listbox" aria-label="Completions"></ul>
-  <small><kbd>Tab</kbd> complete · <kbd>Enter</kbd> run · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>↑</kbd><kbd>↓</kbd> history</small>
+  <textarea id="prompt" rows="1" spellcheck="false" aria-label="Eklenti çalışma zamanında çalıştırılacak JavaScript"
+    placeholder="Eklenti çalışma zamanında JavaScript çalıştırın (ör. Object.keys(phoenix) veya await phoenix.sleep(100))"></textarea>
+  <ul class="complete hidden" id="complete" role="listbox" aria-label="Tamamlamalar"></ul>
+  <small><kbd>Tab</kbd> tamamla · <kbd>Enter</kbd> çalıştır · <kbd>Shift</kbd>+<kbd>Enter</kbd> yeni satır · <kbd>↑</kbd><kbd>↓</kbd> geçmiş</small>
 </footer>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -518,7 +518,7 @@ at = past.length;
 
 function setOnline(ok, why = '') {
   $('status').classList.toggle('off', !ok);
-  $('status').textContent = ok ? 'Connected' : 'Disconnected' + (why ? ': ' + why : '');
+  $('status').textContent = ok ? 'Bağlandı' : 'Bağlantı kesildi' + (why ? ': ' + why : '');
 }
 
 async function api(path, opts) {
@@ -899,9 +899,9 @@ $('clear').onclick = () => { view.replaceChildren(); };
 $('reload').onclick = async () => {
   try {
     await api('/plugins/reload-all', { method: 'POST' });
-    add('note', '', 'Reloaded every plugin');
+    add('note', '', 'Tüm eklentiler yeniden yüklendi');
   } catch (err) {
-    add('result failed', '', 'Reload failed: ' + err.message);
+    add('result failed', '', 'Yeniden yükleme başarısız: ' + err.message);
   }
 };
 
@@ -981,7 +981,7 @@ function renderNet() {
     const text = `${entry.method} ${entry.path} ${entry.status ?? ''}`.toLowerCase();
     return wanted.every((term) => text.includes(term)) && !unwanted.some((term) => text.includes(term));
   });
-  $('net-hidden').textContent = hidden ? `${hidden} hidden` : '';
+  $('net-hidden').textContent = hidden ? `${hidden} gizli` : '';
   const longest = Math.max(1, ...shown.map((entry) => entry.ms ?? 0));
   rows.replaceChildren(...shown.map((entry) => {
     const row = document.createElement('tr');
@@ -1110,26 +1110,26 @@ async function select(id) {
       );
       showBody($('detail-response'), res.body);
     } else {
-      $('detail-meta').textContent = 'Waiting for the response';
+      $('detail-meta').textContent = 'Yanıt bekleniyor';
       $('detail-response').replaceChildren();
     }
     showBody($('detail-request'), found.request);
     fillKv($('d-general'), [
-      ['Request', found.method + ' ' + found.path],
-      ['Status', res ? String(res.status) : 'pending'],
-      ['Duration', res ? res.ms + ' ms' : ''],
-      ['Response size', res ? size(res.body.size) : ''],
-      ['Request size', size(found.request.size)],
-      ['Started', started],
+      ['İstek', found.method + ' ' + found.path],
+      ['Durum', res ? String(res.status) : 'bekliyor'],
+      ['Süre', res ? res.ms + ' ms' : ''],
+      ['Yanıt boyutu', res ? size(res.body.size) : ''],
+      ['İstek boyutu', size(found.request.size)],
+      ['Başladı', started],
     ], '');
     const received = res ? found.response_headers : [];
     fillKv($('d-res-headers'), byName(received),
-      res ? 'Not captured for this response' : 'Waiting for the response');
-    fillKv($('d-req-headers'), byName(found.request_headers), 'None');
+      res ? 'Bu yanıt için yakalanmadı' : 'Yanıt bekleniyor');
+    fillKv($('d-req-headers'), byName(found.request_headers), 'Yok');
     $('d-res-count').textContent = received?.length ? `(${received.length})` : '';
     $('d-req-count').textContent = found.request_headers?.length ? `(${found.request_headers.length})` : '';
   } catch (err) {
-    $('detail-meta').textContent = 'No longer in the log: ' + err.message;
+    $('detail-meta').textContent = 'Artık günlükte değil: ' + err.message;
   }
 }
 
@@ -1161,9 +1161,9 @@ function note(text) {
 async function copy(text, what) {
   try {
     await navigator.clipboard.writeText(text);
-    note('Copied the ' + what);
+    note(what + ' kopyalandı');
   } catch (err) {
-    note('Copy failed: ' + err.message);
+    note('Kopyalama başarısız: ' + err.message);
   }
 }
 
@@ -1177,21 +1177,21 @@ async function act(name, pending) {
   try {
     found = await pending;
   } catch {
-    note('That request is no longer in the log');
+    note('Bu istek artık günlükte yok');
     return;
   }
-  if (name === 'path') return copy(found.path, 'path');
+  if (name === 'path') return copy(found.path, 'yol');
   if (name === 'response') {
-    if (!found.response) return note('No response yet');
-    if (found.response.body.text == null) return note('The response body was not kept');
-    return copy(pretty(found.response.body.text), 'response');
+    if (!found.response) return note('Henüz yanıt yok');
+    if (found.response.body.text == null) return note('Yanıt gövdesi saklanmadı');
+    return copy(pretty(found.response.body.text), 'yanıt');
   }
   const call = snippet(found);
-  if (!call) return note('The request body was not kept, so it cannot be repeated');
-  if (name === 'copy') return copy('await ' + call, 'request');
-  if (found.method !== 'GET' && !confirm(`Send ${found.method} ${found.path} again as this account?`)) return;
+  if (!call) return note('İstek gövdesi saklanmadı, bu yüzden tekrarlanamaz');
+  if (name === 'copy') return copy('await ' + call, 'istek');
+  if (found.method !== 'GET' && !confirm(`${found.method} ${found.path} isteği bu hesapla tekrar gönderilsin mi?`)) return;
   showTab('console');
-  await evaluate(`${call}.then((res) => phoenix.log.info(res.status, res.text()), (err) => phoenix.log.error(String(err))); "sent, the reply follows"`);
+  await evaluate(`${call}.then((res) => phoenix.log.info(res.status, res.text()), (err) => phoenix.log.error(String(err))); "gönderildi, yanıt aşağıda"`);
 }
 
 rows.addEventListener('click', (event) => {
@@ -1253,12 +1253,12 @@ for (const button of document.querySelectorAll('[data-copy]')) {
     try {
       found = await entry(selected);
     } catch {
-      return note('That request is no longer in the log');
+      return note('Bu istek artık günlükte yok');
     }
     const body = button.dataset.copy === 'request' ? found.request : found.response?.body;
-    if (!body || !body.size) return note('Nothing to copy');
-    if (body.text == null) return note('That body was not kept');
-    copy(pretty(body.text), button.dataset.copy === 'request' ? 'payload' : 'response');
+    if (!body || !body.size) return note('Kopyalanacak bir şey yok');
+    if (body.text == null) return note('O gövde saklanmadı');
+    copy(pretty(body.text), button.dataset.copy === 'request' ? 'yük' : 'yanıt');
   };
 }
 $('detail-close').onclick = () => {
@@ -1304,10 +1304,10 @@ function renderElements() {
   const lit = recorded.lit ? recorded.lit.join(KEY) : null;
   const record = $('el-record');
   record.setAttribute('aria-pressed', String(recorded.recording));
-  record.textContent = recorded.recording ? 'Stop' : 'Record';
+  record.textContent = recorded.recording ? 'Durdur' : 'Kaydet';
   record.disabled = !recorded.supported;
   $('el-unlight').classList.toggle('hidden', !recorded.lit);
-  $('el-count').textContent = recorded.elements.length ? recorded.elements.length + ' paths' : '';
+  $('el-count').textContent = recorded.elements.length ? recorded.elements.length + ' yol' : '';
   const rows = [];
   const matches = (node) => !query || node.name.toLowerCase().includes(query)
     || [...node.children.values()].some(matches);
@@ -1325,7 +1325,7 @@ function renderElements() {
       caret.className = 'caret';
       if (child.children.size) {
         caret.textContent = expanded ? '▾' : '▸';
-        caret.setAttribute('aria-label', expanded ? 'Collapse' : 'Expand');
+        caret.setAttribute('aria-label', expanded ? 'Daralt' : 'Genişlet');
         row.setAttribute('aria-expanded', String(Boolean(expanded)));
         caret.onclick = (event) => {
           event.stopPropagation();
@@ -1343,11 +1343,11 @@ function renderElements() {
       times.textContent = (child.count || child.total).toLocaleString() + '×';
       const copyButton = document.createElement('button');
       copyButton.className = 'ghost copy';
-      copyButton.textContent = 'Copy';
-      copyButton.title = 'Copy ' + selector(child.path);
+      copyButton.textContent = 'Kopyala';
+      copyButton.title = 'Kopyala: ' + selector(child.path);
       copyButton.onclick = (event) => {
         event.stopPropagation();
-        copy(selector(child.path), 'selector');
+        copy(selector(child.path), 'seçici');
       };
       row.append(caret, name, times, copyButton);
       row.onclick = () => {
@@ -1365,10 +1365,10 @@ function renderElements() {
   $('el-tree').replaceChildren(...rows);
   $('el-empty').classList.toggle('hidden', rows.length > 0);
   $('el-empty').textContent = !recorded.supported
-    ? 'Element rules are off on this build, so nothing can be recorded. The log says why.'
+    ? 'Öğe kuralları bu derlemede kapalı, bu yüzden hiçbir şey kaydedilemez. Nedenini günlükte görebilirsiniz.'
     : recorded.elements.length
-      ? 'No ID matches the filter.'
-      : 'Press Record, then use Discord: the IDs of the containers it lays out show up here as a tree. Click one to paint it red in Discord.';
+      ? 'Hiçbir kimlik filtreyle eşleşmiyor.'
+      : 'Kaydet\'e basın, sonra Discord\'u kullanın: yerleştirdiği kapsayıcıların kimlikleri burada bir ağaç olarak görünür. Birine tıklayarak Discord\'da kırmızıya boyayın.';
 }
 
 async function elements(path, body) {
@@ -1380,7 +1380,7 @@ async function elements(path, body) {
     recorded = JSON.parse(text);
     renderElements();
   } catch (err) {
-    note('Elements: ' + err.message);
+    note('Öğeler: ' + err.message);
   }
 }
 
@@ -1396,7 +1396,7 @@ $('el-expand').onclick = () => {
   open.clear();
   shut.clear();
   if (!expandAll) recorded.elements.forEach((seen) => shut.add(seen.path[0]));
-  $('el-expand').textContent = expandAll ? 'Collapse all' : 'Expand all';
+  $('el-expand').textContent = expandAll ? 'Tümünü daralt' : 'Tümünü genişlet';
   renderElements();
 };
 $('el-filter').oninput = renderElements;
@@ -1451,7 +1451,7 @@ function renderEvents() {
       return wanted.every((term) => text.includes(term)) && !unwanted.some((term) => text.includes(term));
     })
     .sort((a, b) => b.id - a.id);
-  $('ev-count').textContent = shown.length ? `${shown.length.toLocaleString()} events` : '';
+  $('ev-count').textContent = shown.length ? `${shown.length.toLocaleString()} olay` : '';
   const badge = (source) => span('badge src-' + source, source);
   if (evGroup) {
     const groups = new Map();
@@ -1463,11 +1463,11 @@ function renderEvents() {
       group.bytes += bytes ?? 0;
       groups.set(key, group);
     }
-    $('ev-head').replaceChildren(headRow(['Source', 'c-src'], ['Name', ''], ['Count', 'c-count'], ['Size', 'c-size'], ['Last', 'c-time']));
+    $('ev-head').replaceChildren(headRow(['Kaynak', 'c-src'], ['Ad', ''], ['Sayı', 'c-count'], ['Boyut', 'c-size'], ['Son', 'c-time']));
     evRows.replaceChildren(...[...groups.values()].sort((a, b) => b.count - a.count).map((group) => {
       const row = document.createElement('tr');
       row.dataset.name = group.name;
-      row.title = 'List these';
+      row.title = 'Bunları listele';
       row.append(
         holding('c-src', badge(group.source)),
         holding('', span('p', group.name)),
@@ -1478,7 +1478,7 @@ function renderEvents() {
       return row;
     }));
   } else {
-    $('ev-head').replaceChildren(headRow(['Source', 'c-src'], ['Name', ''], ['Size', 'c-size'], ['Time', 'c-time']));
+    $('ev-head').replaceChildren(headRow(['Kaynak', 'c-src'], ['Ad', ''], ['Boyut', 'c-size'], ['Saat', 'c-time']));
     evRows.replaceChildren(...shown.flatMap((entry) => {
       const [name, detail, bytes] = describe(entry);
       const row = document.createElement('tr');
@@ -1505,8 +1505,8 @@ function renderEvents() {
   }
   $('ev-empty').classList.toggle('hidden', shown.length > 0);
   $('ev-empty').textContent = traces.size > 0 && [...traces.keys()].some((id) => id > evFloor)
-    ? 'No event matches the filter.'
-    : 'No events yet. Gateway events, Discord\'s API requests and calls into functions hooked with phoenix.native.hook show up here as they happen, by name and size only.';
+    ? 'Hiçbir olay filtreyle eşleşmiyor.'
+    : 'Henüz olay yok. Gateway olayları, Discord\'un API istekleri ve phoenix.native.hook ile kancalanan fonksiyon çağrıları gerçekleştikçe burada, yalnızca ad ve boyutuyla görünür.';
 }
 
 async function pollEvents() {
@@ -1561,7 +1561,7 @@ $('ev-group').onclick = () => {
 $('ev-pause').onclick = () => {
   evPaused = !evPaused;
   $('ev-pause').setAttribute('aria-pressed', String(evPaused));
-  $('ev-pause').textContent = evPaused ? 'Resume' : 'Pause';
+  $('ev-pause').textContent = evPaused ? 'Devam Ettir' : 'Duraklat';
   if (!evPaused) pollEvents();
 };
 $('ev-clear').onclick = () => {

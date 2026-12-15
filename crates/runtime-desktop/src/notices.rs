@@ -370,7 +370,7 @@ fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
 fn waiting_pill(waiting: usize) -> Option<RawDiv> {
    let pal = crate::mana_theme::fourcord_palette();
    let mut pill = text(
-      &format!("+{waiting} more"),
+      &format!("+{waiting} daha"),
       crate::mana_theme::color_to_argb(pal.text_muted),
       12.0,
    )?;
@@ -463,7 +463,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    if notice.pressable
       && let Some(open) = gpui::build_raw_button(
          &format!("fourcord-notice-{slot}-open"),
-         "Open",
+         "Aç",
          BtnVariant::Primary,
          BtnSize::Small,
          &raw const BUTTON_VTBL,

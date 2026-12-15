@@ -110,12 +110,12 @@ fn report(result: Result<String, String>) {
 pub(super) fn toggle(file: String, on: bool) {
    std::thread::spawn(move || {
       let result = if on {
-         looks::apply_file(Owner::Settings, &file).map(|()| format!("Theme {file} on"))
+         looks::apply_file(Owner::Settings, &file).map(|()| format!("{file} teması açıldı"))
       } else if looks::active_file().as_deref() == Some(file.as_str()) {
          looks::clear_theme();
-         Ok(format!("Theme {file} off"))
+         Ok(format!("{file} teması kapatıldı"))
       } else {
-         Ok(format!("Theme {file} is off"))
+         Ok(format!("{file} teması kapalı"))
       };
       report(result);
    });
@@ -170,20 +170,20 @@ fn delete(file: String) {
          .map_err(|err| err.to_string())
          .and_then(|()| {
             forgot.map_err(|err| {
-               format!("Deleted {file}, but its settings stay in themes.json for now: {err}")
+               format!("{file} silindi ancak ayarları şimdilik themes.json içinde kaldı: {err}")
             })
          })
-         .map(|()| format!("Deleted {file}"));
+         .map(|()| format!("{file} silindi"));
       report(result);
    });
 }
 
 /// Checks `bytes` imported as `name` and saves them into the themes folder.
 fn save(name: &str, bytes: &[u8]) -> Result<String, String> {
-   let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
+   let theme = import::prepare(name, bytes).map_err(|err| format!("İçe aktarılamadı: {err}"))?;
    let replaced = import::save(&looks::themes_dir(), &theme).map_err(|err| err.to_string())?;
-   let verb = if replaced { "Updated" } else { "Imported" };
-   Ok(format!("{verb} {}", theme.file))
+   let verb = if replaced { "güncellendi" } else { "içe aktarıldı" };
+   Ok(format!("{} {verb}", theme.file))
 }
 
 pub(super) fn import_file() {
@@ -203,7 +203,7 @@ pub(super) fn import_file() {
       });
       let result = match read {
          Ok(_) => save(&name, &bytes),
-         Err(err) => Err(format!("Reading {name}: {err}")),
+         Err(err) => Err(format!("{name} okunamadı: {err}")),
       };
       report(result);
    });
@@ -213,14 +213,14 @@ pub(super) fn import_file() {
 /// without Discord's session.
 pub(super) fn import_url() {
    crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Theme link (https://.../name.theme.css)".to_owned(),
+      title:     "Tema bağlantısı (https://.../isim.theme.css)".to_owned(),
       on_submit: Arc::new(|url| report(download(&url))),
    });
 }
 
 fn download(url: &str) -> Result<String, String> {
    if !url.starts_with("https://") {
-      return Err("Theme links must start with https://".to_owned());
+      return Err("Tema bağlantıları https:// ile başlamalıdır".to_owned());
    }
    let request = Request {
       url:              url.to_owned(),
@@ -230,9 +230,9 @@ fn download(url: &str) -> Result<String, String> {
       follow_redirects: false,
    };
    let response = fetch::send_within(request, |next| next.starts_with("https://"))
-      .map_err(|err| format!("Downloading the theme: {err}"))?;
+      .map_err(|err| format!("Tema indirilemedi: {err}"))?;
    if !(200..300).contains(&response.status) {
-      return Err(format!("Downloading the theme: HTTP {}", response.status));
+      return Err(format!("Tema indirilemedi: HTTP {}", response.status));
    }
    save(url, &response.body)
 }
@@ -256,15 +256,15 @@ pub(super) fn confirm_delete(file: String) {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    format!("Delete {file}?"),
+      title:    format!("{file} silinsin mi?"),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "The file is removed from the themes folder. Import it again to get it back."
+            text:  "Dosya temalar klasöründen silinir. Geri getirmek için yeniden içe aktar."
                .to_owned(),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Delete".to_owned(),
+            label:    "Sil".to_owned(),
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -335,7 +335,7 @@ pub(super) fn open_settings(file: String) {
    std::thread::spawn(move || {
       if !crate::modal::hooked() {
          return report(Err(
-            "Theme settings need Discord's dialogs, which this build doesn't have".to_owned(),
+            "Tema ayarları, Discord'un bu derlemede bulunmayan diyaloglarını ister".to_owned(),
          ));
       }
       let read = read_contained_theme(&looks::themes_dir(), &file)
@@ -633,18 +633,18 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
             on_event,
          },
          crate::modal::ModalSection::Dialog {
-            subtitle: Some("Changes show right away and stay with this theme.".to_owned()),
+            subtitle: Some("Değişiklikler hemen görünür ve bu temayla kaydedilir.".to_owned()),
             size:     DialogSize::Small,
          },
          crate::modal::ModalSection::Footer(vec![
             crate::modal::ModalButton {
-               label:    "Reset".to_owned(),
+               label:    "Sıfırla".to_owned(),
                danger:   false,
                primary:  false,
                on_press: Arc::new(move || change(tree, None)),
             },
             crate::modal::ModalButton {
-               label:    "Done".to_owned(),
+               label:    "Bitti".to_owned(),
                danger:   false,
                primary:  true,
                on_press: Arc::new(move || done(tree)),
@@ -785,9 +785,9 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       root,
       grid(
          b,
-         "Themes",
+         "Temalar",
          cards,
-         "Import a .theme.css file or link, or put one in the themes folder.",
+         "Bir .theme.css dosyası veya bağlantısı içe aktar ya da temalar klasörüne koy.",
       ),
    )
 }
@@ -798,7 +798,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
    let mut row = b.h_row(10.0, true);
    if let Some(about) = b.text_line(
-      "One theme shows at a time. Turning it off brings back Discord's colors.",
+      "Aynı anda tek tema görünür. Kapatmak Discord'un kendi renklerini geri getirir.",
       b.theme.muted,
       13.0,
    ) {
@@ -808,7 +808,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    for (id, label, variant, action) in [
       (
          "fourcord-theme-import-file",
-         "+ File",
+         "+ Dosya",
          BtnVariant::Primary,
          Action::ImportThemeFile,
       ),
@@ -820,7 +820,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       ),
       (
          "fourcord-theme-folder",
-         "Open Folder",
+         "Klasörü Aç",
          BtnVariant::Secondary,
          Action::OpenThemesFolder,
       ),
@@ -842,7 +842,8 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       });
    let unsupported = (!supported).then(|| {
       (
-         "This Discord build can't be themed, so themes can be managed but not shown.".to_owned(),
+         "Bu Discord sürümü temaları desteklemiyor; temalar yönetilebilir ancak görünmez."
+            .to_owned(),
          b.theme.danger,
       )
    });
@@ -860,7 +861,7 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    let mut desc = theme.description.unwrap_or_default();
    for part in theme
       .author
-      .map(|author| format!("by {author}"))
+      .map(|author| format!("Geliştirici: {author}"))
       .into_iter()
       .chain([theme.file.clone()])
    {
@@ -881,8 +882,8 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
       controls = b.push_div(controls, gear);
    }
    for (svg, fallback, color, action) in [
-      (PENCIL_SVG, "Edit", b.theme.muted, Action::EditTheme(theme.file.clone())),
-      (TRASH_SVG, "Delete", b.theme.danger, Action::DeleteTheme(theme.file.clone())),
+      (PENCIL_SVG, "Düzenle", b.theme.muted, Action::EditTheme(theme.file.clone())),
+      (TRASH_SVG, "Sil", b.theme.danger, Action::DeleteTheme(theme.file.clone())),
    ] {
       if let Some(icon) = b.tinted_icon_button(svg, fallback, color, action) {
          controls = b.push_div(controls, icon);

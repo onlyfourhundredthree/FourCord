@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,3 +50,122 @@ jobs:
           name: FourCord-windows-x86_64
           path: dist/*
           if-no-files-found: error
+
+  build-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@nightly-2026-11-20
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            plugins
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Binaryen (wasm-opt)
+        run: |
+          set -euo pipefail
+          if url=$(curl -fsSL https://api.github.com/repos/WebAssembly/binaryen/releases/latest | jq -r '.assets[] | select(.name | test("x86_64-linux\\.tar\\.gz$")) | .browser_download_url' | head -n1) && [ -n "$url" ]; then
+            mkdir -p "$RUNNER_TEMP/binaryen"
+            curl -fsSL "$url" | tar -xz --strip-components=1 -C "$RUNNER_TEMP/binaryen"
+            echo "WASM_OPT=$RUNNER_TEMP/binaryen/bin/wasm-opt" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update
+            sudo apt-get install -y binaryen
+          fi
+
+      - name: Build plugin-pack
+        run: cargo build --release -p plugin-pack
+
+      - name: Pack WASM plugins
+        run: |
+          set -euo pipefail
+          mkdir -p packed-plugins
+          dirs=()
+          for d in plugins/*/; do
+            if [ -f "${d}Cargo.toml" ]; then
+              dirs+=("$d")
+            fi
+          done
+          ./target/release/plugin-pack "${dirs[@]}" --out packed-plugins > packed-plugins/manifests.jsonl
+          wc -l packed-plugins/manifests.jsonl
+
+      - name: Upload plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FourCord-plugins
+          path: packed-plugins/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build-windows, build-plugins]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: FourCord-windows-x86_64
+          path: artifacts/win
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: FourCord-plugins
+          path: artifacts/plugins
+
+      - name: Build dist branch payload
+        run: |
+          python3 scripts/publish-dist.py \
+            --dll artifacts/win/FourCord.dll \
+            --exe artifacts/win/FourCord.exe \
+            --plugins-dir artifacts/plugins \
+            --manifests artifacts/plugins/manifests.jsonl \
+            --out dist-branch
+
+      - name: Push dist branch
+        run: |
+          set -euo pipefail
+          git -C dist-branch init -b dist
+          git -C dist-branch config user.name "github-actions[bot]"
+          git -C dist-branch config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C dist-branch add -A
+          git -C dist-branch commit -m "Publish FourCord dist (${{ github.sha }})"
+          git -C dist-branch push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp artifacts/win/FourCord.exe release-assets/FourCord.exe
+          cp artifacts/win/FourCord.dll release-assets/FourCord.dll
+          cp artifacts/win/sigscan.exe release-assets/sigscan.exe
+          cp artifacts/win/FourCord.exe release-assets/fourcord-windows-x86_64.exe
+          (cd artifacts/win && zip -9 "../../release-assets/FourCord-windows-x86_64.zip" FourCord.exe FourCord.dll sigscan.exe)
+          if gh release view latest >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -fa latest -m "Latest FourCord Windows build" "${{ github.sha }}"
+            git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" refs/tags/latest
+            gh release edit latest \
+              --title "FourCord Latest" \
+              --notes "Automated Windows desktop & WASM plugin build from \`${{ github.sha }}\`."
+            gh release upload latest release-assets/* --clobber
+          else
+            gh release create latest release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "FourCord Latest" \
+              --notes "Automated Windows desktop & WASM plugin build from \`${{ github.sha }}\`."
+          fi

@@ -90,32 +90,33 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "Welcome to FourCord".to_owned(),
+      title:    "FourCord'a Hoş Geldin".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "FourCord is running inside Discord. Choose how it starts; you can change this \
-                    any time in User Settings -> FourCord -> General."
+            text:  "FourCord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu \
+                    istediğin zaman Kullanıcı Ayarları -> FourCord Ayarları -> Genel bölümünden \
+                    değiştirebilirsin."
                .to_owned(),
          },
          switch(
             "fourcord-onboard-auto-start",
-            "Start FourCord on login",
-            "Open Discord with FourCord when you sign in to your computer.",
+            "Oturum açıldığında FourCord'u başlat",
+            "Bilgisayarda oturum açtığında Discord'u FourCord ile aç.",
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
             "fourcord-onboard-auto-update",
-            "Auto-update FourCord on launch",
-            "Download the newest FourCord loader each time the launcher starts Discord.",
+            "Başlangıçta FourCord'u otomatik güncelle",
+            "Başlatıcı Discord'u her açtığında en güncel FourCord sürümünü indir.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),
          ModalSection::Buttons {
             title:   None,
             buttons: vec![ModalButton {
-               label:    "Save & Continue".to_owned(),
+               label:    "Kaydet ve Devam Et".to_owned(),
                danger:   false,
                primary:  true,
                on_press: Arc::new(|| {

@@ -1855,7 +1855,7 @@ mod tests {
    #[test]
    fn owned_bytes_clone_and_drop_roundtrip() {
       let raw = make_owned_bytes(b"hello fourcord".to_vec());
-      assert_eq!(raw.len, 13);
+      assert_eq!(raw.len, 14);
       // SAFETY: testing our own vtable clone + double drop.
       unsafe {
          let cloned = ((*raw.vtable).clone)(&raw.data, raw.ptr, raw.len);

@@ -926,13 +926,13 @@ pub fn offer_pending_restart() {
          return;
       };
       let picked = platform.choose(
-         Some("Restart Discord?"),
+         Some("Discord yeniden başlatılsın mı?"),
          Some(&format!(
-            "Your changes to {names} apply after Discord restarts."
+            "{names} üzerindeki değişiklikleriniz Discord yeniden başladığında uygulanır."
          )),
          &[
-            ChoiceSpec::new("Restart Now", false),
-            ChoiceSpec::new("Later", false),
+            ChoiceSpec::new("Şimdi Yeniden Başlat", false),
+            ChoiceSpec::new("Daha Sonra", false),
          ],
       );
       if matches!(picked, Ok(Some(0)))

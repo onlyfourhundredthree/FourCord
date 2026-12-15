@@ -6,5 +6,6 @@ fn main() {
       "FourCord.dll",
       "FourCord runtime for Discord Phoenix",
       None,
+      None,
    );
 }

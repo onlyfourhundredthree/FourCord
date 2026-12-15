@@ -23,6 +23,7 @@ use super::{
    Tab,
    UiState,
    W_FULL,
+   backup_tab,
    catalog,
    chrome,
    general,
@@ -74,6 +75,7 @@ pub(super) fn render(
       Tab::Themes => themes::render_tab(b, column),
       Tab::General => general::render_tab(b, column),
       Tab::Updater => b.push_div(column, general::updater_card(b)),
+      Tab::Backup => backup_tab::render_tab(b, column),
    };
 
    page = b.push_div(page, column);
@@ -86,9 +88,9 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
    let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
    let counts = if total == 0 {
-      format!("v{RELEASE} · No plugins installed yet")
+      format!("v{RELEASE} · Henüz eklenti yüklü değil")
    } else {
-      format!("v{RELEASE} · {enabled} of {total} plugins on")
+      format!("v{RELEASE} · {enabled} / {total} eklenti aktif")
    };
 
    let mut hero = b.card(10.0, 18.0, 12.0, 0.24);
@@ -112,7 +114,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-header-reload",
-      "Reload All",
+      "Tümünü Yenile",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::ReloadAll,
@@ -120,7 +122,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-header-devtools",
-      "DevTools",
+      "Geliştirici Araçları",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::OpenDevTools,
@@ -133,15 +135,14 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut shown = false;
    let failed = crate::health::snapshot().feature_failures().len();
    if failed > 0 {
-      let plural = if failed == 1 { "patch" } else { "patches" };
-      let label = format!("{failed} {plural} off on this Discord build");
+      let label = format!("Bu Discord sürümünde {failed} yama devre dışı");
       if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
          chips = b.push_div(chips, chip);
          shown = true;
       }
    }
    if crate::safe_mode::reason().is_some()
-      && let Some(chip) = b.chip("Safe mode: plugins off", b.theme.danger, 0.16)
+      && let Some(chip) = b.chip("Güvenli mod: eklentiler kapalı", b.theme.danger, 0.16)
    {
       chips = b.push_div(chips, chip);
       shown = true;
@@ -149,9 +150,9 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    if let Some(found) = update::found()
       && let Some(chip) = b.chip(
          if crate::update_is_staged(&found) {
-            "Restart to apply"
+            "Uygulamak için yeniden başlat"
          } else {
-            "Update available"
+            "Güncelleme mevcut"
          },
          b.theme.positive,
          0.16,

@@ -11,6 +11,7 @@ use super::{
    DesktopCompat,
    PluginFilter,
    RawDiv,
+   Tab,
    UiState,
    chain,
    chrome::Theme,
@@ -74,11 +75,11 @@ pub(super) fn render_tab(
       .map(|plugin| card(b, plugin))
       .collect();
    let empty = if plugins.is_empty() {
-      "Open Plugin Catalog to install plugins."
+      "Eklenti yüklemek için Eklenti Kataloğu düğmesini kullan."
    } else {
-      "No plugins match the current filters."
+      "Mevcut filtrelere uyan eklenti yok."
    };
-   b.push_div(root, grid(b, "Plugins", cards, empty))
+   b.push_div(root, grid(b, "Eklentiler", cards, empty))
 }
 
 /// Shows FourCord's plugins folder in the file manager. The opener waits for
@@ -96,6 +97,14 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
    actions = b.push_button(
       actions,
+      "fourcord-open-catalog",
+      "Eklenti Kataloğu",
+      BtnVariant::Primary,
+      BtnSize::Small,
+      Action::SetTab(Tab::Catalog),
+   );
+   actions = b.push_button(
+      actions,
       "fourcord-toolbar-install-url",
       "+ URL",
       BtnVariant::Primary,
@@ -105,7 +114,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-toolbar-install-file",
-      "+ File",
+      "+ Dosya",
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::InstallFromFile,
@@ -113,7 +122,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-plugins-folder",
-      "Open Folder",
+      "Klasörü Aç",
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::OpenPluginsFolder,
@@ -122,7 +131,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-bulk-enable",
-      "Enable All",
+      "Tümünü Aç",
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(true),
@@ -130,7 +139,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-bulk-disable",
-      "Disable All",
+      "Tümünü Kapat",
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(false),
@@ -150,12 +159,12 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
       if !desc.is_empty() {
          desc.push_str(" · ");
       }
-      desc.push_str("Error: ");
+      desc.push_str("Hata: ");
       desc.push_str(err);
    }
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
-      b.chip("Broken on this Discord build", BROKEN, 0.14)
+      b.chip("Bu Discord sürümünde çalışmıyor", BROKEN, 0.14)
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
@@ -222,7 +231,7 @@ pub(super) fn grid(b: &Builder, title: &str, cards: Vec<RawDiv>, empty: &str) ->
    }
    if cards.is_empty() {
       let mut message = b.card(8.0, 16.0, 8.0, 0.18);
-      message = b.push_div(message, b.text_block("Nothing here", empty));
+      message = b.push_div(message, b.text_block("Burada bir şey yok", empty));
       return b.push_div(body, message);
    }
    let mut rows = b.v_stack(12.0);

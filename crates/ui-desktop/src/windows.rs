@@ -295,8 +295,10 @@ struct OpenFileNameW {
 #[link(name = "comdlg32")]
 unsafe extern "system" {
    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+   fn GetSaveFileNameW(ofn: *mut OpenFileNameW) -> i32;
 }
 
+const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
 const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
@@ -445,7 +447,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "FourCord — Click for DevTools");
+   fill_wide(&mut nid.sz_tip, "FourCord — Geliştirici Araçları için Tıkla");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -639,12 +641,12 @@ unsafe extern "system" fn tray_wnd_proc(
                unsafe {
                   let menu = CreatePopupMenu();
                   if !menu.is_null() {
-                     let devtools_lbl = wide("Open DevTools\tCtrl+Shift+X");
-                     let reload_lbl = wide("Reload All Plugins");
-                     let update_lbl = wide("Check for Updates");
-                     let copy_lbl = wide("Copy DevTools URL");
-                     let folder_lbl = wide("Open Plugins Folder");
-                     let safe_lbl = wide("Restart Without Plugins");
+                     let devtools_lbl = wide("Geliştirici Araçlarını Aç\tCtrl+Shift+X");
+                     let reload_lbl = wide("Tüm Eklentileri Yenile");
+                     let update_lbl = wide("Güncellemeleri Denetle");
+                     let copy_lbl = wide("Geliştirici URL'sini Kopyala");
+                     let folder_lbl = wide("Eklentiler Klasörünü Aç");
+                     let safe_lbl = wide("Eklentisiz Yeniden Başlat");
 
                      AppendMenuW(menu, MF_STRING, ID_OPEN_DEVTOOLS, devtools_lbl.as_ptr());
                      AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
@@ -803,7 +805,22 @@ fn shell_execute(target: &str) -> Result<(), Error> {
 
 /// Opens the native Windows file picker filtered to `pick`'s extensions.
 fn pick_path(pick: &Pick) -> Option<PathBuf> {
+   file_dialog(pick, None)
+}
+
+/// Opens the native Windows save dialog, starting at the file name `name`.
+fn save_path(pick: &Pick, name: &str) -> Option<PathBuf> {
+   file_dialog(pick, Some(name))
+}
+
+/// The open dialog, or the save dialog starting at the file name `save`.
+fn file_dialog(pick: &Pick, save: Option<&str>) -> Option<PathBuf> {
    let mut file_buf = vec![0u16; 32_768];
+   if let Some(name) = save {
+      for (slot, unit) in file_buf.iter_mut().zip(name.encode_utf16().take(260)) {
+         *slot = unit;
+      }
+   }
    let patterns = pick.patterns();
    let filter: Vec<u16> = format!(
       "{} ({})\0{}\0All Files (*.*)\0*.*\0\0",
@@ -833,7 +850,11 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
       n_max_file_title:    0,
       lpstr_initial_dir:   ptr::null(),
       lpstr_title:         title.as_ptr(),
-      flags:               OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+      flags:               if save.is_some() {
+         OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER
+      } else {
+         OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER
+      },
       n_file_offset:       0,
       n_file_extension:    0,
       lpstr_def_ext:       def_ext.as_ptr(),
@@ -845,8 +866,15 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
       flags_ex:            0,
    };
    // SAFETY: all pointers in `ofn` stay valid for the duration of the modal
-   // `GetOpenFileNameW` call.
-   if unsafe { GetOpenFileNameW(&raw mut ofn) } == 0 {
+   // `GetOpenFileNameW` or `GetSaveFileNameW` call.
+   let chosen = unsafe {
+      if save.is_some() {
+         GetSaveFileNameW(&raw mut ofn)
+      } else {
+         GetOpenFileNameW(&raw mut ofn)
+      }
+   };
+   if chosen == 0 {
       return None;
    }
    let nul = file_buf
@@ -1164,7 +1192,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "the FourCord launcher is not installed".to_owned(),
+         message: "FourCord başlatıcısı kurulu değil".to_owned(),
       }
    })
 }
@@ -1278,6 +1306,10 @@ impl DesktopHost for Host {
 
    fn pick_path(pick: &Pick) -> Option<PathBuf> {
       pick_path(pick)
+   }
+
+   fn save_path(pick: &Pick, name: &str) -> Option<PathBuf> {
+      save_path(pick, name)
    }
 
    fn notify(title: &str, body: &str) {

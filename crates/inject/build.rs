@@ -31,5 +31,6 @@ fn main() {
       "FourCord.exe",
       "FourCord launcher for Discord Phoenix",
       Some(MANIFEST),
+      Some(include_bytes!("../../assets/icon.ico")),
    );
 }

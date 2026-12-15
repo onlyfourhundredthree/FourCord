@@ -132,9 +132,21 @@ pub fn builds(pins: Option<&str>, platform: &str) -> Vec<Build> {
    builds
 }
 
+/// Discord's updater, which lists the newest Phoenix build per channel.
+pub const MANIFEST: &str =
+   "https://discord.com/api/updates/distributions/phoenix/manifests/latest";
+
+/// The newest build `manifest` (a [`MANIFEST`]-style URL) lists on Discord
+/// `channel` (`stable`, `ptb`, `canary`, `development`) for this computer.
+/// `None` without a network or a usable package, which never stops anything.
+pub fn latest_package(manifest: &str, channel: &str) -> Option<Package> {
+   let url = format!("{manifest}?channel={channel}&platform=win&arch={ARCH}");
+   crate::loaders::latest(&crate::http::text(&url, Duration::from_secs(10)).ok()?)
+}
+
 /// Whether `package` is Discord's own, for this computer, with a SHA-256 to
 /// check it by.
-fn usable(package: &Package) -> bool {
+pub fn usable(package: &Package) -> bool {
    crate::distro::allowed_url(&package.url)
       && package.url.contains(&format!("/win/{ARCH}/"))
       && package.sha256.len() == 64
@@ -145,17 +157,17 @@ fn usable(package: &Package) -> bool {
 /// holding Discord.
 pub fn stage(package: &Package, work: &Path, progress: &Progress) -> misstep::Result<PathBuf> {
    let _ = fs::remove_dir_all(work);
-   fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
+   fs::create_dir_all(work).with_context(|| format!("{} oluşturulamadı", work.display()))?;
    let file = work.join("full.distro");
    download(package, &file, progress)?;
-   progress.show(format!("Unpacking Discord {}...", package.version), 1000);
+   progress.show(format!("Discord {} paketi açılıyor...", package.version), 1000);
    let app = work.join("app");
    let unpacked = File::open(&file)
       .and_then(|file| crate::distro::unpack(Cancelable(file, &progress.cancel), &app));
    let _ = fs::remove_file(&file);
-   unpacked.context("unpacking Discord's package")?;
+   unpacked.context("Discord paketi açılamadı")?;
    if crate::discord::phoenix(&app).is_none() {
-      misstep::bail!("Discord's package holds no Discord Phoenix");
+      misstep::bail!("Discord paketinde Discord Phoenix yok");
    }
    Ok(app)
 }
@@ -179,7 +191,7 @@ pub fn replace(staged: &Path, app: &Path, aside: &Path) -> io::Result<()> {
 /// Downloads `package` to `to` in ranges, each within one response's cap,
 /// and checks its size and SHA-256.
 fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Result<()> {
-   let mut file = BufWriter::new(File::create(to).context("creating the download")?);
+   let mut file = BufWriter::new(File::create(to).context("indirme dosyası oluşturulamadı")?);
    let mut hash = Sha256::new();
    let mut chunk = Vec::new();
    let mut done = 0;
@@ -191,7 +203,7 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          chunk.clear();
          let got = crate::http::range(&package.url, done, end, Duration::from_secs(60), |bytes| {
             if progress.canceled() {
-               misstep::bail!("canceled");
+               misstep::bail!("iptal edildi");
             }
             chunk.extend_from_slice(bytes);
             Ok(())
@@ -209,19 +221,19 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          || size > crate::distro::MAX_SIZE
          || package.size.is_some_and(|want| want != size)
       {
-         misstep::bail!("Discord's server says the package is {size} bytes");
+         misstep::bail!("Discord'un sunucusu paketin {size} bayt olduğunu söylüyor");
       }
       total = Some(size);
       let want = end.min(size - 1) + 1 - done;
       if chunk.len() as u64 != want {
-         misstep::bail!("Discord's server sent {} bytes at {done}", chunk.len());
+         misstep::bail!("Discord'un sunucusu {done} konumunda {} bayt gönderdi", chunk.len());
       }
       hash.update(&chunk);
-      file.write_all(&chunk).context("writing the download")?;
+      file.write_all(&chunk).context("indirme dosyasına yazılamadı")?;
       done += want;
       progress.show(
          format!(
-            "Downloading Discord {}: {} of {} MB",
+            "Discord {} indiriliyor: {} / {} MB",
             package.version,
             done >> 20,
             size >> 20
@@ -229,9 +241,9 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          u32::try_from(done * 1000 / size).unwrap_or(1000),
       );
    }
-   file.flush().context("writing the download")?;
+   file.flush().context("indirme dosyasına yazılamadı")?;
    if !crate::distro::hex(&hash.finalize()).eq_ignore_ascii_case(&package.sha256) {
-      misstep::bail!("Discord's package doesn't match its SHA-256");
+      misstep::bail!("Discord paketi kendi SHA-256 değeriyle eşleşmiyor");
    }
    Ok(())
 }
@@ -242,7 +254,7 @@ struct Cancelable<'a, R>(R, &'a AtomicBool);
 impl<R: Read> Read for Cancelable<'_, R> {
    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
       if self.1.load(Ordering::Relaxed) {
-         return Err(io::Error::other("canceled"));
+         return Err(io::Error::other("iptal edildi"));
       }
       self.0.read(buf)
    }

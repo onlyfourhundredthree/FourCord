@@ -67,17 +67,18 @@ impl Reason {
    fn body(&self) -> String {
       let why = match self {
          Self::PluginOff => {
-            "shader-background is off, and it draws this theme's background shader.".to_owned()
-         },
-         Self::Declined => {
-            "shader-background's native code isn't allowed, and it draws this theme's background \
-             shader."
+            "shader-background kapalı ve bu temanın arka plan gölgelendiricisini o çiziyor."
                .to_owned()
          },
-         Self::Failed(err) => format!("shader-background didn't start: {err}"),
-         Self::Stopped(reason) => format!("The background shader stopped drawing. {reason}"),
+         Self::Declined => {
+            "shader-background'ın yerel koduna izin verilmedi ve bu temanın arka plan \
+             gölgelendiricisini o çiziyor."
+               .to_owned()
+         },
+         Self::Failed(err) => format!("shader-background başlatılamadı: {err}"),
+         Self::Stopped(reason) => format!("Arka plan gölgelendiricisi çizmeyi durdurdu. {reason}"),
       };
-      format!("{why} Until it draws, the theme shows its surfaces opaque.")
+      format!("{why} Çizene kadar tema yüzeylerini opak gösterir.")
    }
 }
 
@@ -122,7 +123,7 @@ pub fn check() {
    let actions = match reason {
       Reason::Declined => {
          vec![notices::NoticeAction::new(
-            "Allow Native Code",
+            "Yerel Koda İzin Ver",
             true,
             || {
                native::ask_again(SHADER_PLUGIN);
@@ -133,7 +134,7 @@ pub fn check() {
    };
    let shown = notices::show(notices::Notice {
       source: "FourCord".to_owned(),
-      title: "Theme shader isn't drawing".to_owned(),
+      title: "Tema gölgelendiricisi çizmiyor".to_owned(),
       body: Some(reason.body()),
       accent: None,
       duration: None,

@@ -49,6 +49,7 @@ use phoenix_sigs::{
    },
 };
 
+mod backup_tab;
 mod catalog;
 mod chrome;
 mod general;
@@ -522,9 +523,11 @@ static SYMBOLS: OnceLock<GpuiSymbols> = OnceLock::new();
 pub enum Tab {
    Plugins,
    Themes,
+   /// Opened from the Plugins tab, so it has no sidebar row of its own.
    Catalog,
    General,
    Updater,
+   Backup,
 }
 
 impl Tab {
@@ -532,17 +535,27 @@ impl Tab {
       Self::General,
       Self::Plugins,
       Self::Themes,
-      Self::Catalog,
       Self::Updater,
+      Self::Backup,
    ];
+
+   /// The sidebar row that stands for the tab: the catalog is part of the
+   /// Plugins row.
+   pub(crate) const fn sidebar(self) -> Self {
+      match self {
+         Self::Catalog => Self::Plugins,
+         other => other,
+      }
+   }
 
    pub(crate) const fn title(self) -> &'static str {
       match self {
-         Self::General => "FourCord",
-         Self::Plugins => "Plugins",
-         Self::Themes => "Themes",
-         Self::Catalog => "Plugin Catalog",
-         Self::Updater => "Updater",
+         Self::General => "Genel",
+         Self::Plugins => "Eklentiler",
+         Self::Themes => "Temalar",
+         Self::Catalog => "Eklenti Kataloğu",
+         Self::Updater => "Güncelleyici",
+         Self::Backup => "Yedekle / Geri Yükle",
       }
    }
 
@@ -563,6 +576,7 @@ impl Tab {
          Self::Themes => "fourcord-themes",
          Self::Catalog => "fourcord-catalog",
          Self::Updater => "fourcord-updater",
+         Self::Backup => "fourcord-backup",
       }
    }
 }
@@ -664,6 +678,7 @@ enum Action {
    SetAllPlugins(bool),
    OpenDevTools,
    JoinServer,
+   SupportProject,
    CheckUpdates,
    ApplyUpdates,
    RestartFourCord,
@@ -691,6 +706,8 @@ enum Action {
    ThemeSettings(String),
    OpenThemesFolder,
    OpenPluginsFolder,
+   ExportBackup,
+   ImportBackup,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
 }
@@ -885,6 +902,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                log::warn!("fourcord: open invite: {err}");
             }
          },
+         Action::SupportProject => {
+            if let Err(err) = phoenix_ui_desktop::open_url(general::SUPPORT_INVITE) {
+               log::warn!("fourcord: open support invite: {err}");
+            }
+         },
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),
@@ -904,12 +926,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
                log::warn!("fourcord settings: remove repository {url}: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not remove repository: {err}"));
+               phoenix_ui_desktop::toast(&format!("Depo kaldırılamadı: {err}"));
             }
          },
          Action::EditPluginCode(name) => {
             let Some(source) = phoenix_runtime::source(&name) else {
-               phoenix_ui_desktop::toast(&format!("Could not read source for {name}"));
+               phoenix_ui_desktop::toast(&format!("{name} kaynağı okunamadı"));
                return;
             };
             crate::modal::open_code_editor(name, source);
@@ -930,7 +952,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                   },
                   Err(err) => {
                      log::warn!("fourcord settings: install file {file_name}: {err}");
-                     phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
+                     phoenix_ui_desktop::toast(&format!("Kurulum başarısız: {err}"));
                   },
                }
             });
@@ -947,6 +969,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeSettings(file) => themes::open_settings(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         Action::ExportBackup => backup_tab::export(),
+         Action::ImportBackup => backup_tab::import(),
          Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
          },
@@ -961,16 +985,16 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
 /// Asks for a plugin repository to add to the catalog.
 fn open_add_repository() {
    crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
+      title:     "Eklenti deposu: https:// index bağlantısı veya GitHub sahibi/repo".to_owned(),
       on_submit: Arc::new(|text| {
          match phoenix_runtime::repos::add(&text) {
             Ok(url) => {
                let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("Added repository {label}"));
+               phoenix_ui_desktop::toast(&format!("{label} deposu eklendi"));
             },
             Err(err) => {
                log::warn!("fourcord settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
+               phoenix_ui_desktop::toast(&format!("Depo eklenemedi: {err}"));
             },
          }
       }),
@@ -980,7 +1004,7 @@ fn open_add_repository() {
 /// Installs plugin `name` as repository `repo` last listed it.
 fn install_from_repo(repo: &str, name: &str) {
    let Some(item) = phoenix_runtime::repos::find(repo, name) else {
-      phoenix_ui_desktop::toast(&format!("{name} is no longer in that repository"));
+      phoenix_ui_desktop::toast(&format!("{name} artık bu depoda bulunmuyor"));
       return;
    };
    announce_install(name, update::install_item(&item));
@@ -998,7 +1022,7 @@ fn announce_install(
       },
       Err(err) => {
          log::warn!("fourcord settings: install {name}: {err}");
-         phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
+         phoenix_ui_desktop::toast(&format!("Kurulum başarısız: {err}"));
       },
    }
 }
@@ -2842,8 +2866,8 @@ impl DesktopCompat {
    const fn tag(self) -> Option<&'static str> {
       match self {
          Self::Full => None,
-         Self::Partial => Some("Partial Desktop"),
-         Self::Unsupported => Some("Unsupported"),
+         Self::Partial => Some("Kısmi Masaüstü"),
+         Self::Unsupported => Some("Desteklenmiyor"),
       }
    }
 
@@ -2889,9 +2913,9 @@ pub fn render_fourcord_page(
 impl PluginFilter {
    const fn label(self) -> &'static str {
       match self {
-         Self::All => "Show All",
-         Self::Enabled => "Show Enabled",
-         Self::Disabled => "Show Disabled",
+         Self::All => "Tümü",
+         Self::Enabled => "Etkin Olanlar",
+         Self::Disabled => "Devre Dışı Olanlar",
       }
    }
 
@@ -2907,10 +2931,10 @@ impl PluginFilter {
 impl CatalogGroup {
    const fn label(group: Option<Self>) -> &'static str {
       match group {
-         None => "Show All",
-         Some(Self::Desktop) => "Desktop Ready",
-         Some(Self::Partial) => "Partial Desktop Support",
-         Some(Self::Other) => "Unsupported",
+         None => "Tümü",
+         Some(Self::Desktop) => "Masaüstüne Hazır",
+         Some(Self::Partial) => "Kısmi Masaüstü Desteği",
+         Some(Self::Other) => "Desteklenmiyor",
       }
    }
 

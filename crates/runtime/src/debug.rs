@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 pub const COMMAND: &str = "debug";
-pub const DESCRIPTION: &str = "Send FourCord's recent log and this device's details here";
+pub const DESCRIPTION: &str = "FourCord'un son günlüğünü ve bu cihazın bilgilerini buraya gönder";
 
 const FILE: &str = "fourcord-debug.txt";
 const BOUNDARY: &str = "fourcord-debug-report-boundary";
@@ -17,10 +17,10 @@ const BOUNDARY: &str = "fourcord-debug-report-boundary";
 /// network, so it runs off Phoenix's threads.
 pub fn send(channel: &str) {
    match post(channel) {
-      Ok(()) => crate::toast("Sent the debug report"),
+      Ok(()) => crate::toast("Hata ayıklama raporu gönderildi"),
       Err(err) => {
          log::error!("/debug: {err}");
-         crate::toast("Could not send the debug report");
+         crate::toast("Hata ayıklama raporu gönderilemedi");
       },
    }
 }

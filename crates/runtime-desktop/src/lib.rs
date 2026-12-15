@@ -7,6 +7,7 @@
 mod accessories;
 mod avatar_viewer;
 mod backdrop;
+mod backup;
 mod badges;
 mod builtins;
 mod cache;
@@ -1276,25 +1277,27 @@ impl Platform for Desktop {
       });
       if let Some(reason) = safe_mode::reason() {
          let why = match reason {
-            safe_mode::Reason::Asked => "You restarted without plugins.",
-            safe_mode::Reason::Unclean => "Discord crashed or froze twice in a row.",
+            safe_mode::Reason::Asked => "Eklentisiz yeniden başladınız.",
+            safe_mode::Reason::Unclean => "Discord art arda iki kez çöktü veya kilitlendi.",
          };
          phoenix_ui_desktop::notify(
-            "FourCord safe mode",
+            "FourCord güvenli mod",
             Some(&format!(
-               "{why} Plugins are off for this start. Restart Discord to load them again."
+               "{why} Eklentiler bu başlangıç için kapalı. Tekrar yüklemek için Discord'u yeniden başlatın."
             )),
          );
       } else {
          let ready_body = format!(
-            "Open User Settings -> FourCord, or press {} for DevTools",
+            "Kullanıcı Ayarları -> FourCord'u açın, ya da DevTools için {} tuşuna basın",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          );
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
-            phoenix_ui_desktop::notify("FourCord ready", Some(&ready_body));
+            phoenix_ui_desktop::notify("FourCord hazır", Some(&ready_body));
          }
       }
       std::thread::spawn(discord_version::check);
+      #[cfg(any(windows, target_os = "linux"))]
+      std::thread::spawn(discord_version::check_latest);
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1375,37 +1378,37 @@ impl Platform for Desktop {
                   && !loader_is_installed(version)
                {
                   parts.push(format!(
-                     "FourCord {version} did not apply: {}",
+                     "FourCord {version} uygulanamadı: {}",
                      why.describe()
                   ));
                } else {
                   let hint = if loader_is_installed(version) {
-                     "restart to apply"
+                     "uygulamak için yeniden başlat"
                   } else if recovery::installs_loader() {
-                     "apply in FourCord Settings"
+                     "FourCord Ayarları'nda uygula"
                   } else {
-                     "restart to update"
+                     "güncellemek için yeniden başlat"
                   };
                   parts.push(format!("FourCord {version} ({hint})"));
                }
             }
             if !update.plugins.is_empty() {
-               parts.push(format!("plugins: {}", update.plugins.join(", ")));
+               parts.push(format!("eklentiler: {}", update.plugins.join(", ")));
             }
             let body = if parts.is_empty() {
-               "Open Settings -> FourCord".to_owned()
+               "Ayarlar -> FourCord'u açın".to_owned()
             } else {
                parts.join(" · ")
             };
             // The same buttons the Updater tab offers: Restart once the batch is
             // staged, Apply Updates while it still needs installing.
             let actions = if update.loader.is_some() && update_is_staged(update) {
-               vec![notices::NoticeAction::new("Restart", true, restart_after_update)]
+               vec![notices::NoticeAction::new("Yeniden Başlat", true, restart_after_update)]
             } else if !update.plugins.is_empty()
                || (update.loader.is_some() && recovery::installs_loader())
             {
                vec![notices::NoticeAction::new(
-                  "Update",
+                  "Güncelle",
                   true,
                   phoenix_runtime::update::apply,
                )]
@@ -1415,7 +1418,7 @@ impl Platform for Desktop {
             let notice = notices::Notice {
                duration: actions.is_empty().then_some(notices::DURATION),
                actions,
-               ..notices::Notice::plain("FourCord", "FourCord update available", Some(&body))
+               ..notices::Notice::plain("FourCord", "FourCord güncellemesi mevcut", Some(&body))
             };
             // The startup check usually beats the overlay hook, and waiting for
             // it here would hold up the launcher refresh that follows the check.
@@ -1433,14 +1436,14 @@ impl Platform for Desktop {
                   if let Some((notice, body)) = pending
                      && notices::show(notice).is_none()
                   {
-                     phoenix_ui_desktop::notify("FourCord update available", Some(&body));
+                     phoenix_ui_desktop::notify("FourCord güncellemesi mevcut", Some(&body));
                   }
                });
             }
          },
          Notice::PluginsUpdated(names) if !names.is_empty() => {
-            let body = format!("Reloaded: {}", names.join(", "));
-            phoenix_ui_desktop::notify("Plugins updated", Some(&body));
+            let body = format!("Yeniden yüklendi: {}", names.join(", "));
+            phoenix_ui_desktop::notify("Eklentiler güncellendi", Some(&body));
          },
          Notice::PluginsUpdated(_) => {},
       }
@@ -1465,7 +1468,7 @@ impl Platform for Desktop {
    ) {
       let msg = install_update(&slot, version, update).unwrap_or_else(|msg| {
          log::error!("loader update: {msg}");
-         format!("Loader update failed: {msg}")
+         format!("Yükleyici güncellemesi başarısız: {msg}")
       });
       slot.finish(Some(msg.clone()));
       phoenix_ui_desktop::toast(&msg);
@@ -2009,12 +2012,12 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 }
 
 fn restart_after_update() {
-   let Some(slot) = phoenix_runtime::update::begin("Restarting FourCord...") else {
+   let Some(slot) = phoenix_runtime::update::begin("FourCord yeniden başlatılıyor...") else {
       return;
    };
    std::thread::spawn(move || {
       if let Err(err) = recovery::restart() {
-         let msg = format!("Couldn't restart FourCord: {err}");
+         let msg = format!("FourCord yeniden başlatılamadı: {err}");
          slot.finish(Some(msg.clone()));
          phoenix_ui_desktop::toast(&msg);
       }
@@ -2028,7 +2031,7 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   let ready = format!("Updated to FourCord {version}. Restart FourCord to apply.");
+   let ready = format!("FourCord {version} sürümüne güncellendi. Uygulamak için FourCord'u yeniden başlatın.");
    if update_is_staged(update) {
       return Ok(ready);
    }
@@ -2037,7 +2040,7 @@ fn install_update(
       // restart installs together with it.
       #[cfg(any(windows, target_os = "linux"))]
       discord_update::stage_for_loader(&|step| slot.step(step))?;
-      slot.step(format!("Downloading FourCord {version}..."));
+      slot.step(format!("FourCord {version} indiriliyor..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
@@ -2047,7 +2050,7 @@ fn install_update(
       });
    }
 
-   slot.step("Staging plugin updates...");
+   slot.step("Eklenti güncellemeleri hazırlanıyor...");
    // Staging replaces the previous batch, so its record is no longer valid
    // even if the new batch fails partway through.
    if let Some(installed) = INSTALLED_UPDATE
@@ -2069,8 +2072,8 @@ fn install_update(
       ready
    } else {
       format!(
-         "Updated loader to FourCord {version}, but failed to stage {} plugin(s) ({}). Restart \
-          FourCord to apply.",
+         "Yükleyici FourCord {version} sürümüne güncellendi, ancak {} eklenti hazırlanamadı \
+          ({}). Uygulamak için FourCord'u yeniden başlatın.",
          failed_plugins.len(),
          failed_plugins.join("; ")
       )

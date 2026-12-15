@@ -512,7 +512,7 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                   (Some(Owner::Tab(tab)), Some((id, channel))) => {
                      match author_of(&message_json(id, channel)) {
                         Some(user) => phoenix_runtime::wasm_tab_opened(tab, user),
-                        None => phoenix_ui_desktop::toast("This message has no author to show"),
+                        None => phoenix_ui_desktop::toast("Bu mesajın gösterilecek bir yazarı yok"),
                      }
                   },
                   (Some(Owner::Js), Some((id, channel))) => {

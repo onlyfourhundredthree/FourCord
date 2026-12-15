@@ -1,13 +1,14 @@
 //! Desktop Phoenix's User Settings: Discord's own **Phoenix** page shown, and a
-//! native **FourCord Settings** category whose rows open FourCord's GPUI pages.
+//! native **FourCord Ayarları** category whose rows open FourCord's GPUI pages.
 //!
 //! All patches are build-independent anchor lookups run from [`crate::prepare`]
 //! before Discord's threads:
 //! 1. `is_page_visible`'s range guard (`pages 9..=24`, `9..=25` on 2.0.101321)
 //!    is lowered by one, so the last page (`Other -> Phoenix`) falls through to
 //!    `return true` and shows with Discord's own label and content.
-//! 2. The sidebar's entry push gets a **FourCord Settings** category with native
-//!    rows built by Log Out's constructor, inserted after Experience, and
+//! 2. The sidebar's entry push gets a **FourCord Ayarları** category with native
+//!    rows built by Log Out's constructor, inserted at the top before the
+//!    first category, and
 //!    `host::section` (the one loader of the Privacy and Notifications pages'
 //!    loading ids) draws [`gpui::render_fourcord_page`] instead of the active
 //!    page while FourCord is open.
@@ -81,7 +82,7 @@ const MAX_CLOSURE: usize = 0x40;
 
 /// The FourCord category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"FOURCORD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"FourCord Settings";
+const SECTION_TEXT: &CStr = c"FourCord Ayarları";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -254,8 +255,8 @@ type HeadingFn = unsafe extern "C" fn(*mut u8, *const Heading) -> *mut u8;
 static ORIG_HEADING: OnceLock<HeadingFn> = OnceLock::new();
 
 thread_local! {
-   // Category constructors run just before their entries are pushed.
-   static AFTER_EXPERIENCE: Cell<bool> = const { Cell::new(false) };
+   // Set when the sidebar starts rendering so FourCord is inserted before the first category.
+   static INSERT_TOP: Cell<bool> = const { Cell::new(false) };
    static NEXT_CATEGORY: Cell<*mut u8> = const { Cell::new(ptr::null_mut()) };
    // Set while FourCord runs the page setter, whose page change keeps it open.
    static SELECTING: Cell<bool> = const { Cell::new(false) };
@@ -263,7 +264,6 @@ thread_local! {
 
 struct Group {
    heading:   HeadingFn,
-   after:     usize,
    kind:      usize,
    separator: u32,
    icons:     [u16; 5],
@@ -514,7 +514,6 @@ fn sidebar_group(
    ];
    Some(Group {
       heading,
-      after: group.after,
       kind: group.kind,
       separator: group.separator,
       icons: group.icons,
@@ -918,7 +917,7 @@ unsafe extern "C" fn sidebar_detour(
    let Some(orig) = ORIG_SIDEBAR.get().copied() else {
       return sret;
    };
-   AFTER_EXPERIENCE.set(false);
+   INSERT_TOP.set(true);
    NEXT_CATEGORY.set(ptr::null_mut());
    if PENDING.swap(false, Ordering::AcqRel) {
       select_phoenix(host_state, cx);
@@ -1009,24 +1008,21 @@ unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Heading) -> *m
    let result = unsafe { orig(out, heading) };
    if let Some(rows) = ROWS.get()
       && let Some(group) = &rows.group
+      && INSERT_TOP.replace(false)
    {
-      if heading as usize == group.after {
-         AFTER_EXPERIENCE.set(true);
-      } else if AFTER_EXPERIENCE.replace(false) {
-         match group.inline {
-            Some((push, list)) => {
-               let list = out.wrapping_offset(list).cast::<c_void>();
-               let _ = std::panic::catch_unwind(|| push_fourcord(push, list, rows));
-            },
-            None => NEXT_CATEGORY.set(out),
-         }
+      match group.inline {
+         Some((push, list)) => {
+            let list = out.wrapping_offset(list).cast::<c_void>();
+            let _ = std::panic::catch_unwind(|| push_fourcord(push, list, rows));
+         },
+         None => NEXT_CATEGORY.set(out),
       }
    }
    result
 }
 
-/// Inserts FourCord after Experience. Without category support,
-/// the single-row fallback remains before Log Out.
+/// Inserts FourCord at the top before the first sidebar category. Without
+/// category support, the single-row fallback remains before Log Out.
 unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
    let Some(orig) = ORIG_PUSH.get().copied() else {
       return;
@@ -1103,7 +1099,7 @@ fn push_page(
    let mut entry = Scratch::<MAX_ENTRY>::zeroed();
    let closure = Scratch::<MAX_CLOSURE>::zeroed();
    let label = SharedString::from_static(tab.title());
-   let open = OPEN.load(Ordering::Acquire) && (rows.group.is_none() || gpui::selected_tab() == tab);
+   let open = OPEN.load(Ordering::Acquire) && (rows.group.is_none() || gpui::selected_tab().sidebar() == tab);
    // SAFETY: the constructor fills the entry (at most `MAX_ENTRY` bytes) and
    // moves in the static label and the closure's `size` zero bytes, boxed with
    // Log Out's layout. FourCord's vtable keeps that layout and drops nothing,

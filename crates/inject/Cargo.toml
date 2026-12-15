@@ -12,6 +12,10 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 brotli-decompressor = "5"
 crc32fast           = { workspace = true }
+# The manager window (`--manage`): a plain Rust/OpenGL native window, so the
+# installer looks like a real app instead of a Win32 task dialog, without
+# pulling in a webview or its WebView2 runtime dependency.
+eframe              = { default-features = false, features = [ "glow", "default_fonts" ], version = "0.29" }
 misstep             = { workspace = true }
 sha2                = { default-features = false, version = "0.11" }
 tar                 = { default-features = false, version = "0.4" }

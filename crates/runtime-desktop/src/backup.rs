@@ -1,0 +1,282 @@
+//! Backing up and restoring FourCord's settings as one JSON file: the
+//! launcher config, which plugins are on, each plugin's own settings, the
+//! theme choice and the custom themes. Only these files are read or written,
+//! each by a name this module checks, so a backup can't reach anywhere else.
+
+use std::{
+   fs,
+   path::Path,
+   time::{
+      SystemTime,
+      UNIX_EPOCH,
+   },
+};
+
+use serde_json::{
+   Map,
+   Value,
+};
+
+const FORMAT: &str = "fourcord-backup";
+const VERSION: u64 = 1;
+/// A larger file is left out of a backup and refused in one.
+const MAX_FILE: usize = 8 * 1024 * 1024;
+const MAX_FILES: usize = 2000;
+
+/// The files in FourCord's home a backup holds.
+const ROOT_FILES: [&str; 3] = ["launcher.conf", "plugins.json", "themes.json"];
+/// The folders in FourCord's home whose files a backup holds.
+const FOLDERS: [&str; 2] = ["storage", "themes"];
+
+pub const LAUNCHER_CONF: &str = "launcher.conf";
+
+/// What a restore did.
+pub struct Restored {
+   pub files:         usize,
+   /// The backup's `launcher.conf`, which the running config follows.
+   pub launcher_conf: Option<String>,
+   /// Where the settings from before the restore went.
+   pub saved_to:      String,
+}
+
+fn safe_name(name: &str) -> bool {
+   !name.is_empty()
+      && name.len() <= 128
+      && !name.starts_with('.')
+      && !name.contains("..")
+      && !name
+         .chars()
+         .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+}
+
+/// Whether `key` names a file a backup may hold.
+fn allowed(key: &str) -> bool {
+   if ROOT_FILES.contains(&key) {
+      return true;
+   }
+   let Some((folder, name)) = key.split_once('/') else {
+      return false;
+   };
+   FOLDERS.contains(&folder)
+      && safe_name(name)
+      && (folder != "storage" || name.ends_with(".json"))
+}
+
+fn is_json_file(key: &str) -> bool {
+   key == "plugins.json" || key == "themes.json" || key.starts_with("storage/")
+}
+
+fn now() -> u64 {
+   SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |since| since.as_secs())
+}
+
+/// The settings in `home` as a backup file's text.
+pub fn export(home: &Path) -> Result<String, String> {
+   let mut files = Map::new();
+   let mut add = |key: String, path: &Path| {
+      if let Ok(text) = fs::read_to_string(path)
+         && text.len() <= MAX_FILE
+         && files.len() < MAX_FILES
+      {
+         files.insert(key, Value::String(text));
+      }
+   };
+   for name in ROOT_FILES {
+      add(name.to_owned(), &home.join(name));
+   }
+   for folder in FOLDERS {
+      let Ok(entries) = fs::read_dir(home.join(folder)) else {
+         continue;
+      };
+      for entry in entries.flatten() {
+         let name = entry.file_name().to_string_lossy().into_owned();
+         let key = format!("{folder}/{name}");
+         if entry.path().is_file() && allowed(&key) {
+            add(key, &entry.path());
+         }
+      }
+   }
+   if files.is_empty() {
+      return Err("Yedeklenecek FourCord ayarı bulunamadı.".to_owned());
+   }
+   let mut backup = Map::new();
+   backup.insert("format".to_owned(), FORMAT.into());
+   backup.insert("version".to_owned(), VERSION.into());
+   backup.insert("fourcord".to_owned(), env!("CARGO_PKG_VERSION").into());
+   backup.insert("created".to_owned(), now().into());
+   backup.insert("files".to_owned(), Value::Object(files));
+   serde_json::to_string_pretty(&Value::Object(backup))
+      .map_err(|err| format!("Yedek oluşturulamadı: {err}"))
+}
+
+/// The files a backup's `text` holds, checked, or what is wrong with it.
+pub fn parse(text: &str) -> Result<Vec<(String, String)>, String> {
+   let value: Value = serde_json::from_str(text)
+      .map_err(|_| "Bu dosya geçerli bir JSON değil, FourCord yedeği olarak okunamadı.".to_owned())?;
+   if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
+      return Err("Bu dosya bir FourCord yedeği değil.".to_owned());
+   }
+   match value.get("version").and_then(Value::as_u64) {
+      Some(VERSION) => {},
+      Some(other) => {
+         return Err(format!(
+            "Bu yedek desteklenmeyen bir sürümde ({other}); bu FourCord yalnızca sürüm {VERSION} \
+             yedeklerini geri yükleyebilir."
+         ));
+      },
+      None => return Err("Yedeğin sürüm bilgisi eksik ya da bozuk.".to_owned()),
+   }
+   let files = value
+      .get("files")
+      .and_then(Value::as_object)
+      .ok_or("Yedekte dosya listesi yok.")?;
+   if files.is_empty() {
+      return Err("Yedek boş.".to_owned());
+   }
+   if files.len() > MAX_FILES {
+      return Err("Yedek çok fazla dosya içeriyor.".to_owned());
+   }
+   let mut out = Vec::new();
+   for (key, content) in files {
+      if !allowed(key) {
+         return Err(format!("Yedekte geçersiz bir dosya adı var: {key}"));
+      }
+      let text = content
+         .as_str()
+         .ok_or_else(|| format!("Yedekteki {key} dosyasının içeriği metin değil."))?;
+      if text.len() > MAX_FILE {
+         return Err(format!("Yedekteki {key} dosyası çok büyük."));
+      }
+      if is_json_file(key) && serde_json::from_str::<Value>(text).is_err() {
+         return Err(format!("Yedekteki {key} dosyası bozuk."));
+      }
+      out.push((key.clone(), text.to_owned()));
+   }
+   Ok(out)
+}
+
+/// Writes `files` over the settings in `home`, after saving the current ones
+/// to `home/backups`. Nothing is written when the current settings can't be
+/// saved first.
+pub fn restore(home: &Path, text: &str) -> Result<Restored, String> {
+   let files = parse(text)?;
+   let backups = home.join("backups");
+   let saved_to = backups.join(format!("before-restore-{}.json", now()));
+   // With no settings yet there is nothing to lose.
+   if let Ok(current) = export(home) {
+      fs::create_dir_all(&backups)
+         .and_then(|()| fs::write(&saved_to, current))
+         .map_err(|err| format!("Mevcut ayarlar yedeklenemedi, geri yükleme iptal edildi: {err}"))?;
+   }
+   let mut launcher_conf = None;
+   for (key, content) in &files {
+      let path = home.join(key);
+      if let Some(parent) = path.parent() {
+         fs::create_dir_all(parent).map_err(|err| format!("{key} yazılamadı: {err}"))?;
+      }
+      // Written aside and moved, so a crash never leaves a half-written file.
+      let tmp = path.with_extension("restore.tmp");
+      fs::write(&tmp, content)
+         .and_then(|()| fs::rename(&tmp, &path))
+         .map_err(|err| format!("{key} yazılamadı: {err}"))?;
+      if key == LAUNCHER_CONF {
+         launcher_conf = Some(content.clone());
+      }
+   }
+   Ok(Restored {
+      files: files.len(),
+      launcher_conf,
+      saved_to: saved_to.display().to_string(),
+   })
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::atomic::{
+      AtomicU32,
+      Ordering,
+   };
+
+   use super::*;
+
+   fn temp() -> std::path::PathBuf {
+      static NEXT: AtomicU32 = AtomicU32::new(0);
+      let dir = std::env::temp_dir().join(format!(
+         "fourcord-backup-test-{}-{}",
+         std::process::id(),
+         NEXT.fetch_add(1, Ordering::Relaxed)
+      ));
+      fs::create_dir_all(&dir).unwrap();
+      dir
+   }
+
+   fn seed(home: &Path) {
+      fs::write(home.join("launcher.conf"), "auto_start=false\n").unwrap();
+      fs::write(home.join("plugins.json"), r#"{"a":true}"#).unwrap();
+      fs::create_dir_all(home.join("storage")).unwrap();
+      fs::write(home.join("storage").join("a.json"), r#"{"x":1}"#).unwrap();
+      fs::create_dir_all(home.join("themes")).unwrap();
+      fs::write(home.join("themes").join("mine.theme.css"), "body{}").unwrap();
+   }
+
+   #[test]
+   fn a_backup_restores_what_it_held() {
+      let (from, to) = (temp(), temp());
+      seed(&from);
+      let text = export(&from).unwrap();
+      let restored = restore(&to, &text).unwrap();
+      assert_eq!(restored.files, 4);
+      assert_eq!(restored.launcher_conf.as_deref(), Some("auto_start=false\n"));
+      assert_eq!(fs::read_to_string(to.join("plugins.json")).unwrap(), r#"{"a":true}"#);
+      assert_eq!(fs::read_to_string(to.join("themes").join("mine.theme.css")).unwrap(), "body{}");
+   }
+
+   #[test]
+   fn a_restore_saves_the_current_settings_first() {
+      let (from, to) = (temp(), temp());
+      seed(&from);
+      fs::write(to.join("plugins.json"), r#"{"old":true}"#).unwrap();
+      let restored = restore(&to, &export(&from).unwrap()).unwrap();
+      let saved = fs::read_to_string(&restored.saved_to).unwrap();
+      assert!(saved.contains("old"));
+   }
+
+   #[test]
+   fn files_that_are_not_backups_are_refused() {
+      assert!(parse("not json").is_err());
+      assert!(parse(r#"{"format":"other","version":1,"files":{}}"#).is_err());
+      assert!(parse(r#"{"format":"fourcord-backup","version":9,"files":{"plugins.json":"{}"}}"#).is_err());
+      assert!(parse(r#"{"format":"fourcord-backup","files":{"plugins.json":"{}"}}"#).is_err());
+      assert!(parse(r#"{"format":"fourcord-backup","version":1,"files":{}}"#).is_err());
+   }
+
+   #[test]
+   fn names_outside_the_settings_are_refused() {
+      for key in [
+         "../plugins.json",
+         "themes/../x.css",
+         "themes/a/b.css",
+         "storage/x.txt",
+         "plugins/evil.wasm",
+         "C:/x.json",
+         "storage/..json",
+         "themes/.hidden",
+      ] {
+         assert!(!allowed(key), "{key}");
+      }
+      assert!(allowed("storage/a.json"));
+      assert!(allowed("themes/mine.theme.css"));
+   }
+
+   #[test]
+   fn a_broken_file_leaves_the_settings_alone() {
+      let home = temp();
+      fs::write(home.join("plugins.json"), r#"{"keep":true}"#).unwrap();
+      let bad = r#"{"format":"fourcord-backup","version":1,"files":{"plugins.json":"{not json"}}"#;
+      assert!(restore(&home, bad).is_err());
+      assert_eq!(fs::read_to_string(home.join("plugins.json")).unwrap(), r#"{"keep":true}"#);
+      assert!(!home.join("backups").exists());
+   }
+}

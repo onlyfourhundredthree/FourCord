@@ -1234,7 +1234,7 @@ pub struct PageField {
 /// The FourCord page's search box, which keeps its text while the page is
 /// closed.
 pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> {
-   const PLACEHOLDER: &str = "Search for a plugin...";
+   const PLACEHOLDER: &str = "Eklenti ara...";
    let tf = FIELD_SYM.get()?;
    // SAFETY: called from the settings section's render on the GPUI main
    // thread, with its live `app` and `window`.
@@ -1700,14 +1700,14 @@ fn run_action(action: ModalAction, app: *mut c_void) {
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
             match phoenix_ui_desktop::copy(&code) {
-               Ok(()) => phoenix_ui_desktop::toast("Copied plugin source"),
-               Err(err) => phoenix_ui_desktop::toast(&format!("Copy failed: {err}")),
+               Ok(()) => phoenix_ui_desktop::toast("Eklenti kodu kopyalandı"),
+               Err(err) => phoenix_ui_desktop::toast(&format!("Kopyalama başarısız: {err}")),
             }
          }
       },
       ModalAction::SaveCode(plugin) => {
          let Some(code) = read_field(app, FieldSlot::Code) else {
-            set_editor_status(FieldStatus::Failed("Could not read text field".to_owned()));
+            set_editor_status(FieldStatus::Failed("Metin alanı okunamadı".to_owned()));
             return;
          };
          save_code(&plugin, &code);
@@ -1727,7 +1727,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
             FieldTarget::Prompt(prompt) => {
                let Some(raw) = read_field(app, FieldSlot::Url) else {
                   set_install_status(FieldStatus::Failed(
-                     "Could not read the text field".to_owned(),
+                     "Metin alanı okunamadı".to_owned(),
                   ));
                   return;
                };
@@ -1741,18 +1741,18 @@ fn run_action(action: ModalAction, app: *mut c_void) {
             },
          }
          let Some(raw) = read_field(app, FieldSlot::Url) else {
-            set_install_status(FieldStatus::Failed("Could not read URL field".to_owned()));
+            set_install_status(FieldStatus::Failed("URL alanı okunamadı".to_owned()));
             return;
          };
          let url = raw.trim().to_owned();
          if url.is_empty() {
             set_install_status(FieldStatus::Failed(
-               "Enter an https:// link to a plugin .js file".to_owned(),
+               "Bir .js veya .wasm eklentisinin https:// bağlantısını girin".to_owned(),
             ));
             return;
          }
          set_install_status(FieldStatus::Working(
-            "Downloading and installing plugin...".to_owned(),
+            "Eklenti indiriliyor ve kuruluyor...".to_owned(),
          ));
          std::thread::spawn(move || {
             match phoenix_runtime::install(&url) {
@@ -2057,7 +2057,7 @@ pub fn open_prompt(prompt: Prompt) {
 fn save_setting(app: *mut c_void, field: &SettingField) {
    let Some(raw) = read_field(app, FieldSlot::Url) else {
       set_install_status(FieldStatus::Failed(
-         "Could not read the text field".to_owned(),
+         "Metin alanı okunamadı".to_owned(),
       ));
       return;
    };
@@ -2112,7 +2112,7 @@ fn toggle_preview(app: *mut c_void) {
       None
    } else {
       let Some(code) = read_field(app, FieldSlot::Code) else {
-         set_editor_status(FieldStatus::Failed("Could not read text field".to_owned()));
+         set_editor_status(FieldStatus::Failed("Metin alanı okunamadı".to_owned()));
          return;
       };
       Some(Arc::new(CodeLines::of(&code)))
@@ -2133,22 +2133,22 @@ fn save_code(plugin: &str, code: &str) {
    let err = match saved {
       Ok(()) => {
          close_active();
-         phoenix_ui_desktop::toast(&format!("Saved & reloaded {plugin}"));
+         phoenix_ui_desktop::toast(&format!("{plugin} kaydedildi ve yeniden yüklendi"));
          return;
       },
       Err(err) => err,
    };
    let (message, excerpt) = match err {
       phoenix_runtime::Error::PluginSyntax { error, .. } => {
-         (format!("Not saved: {error}"), Excerpt::of(code, error.at))
+         (format!("Kaydedilemedi: {error}"), Excerpt::of(code, error.at))
       },
       phoenix_runtime::Error::PluginStart { error, .. } => {
          (
-            format!("Not saved, it failed to start: {error}"),
+            format!("Kaydedilemedi, başlatılamadı: {error}"),
             Excerpt::of(code, error.at),
          )
       },
-      other => (format!("Save failed: {other}"), None),
+      other => (format!("Kaydetme başarısız: {other}"), None),
    };
    set_editor_failure(FieldStatus::Failed(message), excerpt);
 }
@@ -3027,7 +3027,7 @@ const ALIGN_START: u8 = 2;
 
 /// Lines the plugin code editor shows; it scrolls past them.
 const EDITOR_ROWS: u8 = 30;
-const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
+const CODE_PLACEHOLDER: &str = "// Eklenti JavaScript kodu...";
 /// Rows of a multiline setting's field.
 const SETTING_ROWS: u8 = 8;
 
@@ -3633,7 +3633,7 @@ impl Keybind<'_> {
       });
       let (shown, color) = if self.recording {
          (
-            "Recording...".to_owned(),
+            "Kayıt alınıyor...".to_owned(),
             Some(crate::mana_theme::color_to_argb(pal.danger)),
          )
       } else {
@@ -3647,16 +3647,16 @@ impl Keybind<'_> {
          buttons = push_modal_button(
             buttons,
             &format!("fourcord-keybind-{}-reset", self.id),
-            "Reset",
+            "Sıfırla",
             BtnVariant::Secondary,
             BtnSize::Small,
             ModalAction::PageButton(Arc::clone(on_reset)),
          );
       }
       let (label, variant) = if self.recording {
-         ("Stop Recording", BtnVariant::Critical)
+         ("Kaydı Durdur", BtnVariant::Critical)
       } else {
-         ("Edit Keybind", BtnVariant::Secondary)
+         ("Tuşu Düzenle", BtnVariant::Secondary)
       };
       buttons = push_modal_button(
          buttons,
@@ -4425,7 +4425,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if dialog {
             footer.extend(footer_button(
                "fourcord-modal-close",
-               "Cancel",
+               "İptal",
                BtnVariant::Secondary,
                ModalAction::Close,
             ));
@@ -4448,7 +4448,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if close {
             footer.extend(footer_button(
                "fourcord-modal-close",
-               "Close",
+               "Kapat",
                BtnVariant::Secondary,
                ModalAction::Close,
             ));
@@ -4551,7 +4551,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   }
                }
             } else if let Some(msg) = plain_text_div(
-               "Native TextArea could not be resolved on this Discord build.",
+               "Bu Discord sürümünde yerel metin alanı çözümlenemedi.",
                Some(col_error()),
                13.5,
             ) {
@@ -4559,20 +4559,20 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             }
          }
          let preview = if ed.preview.is_some() {
-            "Edit"
+            "Düzenle"
          } else {
-            "Preview"
+            "Önizle"
          };
          let footer = [
             footer_button(
                "fourcord-edit-cancel",
-               "Cancel",
+               "İptal",
                BtnVariant::Secondary,
                ModalAction::Close,
             ),
             footer_button(
                "fourcord-edit-copy",
-               "Copy Source",
+               "Kodu Kopyala",
                BtnVariant::Secondary,
                ModalAction::CopyCode,
             ),
@@ -4584,13 +4584,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ),
             footer_button(
                "fourcord-edit-save",
-               "Save & Reload",
+               "Kaydet ve Yenile",
                BtnVariant::Primary,
                ModalAction::SaveCode(ed.plugin.clone()),
             ),
          ];
          (
-            format!("Edit Plugin · {}", ed.plugin),
+            format!("Eklentiyi Düzenle · {}", ed.plugin),
             None,
             3,
             body,
@@ -4603,7 +4603,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
             let placeholder = match &inst.target {
                FieldTarget::Install => "https://example.com/plugin.js",
-               FieldTarget::Setting(_) => "Leave empty to clear",
+               FieldTarget::Setting(_) => "Temizlemek için boş bırakın",
                FieldTarget::Prompt(_) => "",
             };
             if let Some(tf) = FIELD_SYM.get()
@@ -4624,7 +4624,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   }
                }
             } else if let Some(msg) = plain_text_div(
-               "Native TextInput could not be resolved on this Discord build.",
+               "Bu Discord sürümünde yerel metin girişi çözümlenemedi.",
                Some(col_error()),
                13.5,
             ) {
@@ -4638,15 +4638,15 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          }
          let mut footer = Vec::from_iter(footer_button(
             "fourcord-url-cancel",
-            "Cancel",
+            "İptal",
             BtnVariant::Secondary,
             ModalAction::Close,
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
             let submit = match inst.target {
-               FieldTarget::Install => "Install Plugin",
-               FieldTarget::Setting(_) => "Save",
-               FieldTarget::Prompt(_) => "Send",
+               FieldTarget::Install => "Eklentiyi Kur",
+               FieldTarget::Setting(_) => "Kaydet",
+               FieldTarget::Prompt(_) => "Gönder",
             };
             footer.extend(footer_button(
                "fourcord-url-install",
@@ -4660,9 +4660,10 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             FieldTarget::Prompt(prompt) => (prompt.title.clone(), None),
             FieldTarget::Install => {
                (
-                  "Install Plugin from URL".to_owned(),
+                  "URL'den Eklenti Kur".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a FourCord .js or .wasm plugin.".to_owned(),
+                     "Bir FourCord .js veya .wasm eklentisinin https:// bağlantısını yapıştırın."
+                        .to_owned(),
                   ),
                )
             },

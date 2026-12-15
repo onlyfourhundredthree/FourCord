@@ -335,7 +335,7 @@ fn seen(path: &[&[u8]]) -> bool {
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if !elements_target(Isa::HOST, image.format) {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) =
-         Some("element rules need macOS on Apple silicon or x86-64 Linux or Windows".to_owned());
+         Some("öğe kuralları, Apple silikonunda macOS veya x86-64 Linux ya da Windows ister".to_owned());
       return;
    }
    let found = (|| {
@@ -448,9 +448,9 @@ fn off(why: String) {
 fn tell(why: &str) {
    static TOLD: Once = Once::new();
    TOLD.call_once(|| {
-      let body = format!("{why}. The theme's colors still apply.");
+      let body = format!("{why}. Temanın renkleri yine de uygulanır.");
       let _ = std::thread::Builder::new().spawn(move || {
-         let notice = notices::Notice::plain("FourCord", "Element rules are off", Some(&body));
+         let notice = notices::Notice::plain("FourCord", "Öğe kuralları kapalı", Some(&body));
          notices::show_when_ready(notice, Duration::from_secs(30));
       });
    });

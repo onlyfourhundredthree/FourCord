@@ -68,7 +68,7 @@ pub fn check() {
    if dismissed(&supported) {
       return;
    }
-   let body = format!("Running {installed}, FourCord is tested with {supported}. {advice}");
+   let body = format!("Çalışan sürüm {installed}, FourCord {supported} ile test edildi. {advice}");
    let actions = actions(prerelease, installable.as_ref(), supported);
    // Stays until closed, and comes back each start until it is dismissed.
    let notice = Notice {
@@ -98,46 +98,46 @@ fn wording(
    match order {
       Some(Ordering::Greater) if prerelease => {
          (
-            "Discord is newer than FourCord Stable supports",
+            "Discord, FourCord Kararlı'nın desteklediğinden daha yeni",
             if installable {
                format!(
-                  "FourCord Prerelease is tested with this build. Switch to it, or install \
-                   Discord {supported} to stay on Stable."
+                  "FourCord Ön Sürüm bu derlemeyle test edildi. Ona geçin, ya da Kararlı'da \
+                   kalmak için Discord {supported} sürümünü kurun."
                )
             } else {
-               "FourCord Prerelease is tested with this build. Switch to it to keep every \
-                feature on."
+               "FourCord Ön Sürüm bu derlemeyle test edildi. Her özelliği açık tutmak için ona \
+                geçin."
                   .to_owned()
             },
          )
       },
       Some(Ordering::Less) => {
          (
-            "Discord is older than FourCord supports",
+            "Discord, FourCord'un desteklediğinden daha eski",
             if installable {
-               format!("Install Discord {supported} to update it.")
+               format!("Güncellemek için Discord {supported} sürümünü kurun.")
             } else {
-               "Update Discord.".to_owned()
+               "Discord'u güncelleyin.".to_owned()
             },
          )
       },
       Some(Ordering::Greater) => {
          (
-            "Discord is newer than FourCord supports",
+            "Discord, FourCord'un desteklediğinden daha yeni",
             if installable {
                format!(
-                  "Some features may not work on this build. Install Discord {supported} to go \
-                   back to the tested one."
+                  "Bu derlemede bazı özellikler çalışmayabilir. Test edilen sürüme dönmek için \
+                   Discord {supported} sürümünü kurun."
                )
             } else {
-               "Some features may not work on this build.".to_owned()
+               "Bu derlemede bazı özellikler çalışmayabilir.".to_owned()
             },
          )
       },
       Some(Ordering::Equal) | None => {
          (
-            "Discord is not a build FourCord supports",
-            "Some features may not work.".to_owned(),
+            "Discord, FourCord'un desteklediği bir derleme değil",
+            "Bazı özellikler çalışmayabilir.".to_owned(),
          )
       },
    }
@@ -153,19 +153,19 @@ fn actions(
    let mut actions = Vec::new();
    if prerelease {
       actions.push(NoticeAction::new(
-         "Switch to Prerelease",
+         "Ön Sürüme Geç",
          true,
          crate::channel_gate::switch_to_prerelease,
       ));
    }
    #[cfg(any(windows, target_os = "linux"))]
    if let Some(pin) = installable.cloned() {
-      let label = format!("Install {}", pin.version);
+      let label = format!("{} Kur", pin.version);
       actions.push(NoticeAction::new(&label, !prerelease, move || install(pin.clone())));
    }
    #[cfg(not(any(windows, target_os = "linux")))]
    let _ = installable;
-   actions.push(NoticeAction::new("Don't show again", false, move || {
+   actions.push(NoticeAction::new("Bir daha gösterme", false, move || {
       dismiss(&supported);
    }));
    actions
@@ -225,6 +225,134 @@ fn record_appimage() {
    {
       log::info!("discord version: {}: {err}", path.display());
    }
+}
+
+/// Discord's channel for the running install, from its folder name.
+#[cfg(any(windows, target_os = "linux"))]
+fn running_channel() -> &'static str {
+   let exe = std::env::current_exe().unwrap_or_default();
+   let path = exe.to_string_lossy().to_ascii_lowercase();
+   if path.contains("discordcanary") {
+      "canary"
+   } else if path.contains("discordptb") {
+      "ptb"
+   } else if path.contains("discorddevelopment") {
+      "development"
+   } else {
+      "stable"
+   }
+}
+
+/// In FourCord's home, the newest build the user was told about.
+#[cfg(any(windows, target_os = "linux"))]
+const NOTIFIED: &str = "phoenix-update.notified";
+/// In FourCord's home, the build that ran last.
+#[cfg(any(windows, target_os = "linux"))]
+const LAST_RUN: &str = "phoenix-version.seen";
+
+#[cfg(any(windows, target_os = "linux"))]
+fn home_file(name: &str) -> Option<std::path::PathBuf> {
+   phoenix_runtime::state().map(|state| state.home.join(name))
+}
+
+/// Tells the user when Discord's updater has a newer Phoenix build than the
+/// running one, once per new build, and when a build Phoenix updated itself to
+/// leaves FourCord patches failing. Blocks on the network, so it runs off
+/// Discord's threads, and a failed lookup is only logged: it never stops
+/// Discord or FourCord from starting.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn check_latest() {
+   let Some(installed) = installed() else {
+      return;
+   };
+   notify_if_behind(&installed);
+   warn_if_unsupported_after_update(&installed);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn notify_if_behind(installed: &str) {
+   let latest = match crate::discord_update::latest_version(running_channel()) {
+      Ok(latest) => latest,
+      Err(err) => {
+         log::info!("discord latest build: {err}");
+         return;
+      },
+   };
+   if compare(installed, &latest) != Some(Ordering::Less) {
+      return;
+   }
+   if home_file(NOTIFIED)
+      .and_then(|path| std::fs::read_to_string(path).ok())
+      .is_some_and(|told| told.trim() == latest)
+   {
+      return;
+   }
+   let title = "Discord Phoenix güncellemesi var";
+   let body = format!("v{installed} → v{latest}");
+   log::info!("discord latest build: {installed} -> {latest}");
+   phoenix_ui_desktop::notify(title, Some(&body));
+   let notice = Notice {
+      source: "FourCord".to_owned(),
+      title: title.to_owned(),
+      body: Some(body),
+      accent: Some(WARNING),
+      duration: None,
+      pressable: false,
+      picture: None,
+      actions: Vec::new(),
+   };
+   // Banners can't draw until the overlay hook is in, which a startup check
+   // can beat.
+   let _ = notices::show_when_ready(notice, Duration::from_secs(60));
+   if let Some(path) = home_file(NOTIFIED)
+      && let Err(err) = std::fs::write(&path, &latest)
+   {
+      log::info!("discord latest build: {}: {err}", path.display());
+   }
+}
+
+/// After Phoenix updated itself, waits for FourCord's locators to settle and
+/// says so when some of its patches don't fit the new build, which FourCord
+/// then runs without rather than crashing Discord.
+#[cfg(any(windows, target_os = "linux"))]
+fn warn_if_unsupported_after_update(installed: &str) {
+   let Some(path) = home_file(LAST_RUN) else {
+      return;
+   };
+   let before = std::fs::read_to_string(&path).ok();
+   if before.as_deref().map(str::trim) == Some(installed) {
+      return;
+   }
+   if let Err(err) = std::fs::write(&path, installed) {
+      log::info!("discord version: {}: {err}", path.display());
+   }
+   // Nothing to compare with on the first run.
+   if before.is_none() {
+      return;
+   }
+   std::thread::sleep(Duration::from_secs(45));
+   let failed = crate::health::snapshot().feature_failures().len();
+   if failed == 0 {
+      return;
+   }
+   let title = "Bu Phoenix sürümü henüz desteklenmiyor";
+   let body = format!(
+      "Discord v{installed} sürümüne güncellendi ve {failed} FourCord yaması çalışmıyor. \
+       Bu özellikler kapalı kalacak; FourCord güncellemesini bekleyin."
+   );
+   log::warn!("discord version: {installed} after an update: {failed} patches failed");
+   phoenix_ui_desktop::notify(title, Some(&body));
+   let notice = Notice {
+      source: "FourCord".to_owned(),
+      title: title.to_owned(),
+      body: Some(body),
+      accent: Some(WARNING),
+      duration: None,
+      pressable: false,
+      picture: None,
+      actions: Vec::new(),
+   };
+   let _ = notices::show_when_ready(notice, Duration::from_secs(60));
 }
 
 /// Orders dotted versions part by part, `None` when either is not one.

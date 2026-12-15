@@ -89,12 +89,12 @@ impl TrayAction {
    )]
    const fn label(self) -> &'static str {
       match self {
-         Self::OpenDevtools => "Open DevTools",
-         Self::ReloadAll => "Reload All Plugins",
-         Self::CheckUpdates => "Check for Updates",
-         Self::CopyUrl => "Copy DevTools URL",
-         Self::OpenPlugins => "Open Plugins Folder",
-         Self::SafeRestart => "Restart Without Plugins",
+         Self::OpenDevtools => "Geliştirici Araçlarını Aç",
+         Self::ReloadAll => "Tüm Eklentileri Yenile",
+         Self::CheckUpdates => "Güncellemeleri Denetle",
+         Self::CopyUrl => "Geliştirici URL'sini Kopyala",
+         Self::OpenPlugins => "Eklentiler Klasörünü Aç",
+         Self::SafeRestart => "Eklentisiz Yeniden Başlat",
       }
    }
 
@@ -125,7 +125,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("FourCord", &format!("Copied {url}"));
+               Os::notify("FourCord", &format!("Kopyalandı: {url}"));
             }
          },
          Self::OpenPlugins => {
@@ -194,6 +194,12 @@ trait DesktopHost {
 
    /// Asks for one file matching `pick` with the native picker.
    fn pick_path(_pick: &Pick) -> Option<PathBuf> {
+      None
+   }
+
+   /// Asks where to save a file matching `pick`, starting at the file name
+   /// `name`.
+   fn save_path(_pick: &Pick, _name: &str) -> Option<PathBuf> {
       None
    }
 
@@ -337,19 +343,24 @@ pub struct Pick {
 
 impl Pick {
    pub const PLUGIN: Self = Self {
-      title:      "Install FourCord Plugin (.js, .wasm)",
-      label:      "FourCord Plugins",
+      title:      "FourCord Eklentisi Yükle (.js, .wasm)",
+      label:      "FourCord Eklentileri",
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import FourCord Theme (.css, .json)",
-      label:      "Themes",
+      title:      "FourCord Teması İçe Aktar (.css, .json)",
+      label:      "Temalar",
       extensions: &["css", "json"],
+   };
+   pub const BACKUP: Self = Self {
+      title:      "FourCord Yedeği (.json)",
+      label:      "FourCord Yedeği",
+      extensions: &["json"],
    };
    /// Any file, for a plugin command that takes one.
    pub const ANY: Self = Self {
-      title:      "Choose a File for the Command",
-      label:      "All Files",
+      title:      "Komut İçin Dosya Seç",
+      label:      "Tüm Dosyalar",
       extensions: &[],
    };
 
@@ -370,6 +381,13 @@ impl Pick {
 #[must_use]
 pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Os::pick_path(pick)
+}
+
+/// Opens the native save dialog for a file matching `pick`, starting at the
+/// file name `name`.
+#[must_use]
+pub fn save_path(pick: &Pick, name: &str) -> Option<PathBuf> {
+   Os::save_path(pick, name)
 }
 
 /// Opens the native OS file picker for choosing a `.js` or `.wasm` plugin to

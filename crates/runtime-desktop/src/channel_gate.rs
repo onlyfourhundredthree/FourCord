@@ -105,8 +105,8 @@ pub fn decide(
       (Channel::Stable, Err(_)) => return Verdict::Switch,
       (Channel::Prerelease, Err(err)) => {
          return Verdict::Refuse(format!(
-            "Couldn't check which Discord build {label} needs ({err}). FourCord stays on Stable; \
-             try again when you're online."
+            "{label} kanalının hangi Discord sürümüne ihtiyaç duyduğu kontrol edilemedi ({err}). \
+             FourCord kararlı (Stable) kanalda kalır; çevrimiçi olduğunda tekrar dene."
          ));
       },
       (_, Ok(pins)) => pins,
@@ -118,7 +118,7 @@ pub fn decide(
       return match target {
          Channel::Stable => Verdict::Switch,
          Channel::Prerelease => {
-            Verdict::Refuse(format!("{label}'s discord.json has no valid Discord version."))
+            Verdict::Refuse(format!("{label} discord.json dosyasında geçerli bir Discord sürümü yok."))
          },
       };
    };
@@ -135,8 +135,8 @@ pub fn decide(
    }
    let Some(installed_parts) = installed_parts else {
       return Verdict::Refuse(format!(
-         "FourCord can't read which Discord build is installed, so it can't check it against \
-          Discord {}, which {label} needs.",
+         "FourCord kurulu Discord sürümünü okuyamadığı için {label} kanalının ihtiyaç duyduğu \
+          Discord {} ile karşılaştıramıyor.",
          pin.version
       ));
    };
@@ -161,15 +161,15 @@ fn update_first(updater: Updater, version: &str) -> String {
    match updater {
       Updater::Unmanaged => {
          format!(
-            "Prerelease needs Discord {version}, and FourCord can only update a Discord that \
-             install-discord.sh installed. Update this one to {version} first, or install it \
-             with `{INSTALL_DISCORD}`."
+            "Ön sürüm için Discord {version} gerekiyor ve FourCord yalnızca \
+             install-discord.sh ile kurulmuş Discord'u güncelleyebilir. Önce bunu {version} \
+             sürümüne güncelle veya `{INSTALL_DISCORD}` komutuyla kur."
          )
       },
       Updater::Discord | Updater::FourCord => {
          format!(
-            "Prerelease needs Discord {version}. Update Discord to {version} or newer first \
-             (Discord's own updater does), then turn this on again."
+            "Ön sürüm için Discord {version} gerekiyor. Önce Discord'u {version} veya daha yeni \
+             bir sürüme güncelle (Discord'un kendi güncelleyicisi yapar), ardından bunu tekrar aç."
          )
       },
    }
@@ -300,7 +300,7 @@ pub fn request(target: Channel) {
    #[cfg(any(windows, target_os = "linux"))]
    if crate::discord_update::busy() {
       start(Gate::Refused(
-         "A Discord download is running. Turn this on again once it's done.".to_owned(),
+         "Şu anda bir Discord indirmesi devam ediyor. Bitince tekrar aç.".to_owned(),
       ));
       return;
    }
@@ -337,7 +337,7 @@ fn apply(generation: u64, target: Channel, verdict: Verdict) {
       Verdict::SwitchStaged { pin } => {
          let gate = crate::config::save_channel(target).map_or_else(
             |err| Gate::Refused(not_saved(&err)),
-            |()| Gate::Note(format!("Discord {pin} is downloaded. Restart Discord to install it.")),
+            |()| Gate::Note(format!("Discord {pin} indirildi. Kurmak için Discord'u yeniden başlat.")),
          );
          advance(generation, gate);
       },
@@ -361,14 +361,15 @@ fn apply(generation: u64, target: Channel, verdict: Verdict) {
 }
 
 fn not_saved(err: &str) -> String {
-   format!("Couldn't save the channel: {err}")
+   format!("Kanal kaydedilemedi: {err}")
 }
 
 fn untested_stable(pin: &str) -> String {
    let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
    format!(
-      "Stable is tested with Discord {pin}, older than the installed {installed}, so some \
-       features may be off until Stable catches up. FourCord never downgrades Discord."
+      "Kararlı (Stable) kanal, kurulu {installed} sürümünden daha eski olan Discord {pin} ile \
+       test edilmiştir; bu yüzden Stable yetişene kadar bazı özellikler kapalı olabilir. \
+       FourCord asla Discord sürümünü düşürmez."
    )
 }
 
@@ -378,10 +379,10 @@ fn untested_stable(pin: &str) -> String {
 pub fn offer_text(pin: &Pin) -> (String, String) {
    let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
    (
-      format!("Prerelease needs Discord {} ({:.0} MB)", pin.version, pin.mb()),
+      format!("Ön sürüm için Discord {} gerekiyor ({:.0} MB)", pin.version, pin.mb()),
       format!(
-         "Discord {installed} is installed. FourCord stays on Stable until Discord {} is \
-          downloaded and checked, and the next restart installs both.",
+         "Kurulu sürüm: Discord {installed}. Discord {} indirilip doğrulanana kadar FourCord \
+          Stable kanalında kalır; sonraki yeniden başlatmada ikisi birlikte kurulur.",
          pin.version
       ),
    )
@@ -396,7 +397,7 @@ fn ask_download(title: &str, body: &str) {
    let title = title.to_owned();
    let body = body.to_owned();
    thread::spawn(move || {
-      match crate::discord_prompt::ask(&title, &body, &["Download", "Cancel"]) {
+      match crate::discord_prompt::ask(&title, &body, &["İndir", "İptal"]) {
          Answer::Pressed(0) => download(),
          Answer::Pressed(_) => cancel(),
          Answer::Closed | Answer::NotShown => {},
@@ -422,7 +423,7 @@ pub fn download() {
       if !crate::discord_update::download_distro(distro) {
          advance(
             generation,
-            Gate::Refused("A Discord download is running. Try again once it's done.".to_owned()),
+            Gate::Refused("Şu anda bir Discord indirmesi devam ediyor. Bitince tekrar dene.".to_owned()),
          );
       }
    }
@@ -453,7 +454,8 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
          match crate::config::save_channel(channel) {
             Ok(()) => {
                Gate::Note(format!(
-                  "Discord {version} is downloaded. Restart Discord to install it with FourCord {}.",
+                  "Discord {version} indirildi. FourCord {} ile birlikte kurmak için Discord'u \
+                   yeniden başlat.",
                   channel.label()
                ))
             },
@@ -461,14 +463,14 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
                // Installing it without the channel would put the stable
                // loader on a build it isn't tested with.
                discard_staged();
-               Gate::Refused(format!("{} The download was removed.", not_saved(&err)))
+               Gate::Refused(format!("{} İndirilen dosya silindi.", not_saved(&err)))
             },
          }
       },
       Err(_) if canceled => Gate::Idle,
       Err(err) => {
          Gate::Refused(format!(
-            "Discord {version} didn't download: {err}. FourCord stays on Stable."
+            "Discord {version} indirilemedi: {err}. FourCord Stable kanalda kalıyor."
          ))
       },
    };
@@ -595,7 +597,7 @@ fn show(notice: Notice) {
    let (title, body) = (notice.title.clone(), notice.body.clone());
    if notices::show_when_ready(notice, BANNER_WAIT).is_none() {
       let body = format!(
-         "{} Open User Settings -> FourCord -> Updater.",
+         "{} Kullanıcı Ayarları -> FourCord Ayarları -> Güncelleyici bölümünü aç.",
          body.unwrap_or_default()
       );
       phoenix_ui_desktop::notify(&title, Some(&body));
@@ -603,20 +605,20 @@ fn show(notice: Notice) {
 }
 
 fn older_notice(pin: &Pin, installed: &str) -> Notice {
-   let switch_back = NoticeAction::new("Switch to Stable", false, switch_to_stable);
+   let switch_back = NoticeAction::new("Stable'a Geç", false, switch_to_stable);
    let updater = updater();
    if updater == Updater::FourCord && is_staged(&pin.version) {
       return sticky(
-         &format!("FourCord Prerelease needs Discord {}", pin.version),
-         "It's downloaded. Restart Discord to install it, or switch back to Stable.",
-         vec![NoticeAction::new("Restart", true, restart_for_discord), switch_back],
+         &format!("FourCord Ön Sürüm için Discord {} gerekiyor", pin.version),
+         "Dosya indirildi. Kurmak için Discord'u yeniden başlat veya Stable kanalına dön.",
+         vec![NoticeAction::new("Yeniden Başlat", true, restart_for_discord), switch_back],
       );
    }
    if updater != Updater::FourCord {
       return sticky(
-         &format!("FourCord Prerelease needs Discord {}", pin.version),
+         &format!("FourCord Ön Sürüm için Discord {} gerekiyor", pin.version),
          &format!(
-            "Discord {installed} is installed. {} Or switch back to Stable.",
+            "Kurulu sürüm: Discord {installed}. {} Veya Stable kanalına geri dön.",
             update_first(updater, &pin.version)
          ),
          vec![switch_back],
@@ -624,17 +626,17 @@ fn older_notice(pin: &Pin, installed: &str) -> Notice {
    }
    let download = {
       let pin = pin.clone();
-      NoticeAction::new("Download", true, move || download_for_start(pin.clone()))
+      NoticeAction::new("İndir", true, move || download_for_start(pin.clone()))
    };
    sticky(
       &format!(
-         "FourCord Prerelease needs Discord {} ({:.0} MB)",
+         "FourCord Ön Sürüm için Discord {} gerekiyor ({:.0} MB)",
          pin.version,
          pin.mb()
       ),
       &format!(
-         "Discord {installed} is installed, and this prerelease is tested with {}. Download \
-          it, or switch back to Stable.",
+         "Kurulu sürüm Discord {installed}; bu ön sürüm {} ile test edilmiştir. İndirebilir \
+          veya Stable kanalına geri dönebilirsin.",
          pin.version
       ),
       vec![download, switch_back],
@@ -645,12 +647,12 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
    let failed = crate::health::snapshot().feature_failures().len();
    let patches = match failed {
       0 => String::new(),
-      1 => " 1 patch is off on this Discord build.".to_owned(),
-      n => format!(" {n} patches are off on this Discord build."),
+      1 => " Bu Discord sürümünde 1 yama devre dışı.".to_owned(),
+      n => format!(" Bu Discord sürümünde {n} yama devre dışı."),
    };
    sticky(
-      &format!("Discord {installed} isn't tested with this prerelease"),
-      &format!("Some features may be off. FourCord Prerelease is tested with Discord {pin}.{patches}"),
+      &format!("Discord {installed} bu ön sürümle test edilmedi"),
+      &format!("Bazı özellikler kapalı olabilir. FourCord Ön Sürüm Discord {pin} ile test edilmiştir.{patches}"),
       Vec::new(),
    )
 }
@@ -659,12 +661,12 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
 fn download_for_start(pin: Pin) {
    use crate::discord_update;
    if discord_update::busy() {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast("Zaten bir Discord indirmesi devam ediyor.");
       return;
    }
    crate::discord_prompt::follow();
    if !discord_update::download_distro(discord_update::Distro::pinned(pin, None)) {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast("Zaten bir Discord indirmesi devam ediyor.");
    }
 }
 
@@ -710,9 +712,9 @@ fn switch_from_banner(channel: Channel) {
    show(Notice {
       accent: None,
       ..sticky(
-         &format!("FourCord switches to {} when Discord restarts", channel.label()),
-         &format!("The launcher brings the {} loader.", channel.label()),
-         vec![NoticeAction::new("Restart", true, crate::restart_after_update)],
+         &format!("Discord yeniden başlatıldığında FourCord {} kanalına geçecek", channel.label()),
+         &format!("Başlatıcı {} yükleyicisini getirecek.", channel.label()),
+         vec![NoticeAction::new("Yeniden Başlat", true, crate::restart_after_update)],
       )
    });
 }
@@ -777,7 +779,7 @@ mod tests {
       ));
       assert!(matches!(
          to_prerelease(Some("0.1.0.2498"), Ok(&pins), Updater::Discord),
-         Verdict::Refuse(why) if why.contains("Update Discord to 2.0.100825")
+         Verdict::Refuse(why) if why.contains("Discord'u 2.0.100825")
       ));
       assert!(matches!(
          to_prerelease(Some("0.1.0.2498"), Ok(&pins), Updater::Unmanaged),

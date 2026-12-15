@@ -135,28 +135,28 @@ impl Pins {
       let tested = self.tested();
       let Some((first, rest)) = tested.split_first() else {
          return installed.map_or_else(String::new, |installed| {
-            format!("Discord {installed} is installed.")
+            format!("Discord {installed} kurulu.")
          });
       };
       let list = if rest.is_empty() {
          (*first).to_owned()
       } else {
-         format!("{first} and {}", rest.join(" and "))
+         format!("{first} ve {}", rest.join(" ve "))
       };
       match installed {
          Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} is installed, a build FourCord {FOURCORD} is tested with.")
+            format!("Discord {installed} kurulu ve FourCord {FOURCORD} bu sürümle test edilmiştir.")
          },
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" FourCord runs its {} loader on it.", kept.release)
+               format!(" FourCord bunun üzerinde {} yükleyicisini çalıştırıyor.", kept.release)
             });
             format!(
-               "Discord {installed} is installed. FourCord {FOURCORD} is tested with {list}, so \
-                some features may be off.{kept}"
+               "Discord {installed} kurulu. FourCord {FOURCORD}, {list} ile test edilmiştir; bu \
+                nedenle bazı özellikler kapalı olabilir.{kept}"
             )
          },
-         None => format!("FourCord {FOURCORD} is tested with Discord {list}."),
+         None => format!("FourCord {FOURCORD}, Discord {list} ile test edilmiştir."),
       }
    }
 }
@@ -305,16 +305,16 @@ mod tests {
       let pins = pins(Some("0.1.0.2498"));
       assert_eq!(
          pins.summary(Some("0.1.0.2498")),
-         format!("Discord 0.1.0.2498 is installed, a build FourCord {FOURCORD} is tested with.")
+         format!("Discord 0.1.0.2498 kurulu ve FourCord {FOURCORD} bu sürümle test edilmiştir.")
       );
       assert!(
          pins
             .summary(Some("0.1.0.2383"))
-            .contains("tested with 2.0.100825 and 0.1.0.2498, so some features may be off.")
+            .contains("2.0.100825 ve 0.1.0.2498 ile test edilmiştir; bu nedenle bazı özellikler kapalı olabilir.")
       );
       assert_eq!(
          pins.summary(None),
-         format!("FourCord {FOURCORD} is tested with Discord 2.0.100825 and 0.1.0.2498.")
+         format!("FourCord {FOURCORD}, Discord 2.0.100825 ve 0.1.0.2498 ile test edilmiştir.")
       );
       assert_eq!(Pins::default().summary(None), "");
    }

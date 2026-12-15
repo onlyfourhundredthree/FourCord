@@ -31,14 +31,42 @@ use super::{
    register_action,
 };
 
-pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
+pub(super) const SERVER_INVITE: &str = "https://github.com/onlyfourhundredthree/FourCord";
+pub(super) const SUPPORT_INVITE: &str = "https://discord.gg/403";
+const SUPPORT_LOGO: &str =
+   "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/main/assets/icon-256.png";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
-   root = heading(b, root, "Developer");
+   root = b.push_div(root, support_card(b));
+   root = heading(b, root, "Geliştirici");
    root = b.push_div(root, developer_card(b));
-   root = heading(b, root, "Startup");
+   root = heading(b, root, "Başlangıç");
    root = b.push_div(root, startup_card(b));
    root
+}
+
+/// A banner above every other card, pointing to FourCord's own Discord
+/// server rather than Discord's or sunbird's.
+fn support_card(b: &Builder) -> RawDiv {
+   let row = b.action_row(
+      "fourcord-support-project",
+      "Projeyi Destekle",
+      "FourCord'u discord.gg/403 sunucusunda destekleyebilir, geri bildirim ve öneride \
+       bulunabilirsin.",
+      "Sunucuya Katıl",
+      BtnVariant::Primary,
+      BtnSize::Medium,
+      Action::SupportProject,
+   );
+   // The logo sits at the row's right. GPUI fetches the URL itself, so it
+   // appears once the file is on the repository's default branch, and the
+   // row is left alone where images can't be drawn.
+   let Some(mut logo) = super::image_any(SUPPORT_LOGO, 72.0, 72.0, 16.0) else {
+      return row;
+   };
+   let mut wrap = b.push_div(b.h_row(16.0, false), row);
+   b.push_any(&mut wrap, &mut logo);
+   wrap
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
@@ -57,8 +85,8 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "fourcord-staff-unlock",
-         "Staff Unlock",
-         Some("Unlock Discord staff-only settings, experiments, and internal developer menus."),
+         "Yetkili Kilidini Aç (Staff Unlock)",
+         Some("Discord yetkili ayarlarını, deneysel özellikleri ve dahili geliştirici menülerini açar."),
          phoenix_runtime::staff_enabled(),
          Action::ToggleStaff,
       ),
@@ -68,10 +96,10 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "fourcord-developer-mode",
-         "Developer Mode",
+         "Geliştirici Modu",
          Some(
-            "Unlock unsupported options such as installing any Windows Discord build from \
-             manifests. You will not receive support while this is enabled.",
+            "Manifestlerden herhangi bir Windows Discord sürümü yükleme gibi desteklenmeyen \
+             seçenekleri açar. Bu mod açıkken destek verilmez.",
          ),
          crate::config::load().developer_mode,
          Action::ToggleDeveloperMode,
@@ -82,12 +110,12 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "fourcord-open-devtools",
-         "Runtime Console & DevTools",
+         "Çalışma Zamanı Konsolu ve Geliştirici Araçları",
          &format!(
-            "Evaluate JavaScript in QuickJS and view live runtime logs ({}).",
+            "QuickJS içinde JavaScript çalıştır ve canlı çalışma zamanı kayıtlarını görüntüle ({}).",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          ),
-         "Open DevTools",
+         "Geliştirici Araçlarını Aç",
          BtnVariant::Secondary,
          BtnSize::Medium,
          Action::OpenDevTools,
@@ -96,15 +124,15 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(dev_card, b.divider());
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
-         "Plugins are off for this start. Restart to load them again.",
-         "Restart Normally",
+         "Bu başlatmada eklentiler kapalı. Tekrar yüklemek için yeniden başlat.",
+         "Normal Yeniden Başlat",
          Action::RestartFourCord,
       )
    } else {
       (
-         "Restart Discord with every plugin off for one start, to find one that crashes or \
-          freezes it. Your plugin choices are kept.",
-         "Restart Without Plugins",
+         "Discord'u bir seferlik tüm eklentiler kapalı başlat; çökme veya donmaya yol açan \
+          eklentiyi bulmak için kullanılır. Eklenti seçimlerin korunur.",
+         "Eklentisiz Yeniden Başlat",
          Action::RestartWithoutPlugins,
       )
    };
@@ -112,7 +140,7 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "fourcord-safe-mode",
-         "Safe Mode",
+         "Güvenli Mod",
          desc,
          button,
          BtnVariant::Secondary,
@@ -131,8 +159,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "fourcord-auto-start",
-         "Start FourCord on login",
-         Some("Open Discord with FourCord when you sign in to your computer."),
+         "Oturum açıldığında FourCord'u başlat",
+         Some("Bilgisayarda oturum açtığında Discord'u FourCord ile aç."),
          config.auto_start,
          Action::SetStartupSetting(|config, on| config.auto_start = on),
       ),
@@ -144,8 +172,8 @@ fn startup_card(b: &Builder) -> RawDiv {
          start_card,
          b.switch_row(
             "fourcord-start-minimized",
-            "Start minimized on login",
-            Some("Open Discord in the system tray when FourCord starts at Windows sign-in."),
+            "Başlangıçta küçültülmüş aç",
+            Some("Windows oturum açılışında Discord'u sistem tepsisinde başlat."),
             config.start_minimized,
             Action::SetStartupSetting(|config, on| config.start_minimized = on),
          ),
@@ -156,8 +184,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "fourcord-auto-update",
-         "Auto-update FourCord on launch",
-         Some("Download the newest FourCord loader each time the launcher starts Discord."),
+         "Başlangıçta FourCord'u otomatik güncelle",
+         Some("Başlatıcı Discord'u her açtığında en güncel FourCord yükleyicisini indir."),
          config.auto_update,
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
@@ -173,10 +201,10 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card = b.push_div(
          start_card,
          b.text_block(
-            "Patch Health",
+            "Yama Sağlığı",
             &format!(
-               "Some features did not hook on this Discord build and are off: {names}. The rest \
-                of FourCord works."
+               "Bu Discord sürümünde bazı özellikler bağlanamadı ve kapatıldı: {names}. FourCord'un \
+                geri kalanı çalışıyor."
             ),
          ),
       );
@@ -193,7 +221,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       card,
       b.action_row(
          "fourcord-updates",
-         "FourCord Updates",
+         "FourCord Güncellemeleri",
          &desc,
          button,
          variant,
@@ -232,21 +260,23 @@ fn channel_row(b: &Builder) -> RawDiv {
    let active = update::channel();
    let gate = crate::channel_gate::gate();
    let desc = match (&gate, chosen, active) {
-      (Gate::Checking, ..) => "Checking which Discord build Prerelease needs...".to_owned(),
+      (Gate::Checking, ..) => {
+         "Ön sürümün ihtiyaç duyduğu Discord derlemesi kontrol ediliyor...".to_owned()
+      },
       (_, Channel::Stable, Channel::Stable) => {
-         "Get FourCord builds from the prerelease branch before they reach a release. They can \
-          break: if one won't start, run FourCord's installer or launcher with --channel stable."
+         "Yayınlanmadan önce ön sürüm dalındaki FourCord derlemelerini al. Sorun çıkarsa \
+          başlatıcıyı --channel stable ile çalıştır."
             .to_owned()
       },
       (_, Channel::Prerelease, Channel::Prerelease) => {
          format!(
-            "On the prerelease channel (build {}). Turn this off to go back to Stable.",
+            "Ön sürüm kanalındasın (derleme {}). Kararlı sürüme dönmek için bunu kapat.",
             update::VERSION
          )
       },
       _ => {
          format!(
-            "On {} until Discord restarts, then {}.",
+            "Discord yeniden başlatılana kadar {} kanalında, ardından {}.",
             active.label(),
             chosen.label()
          )
@@ -254,7 +284,7 @@ fn channel_row(b: &Builder) -> RawDiv {
    };
    let switch = b.switch_row(
       "fourcord-prerelease",
-      "Prerelease Channel",
+      "Ön Sürüm Kanalı (Prerelease)",
       Some(&desc),
       chosen == Channel::Prerelease,
       Action::SetPrerelease,
@@ -282,12 +312,12 @@ fn channel_row(b: &Builder) -> RawDiv {
       stack,
       b.action_row(
          "fourcord-channel-restart",
-         "Restart Needed",
+         "Yeniden Başlatma Gerekli",
          &format!(
-            "The launcher fetches FourCord from {} when it starts Discord again.",
+            "Başlatıcı Discord'u tekrar açtığında {} kanalından FourCord indirecek.",
             chosen.label()
          ),
-         "Restart Discord",
+         "Discord'u Yeniden Başlat",
          BtnVariant::Primary,
          BtnSize::Medium,
          restart,
@@ -307,7 +337,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          buttons = b.push_button(
             buttons,
             "fourcord-channel-download",
-            "Download",
+            "İndir",
             BtnVariant::Primary,
             BtnSize::Medium,
             Action::ChannelStep(ChannelStep::Download),
@@ -315,7 +345,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          buttons = b.push_button(
             buttons,
             "fourcord-channel-cancel",
-            "Cancel",
+            "İptal",
             BtnVariant::Secondary,
             BtnSize::Medium,
             Action::ChannelStep(ChannelStep::Cancel),
@@ -330,9 +360,9 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
             stack,
             b.action_row(
                "fourcord-channel-staging",
-               &format!("Downloading Discord {} for Prerelease", pin.version),
+               &format!("Ön sürüm için Discord {} indiriliyor", pin.version),
                &line,
-               "Cancel",
+               "İptal",
                BtnVariant::Secondary,
                BtnSize::Medium,
                Action::ChannelStep(ChannelStep::Cancel),
@@ -341,7 +371,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          stack = b.push_div(stack, b.progress_bar(fraction.unwrap_or(0.0)));
       },
       Gate::Refused(why) => {
-         stack = b.push_div(stack, b.text_block("Channel not switched", why));
+         stack = b.push_div(stack, b.text_block("Kanal değiştirilmedi", why));
       },
       Gate::Note(note) => {
          stack = b.push_div(stack, b.text_block("Discord", note));
@@ -362,18 +392,18 @@ pub(super) fn confirm_developer_mode() {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    "Enable FourCord Developer Mode?".to_owned(),
+      title:    "FourCord Geliştirici Modu açılsın mı?".to_owned(),
       sections: vec![
          ModalSection::Text {
-            title: Some("No support while enabled".to_owned()),
-            text:  "Developer Mode unlocks unsupported tools such as installing unverified or \
-                    older Discord builds from manifests. Builds installed this way can break \
-                    FourCord patches or crash Discord.\n\nYou will not receive support while \
-                    Developer Mode is enabled."
+            title: Some("Bu mod açıkken destek verilmez".to_owned()),
+            text:  "Geliştirici Modu, manifestlerden doğrulanmamış veya eski Discord sürümleri \
+                    yüklemek gibi desteklenmeyen araçları açar. Bu şekilde yüklenen sürümler FourCord \
+                    yamalarını bozabilir veya Discord'u çökertebilir.\n\nGeliştirici Modu açıkken \
+                    destek verilmeyecektir."
                .to_owned(),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Enable Developer Mode".to_owned(),
+            label:    "Geliştirici Modunu Aç".to_owned(),
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -440,10 +470,10 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
             stack,
             b.action_row(
                "fourcord-discord-manifest-loading",
-               "Discord Manifest Builds",
-               "Fetching live Discord manifests (canary, development, ptb, stable) and FourCord's \
-                pinned build...",
-               "Loading...",
+               "Discord Manifest Sürümleri",
+               "Canlı Discord manifestleri (canary, development, ptb, stable) ve FourCord'un \
+                sabitlediği sürüm alınıyor...",
+               "Yükleniyor...",
                BtnVariant::Secondary,
                BtnSize::Medium,
                Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -451,9 +481,9 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
          )
       },
       ManifestState::Loaded { catalog, selected } => {
-         let desc = "Developer Mode: select any Discord build from live manifests (including \
-                     downgrades and channel switches) or enter a custom channel and version.";
-         stack = b.push_div(stack, b.text_block("Discord Manifest Builds", desc));
+         let desc = "Geliştirici Modu: Canlı manifestlerden herhangi bir Discord sürümünü seç \
+                     (sürüm düşürme ve kanal değiştirme dahil) veya özel kanal ve sürüm gir.";
+         stack = b.push_div(stack, b.text_block("Discord Manifest Sürümleri", desc));
          let actions = discord_manifest_actions(b, !catalog.entries.is_empty(), busy);
          if catalog.entries.is_empty() {
             return b.push_div(stack, actions);
@@ -467,7 +497,7 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
 fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDiv {
    let mut actions = b.h_row(8.0, true);
    if has_entries {
-      let install_label = if busy { "Working..." } else { "Install" };
+      let install_label = if busy { "Çalışıyor..." } else { "Yükle" };
       actions = b.push_button(
          actions,
          "fourcord-discord-manifest-install",
@@ -480,7 +510,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    actions = b.push_button(
       actions,
       "fourcord-discord-manifest-custom",
-      "Custom...",
+      "Özel...",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::CustomManifest),
@@ -488,7 +518,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    b.push_button(
       actions,
       "fourcord-discord-manifest-refresh",
-      "Refresh",
+      "Yenile",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -539,7 +569,7 @@ fn discord_manifest_picker(
       .enumerate()
       .map(|(idx, &label)| (label, idx == chosen))
       .collect();
-   let current_label = names.get(chosen).copied().unwrap_or("Select build");
+   let current_label = names.get(chosen).copied().unwrap_or("Sürüm seç");
    let (picker, menu) = b.dropdown(current_label, open, &labels, false, |div, at| {
       let action = at.map_or(
          Action::DiscordUpdate(DiscordStep::ToggleManifestMenu),
@@ -561,12 +591,12 @@ fn open_custom_manifest_prompt() {
    use crate::modal::Prompt;
 
    if crate::discord_update::busy() {
-      phoenix_ui_desktop::toast("A Discord download is already in progress.");
+      phoenix_ui_desktop::toast("Zaten bir Discord indirmesi devam ediyor.");
       return;
    }
    let known = crate::discord_update::known_manifests();
    crate::modal::open_prompt(Prompt {
-      title:     "Channel & version (e.g. canary 2.0.100809 or development 2.0.1)".to_owned(),
+      title:     "Kanal ve sürüm (ör. canary 2.0.100809 veya development 2.0.1)".to_owned(),
       on_submit: Arc::new(move |text| {
          match crate::discord_update::parse_custom_manifest(&text, &known) {
             Ok(entry) => crate::discord_update::install_manifest(entry),
@@ -591,18 +621,18 @@ fn discord_row(b: &Builder) -> RawDiv {
    let (line, fraction) = discord::describe(&state);
    let (label, variant, step) = match state {
       State::Unchecked | State::Checking => {
-         ("Checking...", BtnVariant::Secondary, DiscordStep::Check)
+         ("Denetleniyor...", BtnVariant::Secondary, DiscordStep::Check)
       },
-      State::Current => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::Current => ("Tekrar Denetle", BtnVariant::Secondary, DiscordStep::Check),
       #[cfg(target_os = "linux")]
-      State::Unmanaged => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::Unmanaged => ("Tekrar Denetle", BtnVariant::Secondary, DiscordStep::Check),
       #[cfg(windows)]
-      State::ChannelInstall => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
-      State::Available(_) => ("Download", BtnVariant::Primary, DiscordStep::Download),
-      State::Downloading { .. } => ("Cancel", BtnVariant::Secondary, DiscordStep::Cancel),
-      State::Unpacking(_) => ("Working...", BtnVariant::Secondary, DiscordStep::Check),
-      State::Ready(_) => ("Restart Discord", BtnVariant::Primary, DiscordStep::Restart),
-      State::Failed(_) => ("Try Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::ChannelInstall => ("Tekrar Denetle", BtnVariant::Secondary, DiscordStep::Check),
+      State::Available(_) => ("İndir", BtnVariant::Primary, DiscordStep::Download),
+      State::Downloading { .. } => ("İptal", BtnVariant::Secondary, DiscordStep::Cancel),
+      State::Unpacking(_) => ("Çalışıyor...", BtnVariant::Secondary, DiscordStep::Check),
+      State::Ready(_) => ("Discord'u Yeniden Başlat", BtnVariant::Primary, DiscordStep::Restart),
+      State::Failed(_) => ("Tekrar Dene", BtnVariant::Secondary, DiscordStep::Check),
    };
    let row = b.action_row(
       "fourcord-discord-update",
@@ -644,9 +674,9 @@ fn discord_info_row(b: &Builder) -> Option<RawDiv> {
 fn server_row(b: &Builder) -> RawDiv {
    b.action_row(
       "fourcord-join-server",
-      "FourCord Discord Server",
-      "Get help, report bugs, and follow new releases.",
-      "Join Server",
+      "FourCord GitHub",
+      "Kaynak kodunu incele, hata bildir ve yeni sürümleri takip et.",
+      "GitHub'ı Aç",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::JoinServer,
@@ -657,8 +687,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
    let status = update::status();
    if update::busy() {
       return (
-         status.unwrap_or_else(|| "Checking for updates...".to_owned()),
-         "Working...",
+         status.unwrap_or_else(|| "Güncellemeler denetleniyor...".to_owned()),
+         "Çalışıyor...",
          BtnVariant::Secondary,
          Action::CheckUpdates,
       );
@@ -668,8 +698,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          && crate::update_is_staged(&found)
       {
          return (
-            format!("FourCord {version} is ready. Restart to apply it."),
-            "Restart FourCord",
+            format!("FourCord {version} hazır. Uygulamak için yeniden başlat."),
+            "FourCord'u Yeniden Başlat",
             BtnVariant::Primary,
             Action::RestartFourCord,
          );
@@ -681,11 +711,11 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          return (
             status.unwrap_or_else(|| {
                format!(
-                  "FourCord {version} was installed, but the restart did not load it: {}.",
+                  "FourCord {version} yüklendi ancak yeniden başlatma yükleyemedi: {}.",
                   why.describe()
                )
             }),
-            "Apply Updates",
+            "Güncellemeleri Uygula",
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
@@ -695,24 +725,24 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          let desc = found.loader.as_ref().map_or_else(
             || {
                development_note().map_or_else(
-                  || format!("Plugin updates ready: {plugins}"),
-                  |note| format!("Plugin updates ready: {plugins} · {note}"),
+                  || format!("Eklenti güncellemeleri hazır: {plugins}"),
+                  |note| format!("Eklenti güncellemeleri hazır: {plugins} · {note}"),
                )
             },
             |version| {
                let hint = if crate::loader_is_installed(version) {
-                  " (restart to apply)"
+                  " (uygulamak için yeniden başlat)"
                } else if crate::recovery::installs_loader() {
                   ""
                } else {
-                  " (restart to update)"
+                  " (güncellemek için yeniden başlat)"
                };
-               format!("Plugin updates ready: {plugins} · FourCord {version} available{hint}")
+               format!("Eklenti güncellemeleri hazır: {plugins} · FourCord {version} mevcut{hint}")
             },
          );
          return (
             desc,
-            "Apply Updates",
+            "Güncellemeleri Uygula",
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
@@ -720,15 +750,15 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       if let Some(version) = found.loader {
          if crate::recovery::installs_loader() {
             return (
-               status.unwrap_or_else(|| format!("FourCord {version} is available.")),
-               "Apply Updates",
+               status.unwrap_or_else(|| format!("FourCord {version} mevcut.")),
+               "Güncellemeleri Uygula",
                BtnVariant::Primary,
                Action::ApplyUpdates,
             );
          }
          return (
-            format!("FourCord {version} is available — restart FourCord to update."),
-            "Check for Updates",
+            format!("FourCord {version} mevcut — güncellemek için FourCord'u yeniden başlat."),
+            "Güncellemeleri Denetle",
             BtnVariant::Secondary,
             Action::CheckUpdates,
          );
@@ -739,14 +769,14 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          development_note().map_or_else(
             || {
                format!(
-                  "FourCord {RELEASE} is up to date (build {}).",
+                  "FourCord {RELEASE} güncel (derleme {}).",
                   update::VERSION
                )
             },
-            |note| format!("{note}. FourCord {RELEASE} (build {}).", update::VERSION),
+            |note| format!("{note}. FourCord {RELEASE} (derleme {}).", update::VERSION),
          )
       }),
-      "Check for Updates",
+      "Güncellemeleri Denetle",
       BtnVariant::Secondary,
       Action::CheckUpdates,
    )

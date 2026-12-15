@@ -43,7 +43,7 @@ use crate::{
 /// notification that asked before kept `discord-update.prompted`, and could
 /// go unseen, so the dialog keeps its own record.
 const PROMPTED: &str = "discord-update.asked";
-const WHERE: &str = "User Settings -> FourCord -> Updater";
+const WHERE: &str = "Kullanıcı Ayarları -> FourCord Ayarları -> Güncelleyici";
 /// How long a start's dialog waits for Discord's window to draw.
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
 /// How long a dialog stays open unanswered before it counts as closed.
@@ -128,10 +128,10 @@ pub fn fetch(distro: Distro) {
 /// Offers `distro` unless it or a newer build was offered before. Blocks
 /// until it is answered.
 pub fn offer(distro: &Distro) {
-   let title = format!("Discord update for FourCord {FOURCORD}");
+   let title = format!("FourCord {FOURCORD} için Discord güncellemesi");
    let body = format!(
-      "Discord {} is ready to download ({:.0} MB). FourCord is tested with this build, and the \
-       next restart installs it.",
+      "Discord {} indirilmeye hazır ({:.0} MB). FourCord bu sürümle test edilmiştir; sonraki \
+       yeniden başlatmada kurulur.",
       distro.version,
       mb(distro.size)
    );
@@ -140,16 +140,16 @@ pub fn offer(distro: &Distro) {
    if !window_ready() || !once_per_pin(PROMPTED, &distro.version) {
       return;
    }
-   match ask(&title, &body, &["Download", "Later"]) {
+   match ask(&title, &body, &["İndir", "Sonra"]) {
       Answer::Pressed(0) => {
          follow();
          discord_update::download();
          banner(
-            &format!("Downloading Discord {}", distro.version),
-            &format!("Its progress shows in {WHERE}."),
+            &format!("Discord {} indiriliyor", distro.version),
+            &format!("İlerlemeyi {WHERE} bölümünden görebilirsin."),
          );
       },
-      Answer::NotShown => banner(&title, &format!("{body} Download it from {WHERE}.")),
+      Answer::NotShown => banner(&title, &format!("{body} {WHERE} bölümünden indirebilirsin.")),
       Answer::Pressed(_) | Answer::Closed => {},
    }
 }
@@ -162,20 +162,21 @@ pub fn changed(state: &State) {
    match state {
       State::Ready(label) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         let title = format!("{label} is ready");
+         let title = format!("{label} hazır");
          // Asking blocks, and this runs on the download's thread.
          thread::spawn(move || {
             let body =
                if phoenix_runtime::update::found().is_some_and(|found| found.loader.is_some()) {
-                  "Restart Discord to install it with the FourCord update. Later installs both the \
-                   next time Discord starts."
+                  "FourCord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra \
+                   seçilirse her ikisi de bir sonraki açılışta kurulur."
                } else {
-                  "Restart Discord to install it. Later installs it the next time Discord starts."
+                  "Kurulum için Discord'u yeniden başlat. Sonra seçilirse bir sonraki açılışta \
+                   kurulur."
                };
-            match ask(&title, body, &["Restart", "Later"]) {
+            match ask(&title, body, &["Yeniden Başlat", "Sonra"]) {
                Answer::Pressed(0) => discord_update::restart(),
                Answer::NotShown => {
-                  banner(&title, &format!("Restart Discord from {WHERE} to install it."));
+                  banner(&title, &format!("Kurmak için {WHERE} bölümünden Discord'u yeniden başlat."));
                },
                Answer::Pressed(_) | Answer::Closed => {},
             }
@@ -183,7 +184,7 @@ pub fn changed(state: &State) {
       },
       State::Failed(err) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         banner("Discord update failed", err);
+         banner("Discord güncellemesi başarısız", err);
       },
       // Canceled from the Updater row, which offers it again.
       State::Available(_) => FOLLOWING.store(false, Ordering::Relaxed),

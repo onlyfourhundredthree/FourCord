@@ -40,18 +40,14 @@ use crate::{
 };
 /// This build's version, `<UTC commit date>-<short hash>` (`build.rs`).
 pub const VERSION: &str = env!("PHOENIX_VERSION");
-pub const SITE: &str = "https://fourcord.tools/";
+pub const SITE: &str = "https://github.com/onlyfourhundredthree/FourCord/";
 /// The stable channel's assets. Every channel's URL is built from this by
 /// [`Channel::assets`]; use [`assets`] for the running install's.
-pub const ASSETS: &str = "https://assets.fourcord.tools/";
-/// The released Windows launchers. Google Safe Browsing flagged the whole site
-/// for serving them unsigned, so GitHub serves them until they are signed.
-pub const RELEASES: &str = "https://github.com/fourcord-tools/fourcord/releases/latest/download/";
-/// The worker serves `web/discord.json` from main between site releases.
-/// Stable reads it until its archive holds a `discord.json`
-/// ([`discord_builds`]), and stable phones always do
-/// ([`Channel::android_builds`]).
-pub const DISCORD_BUILDS: &str = "https://update.fourcord.tools/discord.json";
+pub const ASSETS: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/";
+/// The released Windows launchers.
+pub const RELEASES: &str = "https://github.com/onlyfourhundredthree/FourCord/releases/latest/download/";
+/// Fallback `discord.json` URL on the `dist` branch.
+pub const DISCORD_BUILDS: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/refs/heads/dist/discord.json";
 
 /// Where `bundle-plugins.ts` reads the version from the loader the site ships.
 #[used]
@@ -528,15 +524,15 @@ fn allowed(plugin: &str, adds: &[Permission]) -> bool {
       .collect::<Vec<_>>()
       .join(", ");
    let message = format!(
-      "The update for {plugin} also asks for {reach}. Allow it only if you trust {plugin}, or it \
-       keeps running the copy you have."
+      "{plugin} güncellemesi ayrıca {reach} istiyor. Yalnızca {plugin}'e güveniyorsanız izin \
+       verin, aksi halde elinizdeki sürüm çalışmaya devam eder."
    );
    let picked = platform.choose(
-      Some(&format!("Allow {plugin}'s update?")),
+      Some(&format!("{plugin} güncellemesine izin verilsin mi?")),
       Some(&message),
       &[
-         ChoiceSpec::new("Allow and Update", true),
-         ChoiceSpec::new("Not Now", false),
+         ChoiceSpec::new("İzin Ver ve Güncelle", true),
+         ChoiceSpec::new("Şimdi Değil", false),
       ],
    );
    log::info!("{plugin}'s update asks for {adds:?}: {picked:?}");
@@ -977,9 +973,9 @@ pub fn check_and_notify() {
 /// Checks the site on demand for a user click, updating status and showing a
 /// toast on completion.
 pub fn check_now() {
-   let Some(slot) = begin("Checking for updates...") else {
+   let Some(slot) = begin("Güncellemeler kontrol ediliyor...") else {
       log::info!("update check: already running");
-      crate::toast("Update check already in progress...");
+      crate::toast("Güncelleme kontrolü zaten sürüyor...");
       return;
    };
    thread::spawn(move || {
@@ -992,14 +988,14 @@ pub fn check_now() {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
                   (
-                     format!("FourCord {VERSION} is up to date."),
-                     "FourCord is up to date",
+                     format!("FourCord {VERSION} güncel."),
+                     "FourCord güncel",
                   )
                },
                |note| {
                   (
-                     format!("{note}. Plugins are up to date."),
-                     "Plugins are up to date",
+                     format!("{note}. Eklentiler güncel."),
+                     "Eklentiler güncel",
                   )
                },
             );
@@ -1007,7 +1003,7 @@ pub fn check_now() {
             crate::toast(toast);
          },
          Err(err) => {
-            let msg = format!("Update check failed: {err}");
+            let msg = format!("Güncelleme kontrolü başarısız: {err}");
             slot.finish(Some(msg.clone()));
             crate::toast(&msg);
          },
@@ -1020,9 +1016,9 @@ pub fn check_now() {
 /// Updates changed plugins over-the-air first (hot-reloading them live), then
 /// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
-   let Some(slot) = begin("Checking for updates...") else {
+   let Some(slot) = begin("Güncellemeler kontrol ediliyor...") else {
       log::info!("update apply: already running");
-      crate::toast("Update already in progress...");
+      crate::toast("Güncelleme zaten sürüyor...");
       return;
    };
    thread::spawn(move || {
@@ -1035,7 +1031,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("FourCord is up to date");
+         crate::toast("FourCord güncel");
          return;
       };
       // The site's plugins are built against its loader and can call API this
@@ -1048,7 +1044,7 @@ pub fn apply() {
             return;
          }
          let msg = format!(
-            "FourCord {version} is available, {}.",
+            "FourCord {version} mevcut, {}.",
             platform.loader_update_hint()
          );
          slot.finish(Some(msg.clone()));
@@ -1060,9 +1056,8 @@ pub fn apply() {
       let mut declined = Vec::new();
       if !update.plugins.is_empty() {
          slot.step(format!(
-            "Updating {} plugin{}...",
-            update.plugins.len(),
-            if update.plugins.len() == 1 { "" } else { "s" }
+            "{} eklenti güncelleniyor...",
+            update.plugins.len()
          ));
          for name in &update.plugins {
             let installed = download(name, &update)
@@ -1087,14 +1082,14 @@ pub fn apply() {
       // The slot is released either way, and the failure keeps its line.
       let mut lines = Vec::new();
       if !failed.is_empty() {
-         let msg = format!("Plugin update failed: {}", failed.join("; "));
+         let msg = format!("Eklenti güncellemesi başarısız: {}", failed.join("; "));
          log::error!("{msg}");
          crate::toast(&msg);
          lines.push(msg);
       }
       if !declined.is_empty() {
          lines.push(format!(
-            "Kept the current {}, Update asks again",
+            "Mevcut {} korundu, Güncelle tekrar sorar",
             declined.join(", ")
          ));
       }
@@ -1662,7 +1657,7 @@ mod tests {
       assert_eq!(Channel::Stable.assets(), ASSETS);
       assert_eq!(
          Channel::Prerelease.assets(),
-         "https://assets.fourcord.tools/prerelease/"
+         "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/prerelease/"
       );
    }
 
@@ -1671,16 +1666,16 @@ mod tests {
       use crate::fetch::FetchError;
       assert_eq!(
          Channel::Stable.discord_builds(),
-         "https://assets.fourcord.tools/discord.json"
+         "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/discord.json"
       );
       assert_eq!(
          Channel::Prerelease.discord_builds(),
-         "https://assets.fourcord.tools/prerelease/discord.json"
+         "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/prerelease/discord.json"
       );
       assert_eq!(Channel::Stable.android_builds(), DISCORD_BUILDS);
       assert_eq!(
          Channel::Prerelease.android_builds(),
-         "https://assets.fourcord.tools/prerelease/discord.json"
+         "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/prerelease/discord.json"
       );
       let asked = Mutex::new(Vec::new());
       // A site that answers `missing` with `status` and every other URL with
@@ -1712,7 +1707,8 @@ mod tests {
          assert_eq!(take(), [url]);
       }
       // Stable's archive from before it had one.
-      let stable_url: &'static str = "https://assets.fourcord.tools/discord.json";
+      let stable_url: &'static str =
+         "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/discord.json";
       assert_eq!(
          discord_builds_with(Channel::Stable, site(stable_url, 404)).unwrap(),
          DISCORD_BUILDS.as_bytes()
@@ -1721,7 +1717,7 @@ mod tests {
       // Only a missing copy falls back, and only on stable.
       assert!(discord_builds_with(Channel::Stable, site(stable_url, 503)).is_err());
       assert_eq!(take(), [stable]);
-      let prerelease_url: &'static str = "https://assets.fourcord.tools/prerelease/discord.json";
+      let prerelease_url: &'static str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist/prerelease/discord.json";
       assert!(discord_builds_with(Channel::Prerelease, site(prerelease_url, 404)).is_err());
       assert_eq!(take(), [prerelease]);
    }
