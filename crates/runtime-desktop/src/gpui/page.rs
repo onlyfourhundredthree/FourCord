@@ -95,16 +95,16 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut top = b.h_row(16.0, true);
    let mut names = b.v_stack(4.0);
    // The styled lines need optional symbols; a build without them still names
-   // Sunbird and its version through the required text block.
+   // FourCord and its version through the required text block.
    match (
-      b.text_line_weighted("Sunbird", b.theme.text, 24.0, Some(600.0)),
+      b.text_line_weighted("FourCord", b.theme.text, 24.0, Some(600.0)),
       b.text_line(&counts, b.theme.muted, 14.0),
    ) {
       (Some(title), Some(sub)) => {
          names = b.push_div(names, title);
          names = b.push_div(names, sub);
       },
-      _ => names = b.push_div(names, b.text_block("Sunbird", &counts)),
+      _ => names = b.push_div(names, b.text_block("FourCord", &counts)),
    }
    top = b.push_div(top, names);
 

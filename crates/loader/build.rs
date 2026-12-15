@@ -3,8 +3,8 @@
 fn main() {
    winres::embed(
       winres::Kind::Dll,
-      "phoenix.dll",
-      "Sunbird runtime for Discord Phoenix",
+      "FourCord.dll",
+      "FourCord runtime for Discord Phoenix",
       None,
    );
 }

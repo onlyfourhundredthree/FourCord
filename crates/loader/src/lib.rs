@@ -126,7 +126,7 @@ fn desktop() {
    phoenix_runtime::native::load_early(&home());
    log::info!("hooked Discord in {:?}", started.elapsed());
    let _ = std::thread::Builder::new()
-      .name("sunbird-init".to_owned())
+      .name("fourcord-init".to_owned())
       .spawn(run);
 }
 
@@ -189,7 +189,7 @@ fn home() -> PathBuf {
          },
          PathBuf::from,
       );
-      data.join("sunbird")
+      data.join("fourcord")
    }
    #[cfg(target_os = "macos")]
    {
@@ -204,7 +204,7 @@ fn home() -> PathBuf {
          },
          PathBuf::from,
       );
-      data.join("sunbird")
+      data.join("fourcord")
    }
    #[cfg(windows)]
    {
@@ -219,7 +219,7 @@ fn home() -> PathBuf {
                .map_or_else(env::temp_dir, PathBuf::from)
                .join("DiscordPhoenix")
          })
-         .join("sunbird")
+         .join("fourcord")
    }
 }
 

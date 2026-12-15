@@ -79,9 +79,9 @@ fn phoenix_page() -> u8 {
 const MAX_ENTRY: usize = 0x200;
 const MAX_CLOSURE: usize = 0x40;
 
-/// The Sunbird category's key and label in the sidebar.
-const SECTION_KEY: &CStr = c"SUNBIRD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"Sunbird Settings";
+/// The FourCord category's key and label in the sidebar.
+const SECTION_KEY: &CStr = c"FOURCORD_SETTINGS_SECTION";
+const SECTION_TEXT: &CStr = c"FourCord Settings";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -349,11 +349,11 @@ fn found<T>(result: Found<T>) -> Option<T> {
       .ok()
 }
 
-/// Falls back to page 24 as Sunbird: its `Phoenix` name and the `PHOENIX` that
-/// ends its id replaced in place.
+/// Falls back to page 24 as 403Cord (7-byte match for Phoenix): its `Phoenix`
+/// name and the `PHOENIX` that ends its id replaced in place.
 fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   const NAME: &[u8] = b"Sunbird";
-   const SUFFIX: &[u8] = b"SUNBIRD";
+   const NAME: &[u8] = b"403Cord";
+   const SUFFIX: &[u8] = b"403CORD";
    const _: () = assert!(NAME.len() == b"Phoenix".len());
    const _: () = assert!(SUFFIX.len() == b"PHOENIX".len());
 
@@ -363,8 +363,8 @@ fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    };
    // SAFETY: exact-length string patches from `prepare`, before Discord's
-   // threads run. The id holds the suffix, so it becomes `DESKTOP_SUNBIRD`,
-   // `DESKTOP_SUNBIRD_DEV` or `SUNBIRD`.
+   // threads run. The id holds the suffix, so it becomes `DESKTOP_403CORD`,
+   // `DESKTOP_403CORD_DEV` or `403CORD`.
    let written = unsafe {
       image
          .write_code(label.name, NAME)
@@ -373,7 +373,7 @@ fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match written {
       Ok(()) => {
          let _ = MODE.set(Mode::TakeOver);
-         log::info!("desktop settings: page {} is Sunbird", phoenix_page());
+         log::info!("desktop settings: page {} is 403Cord", phoenix_page());
       },
       Err(err) => log::warn!("desktop settings: relabel failed: {err}"),
    }

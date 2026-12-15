@@ -1,9 +1,13 @@
 [package]
 name = "phoenix-inject"
-description = "Starts Desktop Phoenix with phoenix.dll loaded"
+description = "Starts Desktop Phoenix with FourCord.dll loaded"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+
+[[bin]]
+name = "FourCord"
+path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
 brotli-decompressor = "5"

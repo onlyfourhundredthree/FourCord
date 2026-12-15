@@ -445,7 +445,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "Sunbird — Click for DevTools");
+   fill_wide(&mut nid.sz_tip, "FourCord — Click for DevTools");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -460,13 +460,13 @@ fn start_tray() {
       *state = Tray::Starting(std::mem::take(pending));
    }
    let _ = thread::Builder::new()
-      .name("sunbird-tray".to_owned())
+      .name("fourcord-tray".to_owned())
       .spawn(run_tray_loop);
 }
 
 fn run_tray_loop() {
-   let class_name = wide("SunbirdTrayWindow");
-   let title = wide("Sunbird");
+   let class_name = wide("FourCordTrayWindow");
+   let title = wide("FourCord");
    let taskbar_msg_name = wide("TaskbarCreated");
    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
    // dedicated thread.
@@ -885,7 +885,7 @@ const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_MORE_DATA: i32 = 234;
 const ERROR_NO_MORE_ITEMS: i32 = 259;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Sunbird";
+const RUN_VALUE: &str = "FourCord";
 const PROTOCOL_KEY: &str = r"Software\Classes\discord";
 const LINK_KEY: &str = r"Software\Classes\discord\shell\open\command";
 const KEY_NOTIFY: u32 = 0x0010;
@@ -958,8 +958,8 @@ fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
       .collect()
 }
 
-/// `%LOCALAPPDATA%\Sunbird\sunbird.exe`, or the launcher that started this
-/// Discord when it is an installed `sunbird.exe`.
+/// `%LOCALAPPDATA%\FourCord\FourCord.exe`, or the launcher that started this
+/// Discord when it is an installed `FourCord.exe`.
 fn launcher() -> Option<PathBuf> {
    let started = std::env::var_os("SUNBIRD_RESTART_EXE")
       .map(PathBuf::from)
@@ -967,12 +967,12 @@ fn launcher() -> Option<PathBuf> {
          path.is_file()
             && path
                .file_name()
-               .is_some_and(|name| name.eq_ignore_ascii_case("sunbird.exe"))
+               .is_some_and(|name| name.eq_ignore_ascii_case("FourCord.exe"))
       });
    started.or_else(|| {
       let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-         .join("Sunbird")
-         .join("sunbird.exe");
+         .join("FourCord")
+         .join("FourCord.exe");
       installed.is_file().then_some(installed)
    })
 }
@@ -1164,7 +1164,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "the Sunbird launcher is not installed".to_owned(),
+         message: "the FourCord launcher is not installed".to_owned(),
       }
    })
 }
@@ -1387,9 +1387,9 @@ mod toast {
    const E_NOINTERFACE: HResult = 0x8000_4002_u32.cast_signed();
    const RO_INIT_MULTITHREADED: i32 = 1;
 
-   const APP_ID: &str = "tools.sunbird.Sunbird";
-   const APP_KEY: &str = r"Software\Classes\AppUserModelId\tools.sunbird.Sunbird";
-   const GROUP: &str = "sunbird";
+   const APP_ID: &str = "app.fourcord.FourCord";
+   const APP_KEY: &str = r"Software\Classes\AppUserModelId\app.fourcord.FourCord";
+   const GROUP: &str = "fourcord";
 
    #[link(name = "runtimeobject")]
    unsafe extern "system" {
@@ -1525,7 +1525,7 @@ mod toast {
    fn notifier() -> Option<Com> {
       static REGISTERED: OnceLock<bool> = OnceLock::new();
       let registered = *REGISTERED.get_or_init(|| {
-         super::write_value(APP_KEY, "DisplayName", Some("Sunbird"))
+         super::write_value(APP_KEY, "DisplayName", Some("FourCord"))
             .inspect_err(|err| log::info!("toast: {err}"))
             .is_ok()
       });

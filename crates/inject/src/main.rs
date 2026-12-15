@@ -214,7 +214,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("FourCord").as_ptr(),
             0x10,
          )
       };
@@ -243,7 +243,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("FourCord").as_ptr(),
             0x24,
          ) == 6
       }
@@ -708,9 +708,9 @@ mod windows {
          })
          .collect();
       let picked = command_links(
-         "Which Discord should Sunbird start?",
-         "Sunbird found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the Sunbird installer again to switch.",
+         "Which Discord should FourCord start?",
+         "FourCord found more than one Discord Phoenix install and starts the one you pick from \
+          now on. Run the FourCord installer again to switch.",
          &labels,
       );
       match picked {
@@ -719,8 +719,8 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "Sunbird found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
-                Sunbird installer with --discord <folder> to start another.",
+               "FourCord found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
+                FourCord installer with --discord <folder> to start another.",
                apps.len(),
                apps[index].display()
             ));
@@ -750,7 +750,7 @@ mod windows {
          .zip(FIRST..)
          .map(|(text, id)| TaskButton { id, text: text.as_ptr() })
          .collect();
-      let (title, instruction, content) = (wide("Sunbird"), wide(instruction), wide(content));
+      let (title, instruction, content) = (wide("FourCord"), wide(instruction), wide(content));
       let config = TaskConfig {
          // `TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS`.
          flags: 0x18,
@@ -820,7 +820,7 @@ mod windows {
       let Some(show) = task_dialog() else {
          return false;
       };
-      let (title, instruction) = (wide("Sunbird"), wide(instruction));
+      let (title, instruction) = (wide("FourCord"), wide(instruction));
       // As wide as the lines that replace it, which keep its size.
       let content = wide("Asking Discord's servers for the package...");
       let config = TaskConfig {
@@ -930,20 +930,20 @@ mod windows {
 
    fn named_channel(name: &str) -> misstep::Result<Channel> {
       Channel::parse(name).with_context(|| {
-         format!("There is no Sunbird channel named {name:?}. Use stable or prerelease.")
+         format!("There is no FourCord channel named {name:?}. Use stable or prerelease.")
       })
    }
 
-   /// `launcher.conf` in Sunbird's home beside `app`'s data, which its
+   /// `launcher.conf` in FourCord's home beside `app`'s data, which its
    /// settings write (`crates/runtime-desktop/src/config.rs`).
    fn conf_path(local: &Path, app: &Path) -> PathBuf {
       crate::discord::data_dir(local, app)
-         .join("sunbird")
+         .join("fourcord")
          .join("launcher.conf")
    }
 
    /// The channel to update from: the one asked for, saved first so
-   /// Sunbird's settings and later starts follow it, or the saved one.
+   /// FourCord's settings and later starts follow it, or the saved one.
    fn channel(local: &Path, app: &Path, asked: Option<Channel>) -> misstep::Result<Channel> {
       let path = conf_path(local, app);
       let conf = match fs::read_to_string(&path) {
@@ -951,7 +951,7 @@ mod windows {
          Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
          // Saving would drop the file's other settings unseen.
          Err(err) if asked.is_some() => {
-            misstep::bail!("Sunbird couldn't read {}: {err}", path.display());
+            misstep::bail!("FourCord couldn't read {}: {err}", path.display());
          },
          Err(_) => return Ok(Channel::default()),
       };
@@ -964,7 +964,7 @@ mod windows {
          fs::create_dir_all(path.parent().unwrap_or(local))
             .and_then(|()| fs::write(&fresh, with_channel(&conf, asked)))
             .and_then(|()| fs::rename(&fresh, &path))
-            .with_context(|| format!("Sunbird couldn't save its channel in {}.", path.display()))?;
+            .with_context(|| format!("FourCord couldn't save its channel in {}.", path.display()))?;
       }
       Ok(asked)
    }
@@ -996,7 +996,7 @@ mod windows {
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .context("Windows didn't say where your AppData folder is (LOCALAPPDATA is unset).")?;
-      let home = local.join("Sunbird");
+      let home = local.join("FourCord");
       let (self_updated, channel_var) = take_env();
       let mut args = env::args_os().skip(1).peekable();
       if let Some(pid) = wait_pid(&mut args)? {
@@ -1012,8 +1012,13 @@ mod windows {
          return reinstall_discord(&local, &home, asked);
       }
       let args: Vec<OsString> = args.collect();
-      let installing =
-         !dev_run(&args) && !same_file(&env::current_exe()?, &home.join("sunbird.exe"));
+      let sibling_dll = env::current_exe()
+         .ok()
+         .map(|exe| exe.with_file_name("FourCord.dll"))
+         .filter(|path| path.is_file());
+      let installing = !dev_run(&args)
+         && sibling_dll.is_none()
+         && !same_file(&env::current_exe()?, &home.join("FourCord.exe"));
       let mut args = args.into_iter().peekable();
       let Some(app) = discord_app(&local, &home, asked_app, installing, asked)? else {
          return Ok(());
@@ -1033,13 +1038,14 @@ mod windows {
       {
          no_runtime = true;
       }
-      let launcher = if explicit.is_some() {
+      let explicit_or_sibling = explicit.as_ref().map(PathBuf::from).or(sibling_dll);
+      let launcher = if explicit_or_sibling.is_some() {
          env::current_exe()?
       } else {
-         home.join("sunbird.exe")
+         home.join("FourCord.exe")
       };
-      let dll = if let Some(path) = &explicit {
-         PathBuf::from(path)
+      let dll = if let Some(path) = &explicit_or_sibling {
+         path.clone()
       } else if let Some(dll) = install(&local, &home, &app, self_updated, asked)? {
          dll
       } else {
@@ -1047,25 +1053,25 @@ mod windows {
       };
       let dll = dll
          .canonicalize()
-         .context("Sunbird couldn't find its phoenix.dll. Open Sunbird again to download it.")?;
+         .context("FourCord couldn't find its FourCord.dll. Open FourCord again to download it.")?;
       args.next_if(|arg| arg == "--");
       let args: Vec<OsString> = args.collect();
 
-      // A second Discord hands off to the running one and exits, so Sunbird
+      // A second Discord hands off to the running one and exits, so FourCord
       // would never run in the Discord the user sees.
       let open = running(&exe);
       if !open.is_empty() {
          let dll_name = dll.file_name().unwrap_or_default();
-         let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
+         let with_fourcord = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
-               "Discord is already running.\n\nRestart it without the Sunbird plugin runtime? A \
+               "Discord is already running.\n\nRestart it without the FourCord plugin runtime? A \
                 call you are in will end.",
             )
          } else {
-            !with_sunbird
+            !with_fourcord
                && ask(
-                  "Discord is already running without Sunbird.\n\nRestart it with Sunbird? A call \
+                  "Discord is already running without FourCord.\n\nRestart it with FourCord? A call \
                    you are in will end.",
                )
          };
@@ -1085,7 +1091,7 @@ mod windows {
          }
          if !restart {
             // Brings the running Discord forward, or leaves it as the user chose.
-            if with_sunbird {
+            if with_fourcord {
                Command::new(&exe).args(&args).current_dir(&app).spawn()?;
             }
             return Ok(());
@@ -1097,9 +1103,13 @@ mod windows {
       }
       // An update may have renamed the executable.
       let exe = crate::discord::client(&app).unwrap_or(exe);
-      set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
+      set_restart_env(
+         &launcher,
+         explicit_or_sibling.as_ref().map(|_| dll.as_path()),
+         no_runtime,
+      );
       launch(&exe, &app, &dll, &args).context(
-         "Sunbird couldn't start Discord. If an antivirus blocked it, allow Sunbird and open it \
+         "FourCord couldn't start Discord. If an antivirus blocked it, allow FourCord and open it \
           again.",
       )
    }
@@ -1134,8 +1144,8 @@ mod windows {
       let builds = crate::install::builds(pins.as_deref(), PLATFORM);
       let Some(first) = builds.first() else {
          misstep::bail!(
-            "Sunbird couldn't list Discord's builds, so Discord wasn't installed.\n\nCheck your \
-             internet connection, then open Sunbird again."
+            "FourCord couldn't list Discord's builds, so Discord wasn't installed.\n\nCheck your \
+             internet connection, then open FourCord again."
          );
       };
       let labels: Vec<String> = builds
@@ -1145,7 +1155,7 @@ mod windows {
       let content = installed.as_ref().map_or_else(
          || {
             format!(
-               "Discord Phoenix isn't installed. Sunbird downloads the build you pick from \
+               "Discord Phoenix isn't installed. FourCord downloads the build you pick from \
                 Discord's servers into {}.",
                app.display()
             )
@@ -1157,7 +1167,7 @@ mod windows {
             )
          },
       );
-      let picked = match command_links("Which Discord should Sunbird install?", &content, &labels) {
+      let picked = match command_links("Which Discord should FourCord install?", &content, &labels) {
          Choice::Picked(index) => index,
          Choice::Declined => return Ok(None),
          Choice::NoDialog => {
@@ -1173,7 +1183,7 @@ mod windows {
       };
       let package = &builds[picked].package;
       let version = &package.version;
-      let work = app.with_file_name("app.sunbird-install");
+      let work = app.with_file_name("app.fourcord-install");
       let staged = progress(&format!("Installing Discord {version}"), |progress| {
          crate::install::stage(package, &work, progress)
       });
@@ -1181,15 +1191,15 @@ mod windows {
          None => Ok(false),
          Some(Err(err)) => {
             Err(err.context(format!(
-               "Sunbird couldn't download Discord {version}.\n\nCheck your internet connection, \
-                then open Sunbird again."
+               "FourCord couldn't download Discord {version}.\n\nCheck your internet connection, \
+                then open FourCord again."
             )))
          },
          Some(Ok(staged)) => {
             (|| -> misstep::Result<bool> {
                crate::install::replace(&staged, &app, &work.join("old")).with_context(|| {
                   format!(
-                     "Sunbird couldn't put Discord {version} in {}. Quit Discord, then try again.",
+                     "FourCord couldn't put Discord {version} in {}. Quit Discord, then try again.",
                      app.display()
                   )
                })?;
@@ -1222,7 +1232,7 @@ mod windows {
             });
             (
                format!("Discord {version} (recommended)"),
-               format!("The build Sunbird is tested with{size}"),
+               format!("The build FourCord is tested with{size}"),
             )
          },
          crate::install::Source::Latest(channel) => {
@@ -1245,12 +1255,12 @@ mod windows {
       }
       if crate::discord::client(app).is_some() {
          misstep::bail!(
-            "{} holds the Electron Discord app. Sunbird runs on Discord Phoenix only.",
+            "{} holds the Electron Discord app. FourCord runs on Discord Phoenix only.",
             app.display()
          );
       }
       misstep::bail!(
-         "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+         "Discord Phoenix is not installed in {}. Install it first, then open FourCord again.",
          app.display()
       );
    }
@@ -1392,14 +1402,14 @@ mod windows {
    ) -> misstep::Result<Option<PathBuf>> {
       let channel = channel(local, app, asked)?;
       fs::create_dir_all(home)?;
-      let launcher = home.join("sunbird.exe");
+      let launcher = home.join("FourCord.exe");
       // What the last self-update moved aside, once that launcher exited.
-      let _ = fs::remove_file(home.join("sunbird.exe.old"));
+      let _ = fs::remove_file(home.join("FourCord.exe.old"));
       let me = env::current_exe()?;
       let copied = !same_file(&me, &launcher);
       if copied {
          fs::copy(&me, &launcher).with_context(|| {
-            format!("Sunbird couldn't install itself into {}.", home.display())
+            format!("FourCord couldn't install itself into {}.", home.display())
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
@@ -1410,7 +1420,7 @@ mod windows {
       if saved_app(home).as_deref() == Some(app) {
          let _ = crate::shortcuts::route(app, &launcher);
       }
-      let dll = home.join("phoenix.dll");
+      let dll = home.join("FourCord.dll");
       let auto = auto_update(local, app);
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       let switching = Channel::of_version(installed.trim()) != channel;
@@ -1468,8 +1478,8 @@ mod windows {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
             Err(err.context(
-               "Sunbird couldn't download its files, so Discord wasn't started.\n\nCheck your \
-                internet connection, then open Sunbird again. A Wi-Fi sign-in page or an \
+               "FourCord couldn't download its files, so Discord wasn't started.\n\nCheck your \
+                internet connection, then open FourCord again. A Wi-Fi sign-in page or an \
                 antivirus can also block the download.",
             ))
          },
@@ -1505,7 +1515,7 @@ mod windows {
       if crc32fast::hash(&fs::read(launcher)?) == expected {
          return Ok(false);
       }
-      let fresh = launcher.with_file_name(format!("sunbird.exe.{}.new", std::process::id()));
+      let fresh = launcher.with_file_name(format!("FourCord.exe.{}.new", std::process::id()));
       // A local test site serves its own launcher.
       let url = if site == SITE {
          format!("{RELEASES}/{LAUNCHER_ASSET}")
@@ -1514,7 +1524,7 @@ mod windows {
       };
       let installed = crate::http::download(&url, &fresh, Duration::from_secs(60)).and_then(|()| {
          if !is_launcher(&fs::read(&fresh)?, expected) {
-            misstep::bail!("the downloaded sunbird.exe is not the one version.json lists");
+            misstep::bail!("the downloaded FourCord.exe is not the one version.json lists");
          }
          Ok(replace(launcher, &fresh)?)
       });
@@ -1611,7 +1621,7 @@ mod windows {
       }
       let expected = source.crc;
       // Per process, so a second launch mid-download writes its own file.
-      let fresh = home.join(format!("phoenix.dll.{}.new", std::process::id()));
+      let fresh = home.join(format!("FourCord.dll.{}.new", std::process::id()));
       // Discord waits on this download. With a DLL to fall back on, a slow one
       // gives up sooner; a first install has nothing else, so it keeps trying.
       let attempts = if dll.is_file() { 1 } else { 3 };
@@ -1633,16 +1643,16 @@ mod windows {
       // gate with no error.
       if !fs::read(&fresh).is_ok_and(|bytes| is_loader(&bytes, expected)) {
          let _ = fs::remove_file(&fresh);
-         misstep::bail!("the downloaded phoenix.dll doesn't match the one version.json lists");
+         misstep::bail!("the downloaded FourCord.dll doesn't match the one version.json lists");
       }
       if let Err(install) = replace(dll, &fresh) {
-         // A failed swap must not leave Sunbird without a DLL: the one moved
+         // A failed swap must not leave FourCord without a DLL: the one moved
          // aside went back into place, and this launch carries on with it.
          let _ = fs::remove_file(&fresh);
          if dll.is_file() {
             return Ok(());
          }
-         misstep::bail!("installing phoenix.dll failed: {install}");
+         misstep::bail!("installing FourCord.dll failed: {install}");
       }
       fs::write(stamp, version)?;
       Ok(())
@@ -1675,14 +1685,14 @@ mod windows {
          .and_then(crate::discord::app_in)
          .or_else(|| saved_app(home))
          .unwrap_or_else(|| default_app(local));
-      let _ = crate::shortcuts::sync(&app, &home.join("sunbird.exe"), true);
+      let _ = crate::shortcuts::sync(&app, &home.join("FourCord.exe"), true);
       // SAFETY: both strings are NUL-terminated and outlive the call. A
       // value that isn't there is not an error worth reporting.
       unsafe {
          RegDeleteKeyValueW(
             HKEY_CURRENT_USER,
             wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("FourCord").as_ptr(),
          );
       }
       match fs::remove_dir_all(home) {
@@ -1693,7 +1703,7 @@ mod windows {
                home.display()
             ));
          },
-         _ => alert("Sunbird is uninstalled. Discord itself was not changed."),
+         _ => alert("FourCord is uninstalled. Discord itself was not changed."),
       }
    }
 

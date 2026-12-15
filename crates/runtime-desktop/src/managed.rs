@@ -105,7 +105,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(windows)]
 fn managed_path() -> Option<PathBuf> {
    let local = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty())?;
-   Some(PathBuf::from(local).join("Sunbird").join("phoenix.dll"))
+   Some(PathBuf::from(local).join("FourCord").join("FourCord.dll"))
 }
 
 /// Where the launcher keeps the loader it installs: its `home`, which the

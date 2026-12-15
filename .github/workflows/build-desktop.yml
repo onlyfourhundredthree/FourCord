@@ -38,9 +38,9 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: 403cord-windows-x86_64
+          name: FourCord-windows-x86_64
           path: |
-            target/release/phoenix.dll
-            target/release/phoenix-inject.exe
+            target/release/FourCord.dll
+            target/release/FourCord.exe
             target/release/sigscan.exe
           if-no-files-found: error
