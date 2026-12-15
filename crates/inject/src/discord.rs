@@ -114,8 +114,9 @@ pub fn saved_path(app: &Path) -> &Path {
    crate::channel::root(app).unwrap_or(app)
 }
 
-/// Phoenix installs under `local` and `local\Programs`, including each
-/// channel's `phoenix-<version>` directories. The official install comes first.
+/// Phoenix installs under `local` and `local\Programs`, picking each
+/// channel's newest `phoenix-<version>` directory. The official install comes
+/// first.
 pub fn installs(local: &Path) -> Vec<PathBuf> {
    let mut found: Vec<PathBuf> = app_in(&local.join("DiscordPhoenix")).into_iter().collect();
    for root in [local.to_owned(), local.join("Programs")] {
@@ -124,19 +125,10 @@ pub fn installs(local: &Path) -> Vec<PathBuf> {
       };
       for entry in entries.flatten() {
          let dir = entry.path();
-         let versioned = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-               let entry = entry.ok()?;
-               crate::channel::build_version(entry.file_name().to_str()?)?;
-               let app = entry.path();
-               phoenix(&app).map(|_| app)
-            });
-         for app in app_in(&dir).into_iter().chain(versioned) {
-            if !found.contains(&app) {
-               found.push(app);
-            }
+         if let Some(app) = app_in(&dir)
+            && !found.contains(&app)
+         {
+            found.push(app);
          }
       }
    }
@@ -495,7 +487,6 @@ mod tests {
          official,
          script,
          canary,
-         older_canary,
          development,
          stable,
          ptb,

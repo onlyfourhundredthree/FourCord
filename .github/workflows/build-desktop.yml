@@ -33,16 +33,20 @@ jobs:
       - name: Build Windows release binaries
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release -p phoenix-loader -p phoenix-inject -p sigscan
+
+      - name: Stage Windows release files
+        shell: pwsh
         run: |
-          cargo build --release -p phoenix-loader
-          cargo build --release -p phoenix-inject -p sigscan
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/fourcord_core.dll dist/FourCord.dll -ErrorAction Stop
+          Copy-Item target/release/FourCord.exe dist/FourCord.exe -ErrorAction Stop
+          Copy-Item target/release/sigscan.exe dist/sigscan.exe -ErrorAction Stop
+          Get-ChildItem dist | Select-Object Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FourCord-windows-x86_64
-          path: |
-            target/release/FourCord.dll
-            target/release/FourCord.exe
-            target/release/sigscan.exe
+          path: dist/*
           if-no-files-found: error

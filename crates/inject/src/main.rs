@@ -694,6 +694,25 @@ mod windows {
       }
    }
 
+   fn channel_label(app: &Path) -> &'static str {
+      let root = crate::discord::saved_path(app);
+      let name = root.file_name().and_then(OsStr::to_str).unwrap_or("");
+      if name.eq_ignore_ascii_case("Discord") {
+         "Discord Stable"
+      } else if name.eq_ignore_ascii_case("DiscordCanary") {
+         "Discord Canary"
+      } else if name.eq_ignore_ascii_case("DiscordPTB") {
+         "Discord PTB"
+      } else if name.eq_ignore_ascii_case("DiscordDevelopment") {
+         "Discord Development"
+      } else if name.eq_ignore_ascii_case("DiscordPhoenix") || root.ends_with(r"DiscordPhoenix\app")
+      {
+         "Discord Phoenix"
+      } else {
+         "Discord"
+      }
+   }
+
    /// Asks which of several Discord installs to start, by index. `None` when
    /// the user cancels. Without the task dialog it takes `default`, the
    /// official installer's, when found, else the first, and says so.
@@ -701,16 +720,18 @@ mod windows {
       let labels: Vec<String> = apps
          .iter()
          .map(|app| {
+            let channel = channel_label(app);
             let version = crate::discord::phoenix(app)
                .and_then(|exe| crate::discord::version(&exe))
-               .unwrap_or_else(|| "of an unknown version".to_owned());
-            format!("Discord {version}\n{}", app.display())
+               .unwrap_or_else(|| "?".to_owned());
+            let root = crate::discord::saved_path(app);
+            format!("{channel}  •  v{version}\n{}", root.display())
          })
          .collect();
       let picked = command_links(
-         "Which Discord should FourCord start?",
-         "FourCord found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the FourCord installer again to switch.",
+         "Başlatılacak Discord sürümünü seç",
+         "Birden fazla Discord Phoenix kurulumu bulundu. Seçtiğin kurulum varsayılan olarak \
+          kaydedilir.",
          &labels,
       );
       match picked {
@@ -719,8 +740,8 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "FourCord found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
-                FourCord installer with --discord <folder> to start another.",
+               "FourCord {} Discord Phoenix kurulumu buldu ve şunu başlatıyor: {}.\n\nBaşka bir \
+                kurulum için --discord <klasör> parametresiyle çalıştır.",
                apps.len(),
                apps[index].display()
             ));

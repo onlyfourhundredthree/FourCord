@@ -4,8 +4,6 @@
 //! then starts on a thread so startup never runs under the OS loader lock.
 //! Plugins come from `$PHOENIX_HOME/plugins`.
 
-#![allow(non_snake_case)]
-
 #[cfg(windows)]
 #[path = "../../inject/src/channel.rs"]
 mod channel;
