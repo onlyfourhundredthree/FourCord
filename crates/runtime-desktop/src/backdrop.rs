@@ -133,7 +133,7 @@ pub fn check() {
       _ => Vec::new(),
    };
    let shown = notices::show(notices::Notice {
-      source: "FourCord".to_owned(),
+      source: "4Cord".to_owned(),
       title: "Tema gölgelendiricisi çizmiyor".to_owned(),
       body: Some(reason.body()),
       accent: None,

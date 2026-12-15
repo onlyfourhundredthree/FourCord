@@ -17,7 +17,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       b.action_row(
          "fourcord-backup-export",
          "Ayarları Yedekle",
-         "FourCord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
+         "4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
           ve özel temaları tek bir JSON dosyasına kaydeder.",
          "Yedekle",
          BtnVariant::Primary,
@@ -31,7 +31,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       b.action_row(
          "fourcord-backup-import",
          "Yedekten Geri Yükle",
-         "Daha önce aldığın bir FourCord yedeğini geri yükler. Önce dosya doğrulanır; \
+         "Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; \
           bozuksa mevcut ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce \
           otomatik olarak yedeklenir.",
          "Geri Yükle",
@@ -52,7 +52,7 @@ fn home() -> Option<std::path::PathBuf> {
 pub(super) fn export() {
    std::thread::spawn(|| {
       let Some(home) = home() else {
-         phoenix_ui_desktop::toast("FourCord henüz hazır değil, biraz sonra tekrar dene.");
+         phoenix_ui_desktop::toast("4Cord henüz hazır değil, biraz sonra tekrar dene.");
          return;
       };
       let text = match crate::backup::export(&home) {
@@ -82,12 +82,12 @@ pub(super) fn import() {
          return;
       };
       let Some(home) = home() else {
-         phoenix_ui_desktop::toast("FourCord henüz hazır değil, biraz sonra tekrar dene.");
+         phoenix_ui_desktop::toast("4Cord henüz hazır değil, biraz sonra tekrar dene.");
          return;
       };
       let too_big = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 64 * 1024 * 1024);
       let text = if too_big {
-         Err("Dosya çok büyük, bir FourCord yedeği olamaz.".to_owned())
+         Err("Dosya çok büyük, bir 4Cord yedeği olamaz.".to_owned())
       } else {
          std::fs::read_to_string(&path).map_err(|err| format!("Dosya okunamadı: {err}"))
       };

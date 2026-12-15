@@ -68,11 +68,11 @@ pub fn check() {
    if dismissed(&supported) {
       return;
    }
-   let body = format!("Çalışan sürüm {installed}, FourCord {supported} ile test edildi. {advice}");
+   let body = format!("Çalışan sürüm {installed}, 4Cord {supported} ile test edildi. {advice}");
    let actions = actions(prerelease, installable.as_ref(), supported);
    // Stays until closed, and comes back each start until it is dismissed.
    let notice = Notice {
-      source: "FourCord".to_owned(),
+      source: "4Cord".to_owned(),
       title: title.to_owned(),
       body: Some(body.clone()),
       accent: Some(WARNING),
@@ -98,14 +98,14 @@ fn wording(
    match order {
       Some(Ordering::Greater) if prerelease => {
          (
-            "Discord, FourCord Kararlı'nın desteklediğinden daha yeni",
+            "Discord, 4Cord Kararlı'nın desteklediğinden daha yeni",
             if installable {
                format!(
-                  "FourCord Ön Sürüm bu derlemeyle test edildi. Ona geçin, ya da Kararlı'da \
+                  "4Cord Ön Sürüm bu derlemeyle test edildi. Ona geçin, ya da Kararlı'da \
                    kalmak için Discord {supported} sürümünü kurun."
                )
             } else {
-               "FourCord Ön Sürüm bu derlemeyle test edildi. Her özelliği açık tutmak için ona \
+               "4Cord Ön Sürüm bu derlemeyle test edildi. Her özelliği açık tutmak için ona \
                 geçin."
                   .to_owned()
             },
@@ -113,7 +113,7 @@ fn wording(
       },
       Some(Ordering::Less) => {
          (
-            "Discord, FourCord'un desteklediğinden daha eski",
+            "Discord, 4Cord'un desteklediğinden daha eski",
             if installable {
                format!("Güncellemek için Discord {supported} sürümünü kurun.")
             } else {
@@ -123,7 +123,7 @@ fn wording(
       },
       Some(Ordering::Greater) => {
          (
-            "Discord, FourCord'un desteklediğinden daha yeni",
+            "Discord, 4Cord'un desteklediğinden daha yeni",
             if installable {
                format!(
                   "Bu derlemede bazı özellikler çalışmayabilir. Test edilen sürüme dönmek için \
@@ -136,7 +136,7 @@ fn wording(
       },
       Some(Ordering::Equal) | None => {
          (
-            "Discord, FourCord'un desteklediği bir derleme değil",
+            "Discord, 4Cord'un desteklediği bir derleme değil",
             "Bazı özellikler çalışmayabilir.".to_owned(),
          )
       },
@@ -292,7 +292,7 @@ fn notify_if_behind(installed: &str) {
    log::info!("discord latest build: {installed} -> {latest}");
    phoenix_ui_desktop::notify(title, Some(&body));
    let notice = Notice {
-      source: "FourCord".to_owned(),
+      source: "4Cord".to_owned(),
       title: title.to_owned(),
       body: Some(body),
       accent: Some(WARNING),
@@ -337,13 +337,13 @@ fn warn_if_unsupported_after_update(installed: &str) {
    }
    let title = "Bu Phoenix sürümü henüz desteklenmiyor";
    let body = format!(
-      "Discord v{installed} sürümüne güncellendi ve {failed} FourCord yaması çalışmıyor. \
-       Bu özellikler kapalı kalacak; FourCord güncellemesini bekleyin."
+      "Discord v{installed} sürümüne güncellendi ve {failed} 4Cord yaması çalışmıyor. \
+       Bu özellikler kapalı kalacak; 4Cord güncellemesini bekleyin."
    );
    log::warn!("discord version: {installed} after an update: {failed} patches failed");
    phoenix_ui_desktop::notify(title, Some(&body));
    let notice = Notice {
-      source: "FourCord".to_owned(),
+      source: "4Cord".to_owned(),
       title: title.to_owned(),
       body: Some(body),
       accent: Some(WARNING),

@@ -82,7 +82,7 @@ const MAX_CLOSURE: usize = 0x40;
 
 /// The FourCord category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"FOURCORD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"FourCord Ayarları";
+const SECTION_TEXT: &CStr = c"4Cord Ayarları";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -334,7 +334,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if install_entry(image, ix, page_offset) {
       let _ = MODE.set(Mode::Entry);
       log::info!(
-         "desktop settings: FourCord has its own entry, page {} stays Phoenix",
+         "desktop settings: 4Cord has its own entry, page {} stays Phoenix",
          phoenix_page()
       );
    } else {

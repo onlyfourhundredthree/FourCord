@@ -1018,7 +1018,7 @@ mod macos {
          .collect::<Vec<_>>();
       if slots.is_empty() {
          log::warn!(
-            "relaunch: Discord doesn't import posix_spawnp, an update restarts without FourCord"
+            "relaunch: Discord doesn't import posix_spawnp, an update restarts without 4Cord"
          );
          return;
       }

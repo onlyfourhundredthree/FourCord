@@ -43,7 +43,7 @@ use crate::{
 /// notification that asked before kept `discord-update.prompted`, and could
 /// go unseen, so the dialog keeps its own record.
 const PROMPTED: &str = "discord-update.asked";
-const WHERE: &str = "Kullanıcı Ayarları -> FourCord Ayarları -> Güncelleyici";
+const WHERE: &str = "Kullanıcı Ayarları -> 4Cord Ayarları -> Güncelleyici";
 /// How long a start's dialog waits for Discord's window to draw.
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
 /// How long a dialog stays open unanswered before it counts as closed.
@@ -116,7 +116,7 @@ pub fn follow() {
 /// again.
 pub fn fetch(distro: Distro) {
    log::info!(
-      "discord update: downloading Discord {} for FourCord",
+      "discord update: downloading Discord {} for 4Cord",
       distro.version
    );
    follow();
@@ -128,9 +128,9 @@ pub fn fetch(distro: Distro) {
 /// Offers `distro` unless it or a newer build was offered before. Blocks
 /// until it is answered.
 pub fn offer(distro: &Distro) {
-   let title = format!("FourCord {FOURCORD} için Discord güncellemesi");
+   let title = format!("4Cord {FOURCORD} için Discord güncellemesi");
    let body = format!(
-      "Discord {} indirilmeye hazır ({:.0} MB). FourCord bu sürümle test edilmiştir; sonraki \
+      "Discord {} indirilmeye hazır ({:.0} MB). 4Cord bu sürümle test edilmiştir; sonraki \
        yeniden başlatmada kurulur.",
       distro.version,
       mb(distro.size)
@@ -167,7 +167,7 @@ pub fn changed(state: &State) {
          thread::spawn(move || {
             let body =
                if phoenix_runtime::update::found().is_some_and(|found| found.loader.is_some()) {
-                  "FourCord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra \
+                  "4Cord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra \
                    seçilirse her ikisi de bir sonraki açılışta kurulur."
                } else {
                   "Kurulum için Discord'u yeniden başlat. Sonra seçilirse bir sonraki açılışta \
@@ -197,7 +197,7 @@ pub fn changed(state: &State) {
 fn banner(title: &str, body: &str) {
    let notice = Notice {
       duration: None,
-      ..Notice::plain("FourCord", title, Some(body))
+      ..Notice::plain("4Cord", title, Some(body))
    };
    if notices::show(notice).is_none() {
       phoenix_ui_desktop::notify(title, Some(body));

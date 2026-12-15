@@ -90,26 +90,26 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "FourCord'a Hoş Geldin".to_owned(),
+      title:    "4Cord'a Hoş Geldin".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "FourCord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu \
-                    istediğin zaman Kullanıcı Ayarları -> FourCord Ayarları -> Genel bölümünden \
+            text:  "4Cord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu \
+                    istediğin zaman Kullanıcı Ayarları -> 4Cord Ayarları -> Genel bölümünden \
                     değiştirebilirsin."
                .to_owned(),
          },
          switch(
             "fourcord-onboard-auto-start",
-            "Oturum açıldığında FourCord'u başlat",
-            "Bilgisayarda oturum açtığında Discord'u FourCord ile aç.",
+            "Oturum açıldığında 4Cord'u başlat",
+            "Bilgisayarda oturum açtığında Discord'u 4Cord ile aç.",
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
             "fourcord-onboard-auto-update",
-            "Başlangıçta FourCord'u otomatik güncelle",
-            "Başlatıcı Discord'u her açtığında en güncel FourCord sürümünü indir.",
+            "Başlangıçta 4Cord'u otomatik güncelle",
+            "Başlatıcı Discord'u her açtığında en güncel 4Cord sürümünü indir.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),

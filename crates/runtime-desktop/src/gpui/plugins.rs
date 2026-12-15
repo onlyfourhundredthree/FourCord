@@ -96,8 +96,11 @@ pub(super) fn render_tab(
       phoenix_runtime::community::refresh();
    }
    let entries = phoenix_runtime::community::entries();
+   let drafts = phoenix_runtime::drafts::list();
    let community = entries
       .iter()
+      // The user's draft of their own published plugin stands in for it.
+      .filter(|entry| !drafts.contains(&entry.id))
       .filter_map(|entry| {
          let info = plugins.iter().find(|plugin| plugin.name == entry.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
@@ -141,6 +144,30 @@ pub(super) fn render_tab(
    };
    let root = b.push_div(root, grid(b, "Topluluk Eklentileri", community, &empty));
 
+   // The plugins the user writes here, tried on this machine and sent for
+   // review from their cards.
+   let own_drafts = drafts
+      .iter()
+      .filter_map(|id| {
+         let info = plugins.iter().find(|plugin| plugin.name == *id);
+         let description = info
+            .and_then(|plugin| plugin.header.description.as_deref())
+            .unwrap_or_default();
+         let on = info.is_some_and(|plugin| plugin.state.is_on());
+         (ui.filter.keeps(on) && matches_query(id, Some(description), &query))
+            .then(|| draft_card(b, id, description, info))
+      })
+      .collect();
+   let root = b.push_div(
+      root,
+      grid(
+         b,
+         "Taslaklarım",
+         own_drafts,
+         "Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas.",
+      ),
+   );
+
    // Developer mode loads any file in the plugins folder, so an author can try
    // a plugin before submitting it; those files are listed apart.
    if !phoenix_runtime::developer_plugins() {
@@ -151,6 +178,7 @@ pub(super) fn render_tab(
       .filter(|plugin| {
          crate::official::find(&plugin.name).is_none()
             && !entries.iter().any(|entry| entry.id == plugin.name)
+            && !drafts.contains(&plugin.name)
             && matches_query(&plugin.name, plugin.header.description.as_deref(), &query)
             && ui.filter.keeps(plugin.state.is_on())
       })
@@ -240,11 +268,87 @@ fn plugin_card(
    }
    frame(b, text, controls)
 }
-/// The community refresh and the bulk switches beside the filter. Plugins come
-/// only from FourCord's own list and the approved community list, so there is
-/// nothing to install from a URL, file or catalog here.
+
+/// A draft's card: its id, description and review state, the edit, send and
+/// delete buttons under them, and its switch.
+fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo>) -> RawDiv {
+   let mut desc = description.to_owned();
+   if let Some(err) = info
+      .and_then(|plugin| plugin.state.error())
+      .and_then(|err| err.lines().next())
+   {
+      desc.push_str(" · Hata: ");
+      desc.push_str(err);
+   }
+   let (review, rejected) = crate::drafts::review_line(id);
+   let badge = b.chip(&review, if rejected { BROKEN } else { DRAFT }, 0.12);
+   let title = match info.and_then(|plugin| plugin.header.version.as_deref()) {
+      Some(version) => format!("{id} v{version}"),
+      None => id.to_owned(),
+   };
+   let mut body = card_text(b, &title, &desc, badge);
+   let mut buttons = b.h_row(6.0, false);
+   buttons = b.push_button(
+      buttons,
+      &format!("fourcord-draft-edit-{id}"),
+      "Kodu Düzenle",
+      BtnVariant::Secondary,
+      BtnSize::Small,
+      Action::EditPluginCode(id.to_owned()),
+   );
+   buttons = b.push_button(
+      buttons,
+      &format!("fourcord-draft-submit-{id}"),
+      "Gönder",
+      BtnVariant::Primary,
+      BtnSize::Small,
+      Action::SubmitDraft(id.to_owned()),
+   );
+   buttons = b.push_button(
+      buttons,
+      &format!("fourcord-draft-delete-{id}"),
+      "Sil",
+      BtnVariant::Critical,
+      BtnSize::Small,
+      Action::DeleteDraft(id.to_owned()),
+   );
+   body = b.push_div(body, buttons);
+
+   let mut controls = b.h_row(8.0, false);
+   if let Some(plugin) = info.filter(|plugin| !plugin.settings.is_empty())
+      && let Some(icon) = b.icon_button(GEAR_SVG, "\u{2699}", Action::OpenPlugin(plugin.name.clone()))
+   {
+      controls = b.push_div(controls, icon);
+   }
+   if info.is_some_and(|plugin| plugin.state.supported()) {
+      controls = b.push_div(
+         controls,
+         b.switch_row(
+            &format!("fourcord-plugin-{id}"),
+            "",
+            None,
+            info.is_some_and(|plugin| plugin.state.is_on()),
+            Action::TogglePlugin(id.to_owned()),
+         ),
+      );
+   }
+   frame(b, body, controls)
+}
+
+/// The draft and community buttons and the bulk switches beside the filter.
+/// Plugins come only from FourCord's own list, the approved community list
+/// and the user's drafts, so there is nothing to install from a URL, file or
+/// catalog here.
 fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
+   actions = b.push_button(
+      actions,
+      "fourcord-draft-new",
+      "+ Yeni Eklenti Oluştur",
+      BtnVariant::Primary,
+      BtnSize::Small,
+      Action::NewDraft,
+   );
    actions = b.push_button(
       actions,
       "fourcord-community-refresh",
@@ -288,6 +392,8 @@ const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
 const COMMUNITY: [f32; 4] = [0.40, 0.60, 0.62, 1.0];
 /// HSLA blurple for an official plugin's tags.
 const TAG: [f32; 4] = [0.65, 0.83, 0.74, 1.0];
+/// HSLA yellow for a draft's review line.
+const DRAFT: [f32; 4] = [0.11, 0.86, 0.57, 1.0];
 
 /// A card's name over its description, with `badge` under them.
 pub(super) fn card_text(b: &Builder, name: &str, desc: &str, badge: Option<RawDiv>) -> RawDiv {

@@ -450,7 +450,7 @@ fn tell(why: &str) {
    TOLD.call_once(|| {
       let body = format!("{why}. Temanın renkleri yine de uygulanır.");
       let _ = std::thread::Builder::new().spawn(move || {
-         let notice = notices::Notice::plain("FourCord", "Öğe kuralları kapalı", Some(&body));
+         let notice = notices::Notice::plain("4Cord", "Öğe kuralları kapalı", Some(&body));
          notices::show_when_ready(notice, Duration::from_secs(30));
       });
    });

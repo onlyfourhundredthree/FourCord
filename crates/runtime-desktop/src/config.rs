@@ -196,7 +196,7 @@ pub fn save_channel(channel: Channel) -> Result<(), String> {
 pub fn save_or_report() {
    if let Err(err) = save() {
       log::warn!("launcher.conf: {err}");
-      phoenix_ui_desktop::toast(&format!("FourCord'un başlangıç ayarları kaydedilemedi: {err}"));
+      phoenix_ui_desktop::toast(&format!("4Cord'un başlangıç ayarları kaydedilemedi: {err}"));
    }
 }
 

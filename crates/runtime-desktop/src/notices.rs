@@ -151,7 +151,7 @@ pub fn enable(native_animation: bool) {
    READY_WAKE.notify_all();
    std::thread::spawn(move || expire(native_animation));
    phoenix_ui_desktop::show_in_app(|title, body| {
-      show(Notice::plain("FourCord", title, body)).is_some()
+      show(Notice::plain("4Cord", title, body)).is_some()
    });
 }
 

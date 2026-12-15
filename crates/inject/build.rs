@@ -29,7 +29,7 @@ fn main() {
    winres::embed(
       winres::Kind::App,
       "FourCord.exe",
-      "FourCord launcher for Discord Phoenix",
+      "4Cord launcher for Discord Phoenix",
       Some(MANIFEST),
       Some(include_bytes!("../../assets/icon.ico")),
    );

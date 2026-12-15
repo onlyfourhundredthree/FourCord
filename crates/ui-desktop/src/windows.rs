@@ -384,7 +384,7 @@ unsafe fn create_fourcord_icon() -> *mut c_void {
             let pixel = if dist <= 5.5 {
                0xFFFF_F3B0 // warm bright core (BGRA: 0xAARRGGBB in little-endian u32)
             } else if dist <= 12.5 {
-               0xFFF5_9E0B // FourCord amber
+               0xFFF5_9E0B // 4Cord amber
             } else if dist <= 14.5 {
                0xFF1E_1F22 // dark Discord surface border
             } else {
@@ -447,7 +447,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "FourCord — Geliştirici Araçları için Tıkla");
+   fill_wide(&mut nid.sz_tip, "4Cord — Geliştirici Araçları için Tıkla");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -468,7 +468,7 @@ fn start_tray() {
 
 fn run_tray_loop() {
    let class_name = wide("FourCordTrayWindow");
-   let title = wide("FourCord");
+   let title = wide("4Cord");
    let taskbar_msg_name = wide("TaskbarCreated");
    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
    // dedicated thread.
@@ -1192,7 +1192,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "FourCord başlatıcısı kurulu değil".to_owned(),
+         message: "4Cord başlatıcısı kurulu değil".to_owned(),
       }
    })
 }

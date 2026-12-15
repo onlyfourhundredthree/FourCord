@@ -125,7 +125,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("FourCord", &format!("Kopyalandı: {url}"));
+               Os::notify("4Cord", &format!("Kopyalandı: {url}"));
             }
          },
          Self::OpenPlugins => {
@@ -343,18 +343,18 @@ pub struct Pick {
 
 impl Pick {
    pub const PLUGIN: Self = Self {
-      title:      "FourCord Eklentisi Yükle (.js, .wasm)",
-      label:      "FourCord Eklentileri",
+      title:      "4Cord Eklentisi Yükle (.js, .wasm)",
+      label:      "4Cord Eklentileri",
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "FourCord Teması İçe Aktar (.css, .json)",
+      title:      "4Cord Teması İçe Aktar (.css, .json)",
       label:      "Temalar",
       extensions: &["css", "json"],
    };
    pub const BACKUP: Self = Self {
-      title:      "FourCord Yedeği (.json)",
-      label:      "FourCord Yedeği",
+      title:      "4Cord Yedeği (.json)",
+      label:      "4Cord Yedeği",
       extensions: &["json"],
    };
    /// Any file, for a plugin command that takes one.
@@ -507,7 +507,7 @@ pub fn progress(progress: &Progress<'_>) -> bool {
 pub fn toast(message: &str) {
    log::info!("[toast] {message}");
    if !in_app(message, None) {
-      Os::notify("FourCord", message);
+      Os::notify("4Cord", message);
    }
 }
 
@@ -523,7 +523,7 @@ pub fn notify(title: &str, body: Option<&str>) {
       _ => {
          log::info!("[notify] {title}");
          if !in_app(title, None) {
-            Os::notify("FourCord", title);
+            Os::notify("4Cord", title);
          }
       },
    }
@@ -551,7 +551,7 @@ mod tests {
 
    #[test]
    fn dashboard_html_is_embedded() {
-      assert!(DASHBOARD_HTML.contains("<title>FourCord"));
+      assert!(DASHBOARD_HTML.contains("<title>4Cord"));
       assert!(DASHBOARD_HTML.contains("/eval"));
       assert!(DASHBOARD_HTML.contains("/logs"));
    }

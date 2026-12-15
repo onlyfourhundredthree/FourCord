@@ -99,7 +99,7 @@ pub fn export(home: &Path) -> Result<String, String> {
       }
    }
    if files.is_empty() {
-      return Err("Yedeklenecek FourCord ayarı bulunamadı.".to_owned());
+      return Err("Yedeklenecek 4Cord ayarı bulunamadı.".to_owned());
    }
    let mut backup = Map::new();
    backup.insert("format".to_owned(), FORMAT.into());
@@ -114,15 +114,15 @@ pub fn export(home: &Path) -> Result<String, String> {
 /// The files a backup's `text` holds, checked, or what is wrong with it.
 pub fn parse(text: &str) -> Result<Vec<(String, String)>, String> {
    let value: Value = serde_json::from_str(text)
-      .map_err(|_| "Bu dosya geçerli bir JSON değil, FourCord yedeği olarak okunamadı.".to_owned())?;
+      .map_err(|_| "Bu dosya geçerli bir JSON değil, 4Cord yedeği olarak okunamadı.".to_owned())?;
    if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
-      return Err("Bu dosya bir FourCord yedeği değil.".to_owned());
+      return Err("Bu dosya bir 4Cord yedeği değil.".to_owned());
    }
    match value.get("version").and_then(Value::as_u64) {
       Some(VERSION) => {},
       Some(other) => {
          return Err(format!(
-            "Bu yedek desteklenmeyen bir sürümde ({other}); bu FourCord yalnızca sürüm {VERSION} \
+            "Bu yedek desteklenmeyen bir sürümde ({other}); bu 4Cord yalnızca sürüm {VERSION} \
              yedeklerini geri yükleyebilir."
          ));
       },

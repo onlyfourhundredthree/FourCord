@@ -31,7 +31,7 @@ use phoenix_ui_desktop::{
 
 use crate::managed;
 
-const TITLE: &str = "FourCord - Patch Error";
+const TITLE: &str = "4Cord - Patch Error";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -65,16 +65,16 @@ fn run() {
       alert(
          TITLE,
          &format!(
-            "FourCord {VERSION} could not patch this Discord build:\n\n{failed}\n\nThis is a \
-             development build{from}, which FourCord does not update. Build a newer one, or start \
-             Discord through the installed FourCord launcher."
+            "4Cord {VERSION} could not patch this Discord build:\n\n{failed}\n\nThis is a \
+             development build{from}, which 4Cord does not update. Build a newer one, or start \
+             Discord through the installed 4Cord launcher."
          ),
       );
       return;
    }
    let asked = format!(
-      "FourCord {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
-       updated before FourCord did. Check for a FourCord update and install it now?"
+      "4Cord {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
+       updated before 4Cord did. Check for a 4Cord update and install it now?"
    );
    if !confirm(TITLE, &asked) {
       log::info!("recovery: update declined");
@@ -86,7 +86,7 @@ fn run() {
          alert(
             TITLE,
             &format!(
-               "The update check failed: {err}\n\nTry again later from the FourCord tray menu."
+               "The update check failed: {err}\n\nTry again later from the 4Cord tray menu."
             ),
          );
          return;
@@ -97,8 +97,8 @@ fn run() {
       alert(
          TITLE,
          &format!(
-            "FourCord {VERSION} is already the latest release. Discord likely updated before a \
-             FourCord build for it shipped.\n\nUntil one does, start FourCord in access-gate-only \
+            "4Cord {VERSION} is already the latest release. Discord likely updated before a \
+             4Cord build for it shipped.\n\nUntil one does, start 4Cord in access-gate-only \
              mode (--gate-only) to use Discord without plugins, or wait for an update."
          ),
       );
@@ -108,7 +108,7 @@ fn run() {
       log::error!("recovery: {err}");
       alert(
          TITLE,
-         &format!("Installing FourCord {version} failed: {err}"),
+         &format!("Installing 4Cord {version} failed: {err}"),
       );
       return;
    }
@@ -127,8 +127,8 @@ fn run() {
       alert(
          TITLE,
          &format!(
-            "FourCord updated to {version}, but Discord could not be restarted ({err}). Quit \
-             Discord and open FourCord again."
+            "4Cord updated to {version}, but Discord could not be restarted ({err}). Quit \
+             Discord and open 4Cord again."
          ),
       );
    }
@@ -137,7 +137,7 @@ fn run() {
 /// Spawns the launcher to start Discord again once this process exits, then
 /// exits. Returns only when it could not.
 pub fn restart() -> Result<(), String> {
-   let launcher = phoenix_ui_desktop::launcher().ok_or("the FourCord launcher is not installed")?;
+   let launcher = phoenix_ui_desktop::launcher().ok_or("the 4Cord launcher is not installed")?;
    spawn_after_exit(&launcher, std::process::id())
       .map_err(|err| format!("{}: {err}", launcher.display()))?;
    std::process::exit(0);
@@ -206,7 +206,7 @@ pub fn update_launcher(crcs: &BTreeMap<String, u32>) -> Result<bool, String> {
    let home = loader
       .parent()
       .ok_or("the loader path has no parent directory")?;
-   let launcher = phoenix_ui_desktop::launcher().ok_or("the FourCord launcher is not installed")?;
+   let launcher = phoenix_ui_desktop::launcher().ok_or("the 4Cord launcher is not installed")?;
    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
    replace_launcher(home, &launcher, expected)
 }
@@ -356,11 +356,11 @@ pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
       return Err(match managed::loader() {
          managed::Loader::Development(Some(path)) => {
             format!(
-               "{} was not installed by the FourCord launcher, so it is left alone",
+               "{} was not installed by the 4Cord launcher, so it is left alone",
                path.display()
             )
          },
-         _ => "this loader was not installed by the FourCord launcher".to_owned(),
+         _ => "this loader was not installed by the 4Cord launcher".to_owned(),
       });
    };
    let stamp = dest.with_file_name(managed::STAMP);

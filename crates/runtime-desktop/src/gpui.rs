@@ -655,6 +655,11 @@ enum Action {
    RefreshCommunity,
    /// Developer mode's plugins folder button.
    OpenPluginsFolder,
+   /// "+ Yeni Eklenti Oluştur": starts a draft plugin.
+   NewDraft,
+   /// Sends a draft to the site's review queue.
+   SubmitDraft(String),
+   DeleteDraft(String),
    TogglePlugin(String),
    EditPluginCode(String),
    UninstallPlugin(String),
@@ -834,6 +839,9 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::RefreshCommunity => phoenix_runtime::community::refresh(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         Action::NewDraft => crate::drafts::create(),
+         Action::SubmitDraft(id) => crate::drafts::submit(id),
+         Action::DeleteDraft(id) => crate::drafts::delete(id),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {

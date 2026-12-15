@@ -399,7 +399,7 @@ impl Site {
 
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
       if outdated(&self.loader) {
-         return Err(format!("update FourCord to {} first", self.loader));
+         return Err(format!("update 4Cord to {} first", self.loader));
       }
       if let Some(&crc) = self.wasm_plugins.get(name) {
          download_component(name, Some(crc)).map(crate::Code::Wasm)
@@ -660,7 +660,7 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
          let newer = min.as_deref().is_some_and(outdated);
          if newer {
             log::info!(
-               "{name}'s update needs FourCord {min:?}, held back on this development build"
+               "{name}'s update needs 4Cord {min:?}, held back on this development build"
             );
          }
          newer
@@ -812,8 +812,8 @@ pub fn check_now() {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
                   (
-                     format!("FourCord {VERSION} güncel."),
-                     "FourCord güncel",
+                     format!("4Cord {VERSION} güncel."),
+                     "4Cord güncel",
                   )
                },
                |note| {
@@ -855,7 +855,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("FourCord güncel");
+         crate::toast("4Cord güncel");
          return;
       };
       // The site's plugins are built against its loader and can call API this
@@ -868,7 +868,7 @@ pub fn apply() {
             return;
          }
          let msg = format!(
-            "FourCord {version} mevcut, {}.",
+            "4Cord {version} mevcut, {}.",
             platform.loader_update_hint()
          );
          slot.finish(Some(msg.clone()));
@@ -1004,7 +1004,7 @@ fn install_update(
       && let Some(min) = crate::Header::from(source.as_str()).min_fourcord
       && outdated(&min)
    {
-      return Err(format!("needs FourCord {min}, update FourCord first"));
+      return Err(format!("needs 4Cord {min}, update 4Cord first"));
    }
    let adds = vet(name, &fetched)?;
    if !adds.is_empty() && !allow(&adds) {

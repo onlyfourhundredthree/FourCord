@@ -1,26 +1,26 @@
 <p align="center">
-  <img src="assets/logo-readme.png" alt="FourCord" width="256" height="256">
+  <img src="assets/logo-readme.png" alt="4Cord" width="256" height="256">
 </p>
 
-<h1 align="center">FourCord</h1>
+<h1 align="center">4Cord</h1>
 
 <p align="center">Discord Phoenix için Türkçe istemci değiştirme ve eklenti çalışma zamanı.</p>
 
-FourCord, **Discord Phoenix** (Discord'un Rust/GPUI tabanlı yeni masaüstü istemcisi) için
+4Cord, **Discord Phoenix** (Discord'un Rust/GPUI tabanlı yeni masaüstü istemcisi) için
 Windows üzerinde çalışan bir istemci değiştirme ve eklenti çalışma zamanıdır. Proje,
 [`sunbird-tools/sunbird`](https://github.com/sunbird-tools/sunbird) projesinin bir **fork**'udur.
 
 ## sunbird'den farkları
 
-FourCord, sunbird'ün Phoenix enjeksiyon ve çalışma zamanı mimarisini temel alır; bunun
+4Cord, sunbird'ün Phoenix enjeksiyon ve çalışma zamanı mimarisini temel alır; bunun
 üzerine şu değişiklikler eklenmiştir:
 
 - **Yeniden markalama**: launcher, DLL, pencere başlıkları, günlükler ve tüm kullanıcı
-  arayüzü "FourCord" adı altında yeniden markalanmıştır.
+  arayüzü "4Cord" adı altında yeniden markalanmıştır.
 - **Tamamen Türkçe arayüz**: ayarlar sayfaları, bildirimler, kurulum/güncelleme
   diyalogları ve geliştirici araçları (konsol, ağ, olaylar, öğe denetçisi) dahil
   kullanıcıya görünen tüm metinler Türkçeye çevrilmiştir.
-- **Ayarlar sekmesi konumu**: "FourCord Ayarları" kategorisi, Discord'un Kullanıcı
+- **Ayarlar sekmesi konumu**: "4Cord Ayarları" kategorisi, Discord'un Kullanıcı
   Ayarları kenar çubuğunun **en üstünde** görünür, diğer tüm kategorilerin önünde.
 - **Sadece GitHub Actions ile derleme**: kullanıcı makinesine Rust, Python veya başka
   bir derleme aracı kurulması gerekmez; tüm derleme ve testler CI üzerinde çalışır.
@@ -32,18 +32,23 @@ değiştirilmeden miras alınmıştır.
 
 - **Eklenti sistemi**: Vencord'daki gibi sabit bir resmi eklenti listesi. Her eklenti
   tek tıkla açılıp kapatılır ve ayarlanır; ilk açılışta GitHub'dan indirilir, sonra
-  otomatik güncellenir. FourCord listede olmayan hiçbir eklentiyi yüklemez.
+  otomatik güncellenir. 4Cord listede olmayan hiçbir eklentiyi yüklemez.
+- **Topluluk eklentileri**: herkes Eklentiler sekmesindeki **+ Yeni Eklenti Oluştur** ile
+  kendi eklentisini yazar, dener ve **Gönder** ile 4Cord sitesine incelemeye yollar.
+  4Cord ekibi kodu yönetim panelinde onaylar veya reddeder; onaylananlar "Topluluk
+  Eklentileri" altında görünür. Her dosya onaylanan SHA-256 ile doğrulanır, kullanıcı ilk
+  açılışta eklentinin izinlerini onaylar. Site: <https://4cord.com>.
 - **Temalar**: dosya tabanlı temalar, özelleştirilebilir parametreler ve canlı önizleme.
 - **Yerleşik geliştirici araçları**: konsol, Discord'un kendi API isteklerini izleyen bir
   ağ sekmesi, gateway/HTTP/native olaylarını gösteren bir olaylar sekmesi ve arayüz
   öğelerinin kimliklerini kaydeden bir öğe denetçisi.
-- **Güncelleyici**: hem FourCord'un yükleyici/çalışma zamanı sürümü hem de eklentiler
+- **Güncelleyici**: hem 4Cord'un yükleyici/çalışma zamanı sürümü hem de eklentiler
   için üzerinden geçen (over-the-air) güncelleme kontrolü.
 - **Discord Phoenix sürüm uyumluluğu**: yüklü Discord Phoenix sürümü test edilen
   sürümden farklıysa uyarır ve destekleniyorsa doğru sürümü indirip kurabilir. Discord'un
   daha yeni bir Phoenix sürümü yayınladığında bildirim gösterir; Phoenix kendini
-  güncelledikten sonra bazı FourCord yamaları yeni sürüme uymuyorsa bunu söyler.
-- **Yedekle / Geri Yükle**: FourCord ayarlarını, eklenti listesini ve ayarlarını, tema
+  güncelledikten sonra bazı 4Cord yamaları yeni sürüme uymuyorsa bunu söyler.
+- **Yedekle / Geri Yükle**: 4Cord ayarlarını, eklenti listesini ve ayarlarını, tema
   seçimini ve özel temaları tek bir JSON dosyasına aktarır; geri yüklemeden önce dosyayı
   doğrular ve mevcut ayarları otomatik yedekler.
 - **Phoenix izleme (geliştirici için)**: [`phoenix-watch`](.github/workflows/phoenix-watch.yml)

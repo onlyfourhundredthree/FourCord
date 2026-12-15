@@ -106,7 +106,7 @@ pub fn decide(
       (Channel::Prerelease, Err(err)) => {
          return Verdict::Refuse(format!(
             "{label} kanalının hangi Discord sürümüne ihtiyaç duyduğu kontrol edilemedi ({err}). \
-             FourCord kararlı (Stable) kanalda kalır; çevrimiçi olduğunda tekrar dene."
+             4Cord kararlı (Stable) kanalda kalır; çevrimiçi olduğunda tekrar dene."
          ));
       },
       (_, Ok(pins)) => pins,
@@ -135,7 +135,7 @@ pub fn decide(
    }
    let Some(installed_parts) = installed_parts else {
       return Verdict::Refuse(format!(
-         "FourCord kurulu Discord sürümünü okuyamadığı için {label} kanalının ihtiyaç duyduğu \
+         "4Cord kurulu Discord sürümünü okuyamadığı için {label} kanalının ihtiyaç duyduğu \
           Discord {} ile karşılaştıramıyor.",
          pin.version
       ));
@@ -161,7 +161,7 @@ fn update_first(updater: Updater, version: &str) -> String {
    match updater {
       Updater::Unmanaged => {
          format!(
-            "Ön sürüm için Discord {version} gerekiyor ve FourCord yalnızca \
+            "Ön sürüm için Discord {version} gerekiyor ve 4Cord yalnızca \
              install-discord.sh ile kurulmuş Discord'u güncelleyebilir. Önce bunu {version} \
              sürümüne güncelle veya `{INSTALL_DISCORD}` komutuyla kur."
          )
@@ -369,7 +369,7 @@ fn untested_stable(pin: &str) -> String {
    format!(
       "Kararlı (Stable) kanal, kurulu {installed} sürümünden daha eski olan Discord {pin} ile \
        test edilmiştir; bu yüzden Stable yetişene kadar bazı özellikler kapalı olabilir. \
-       FourCord asla Discord sürümünü düşürmez."
+       4Cord asla Discord sürümünü düşürmez."
    )
 }
 
@@ -381,7 +381,7 @@ pub fn offer_text(pin: &Pin) -> (String, String) {
    (
       format!("Ön sürüm için Discord {} gerekiyor ({:.0} MB)", pin.version, pin.mb()),
       format!(
-         "Kurulu sürüm: Discord {installed}. Discord {} indirilip doğrulanana kadar FourCord \
+         "Kurulu sürüm: Discord {installed}. Discord {} indirilip doğrulanana kadar 4Cord \
           Stable kanalında kalır; sonraki yeniden başlatmada ikisi birlikte kurulur.",
          pin.version
       ),
@@ -454,7 +454,7 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
          match crate::config::save_channel(channel) {
             Ok(()) => {
                Gate::Note(format!(
-                  "Discord {version} indirildi. FourCord {} ile birlikte kurmak için Discord'u \
+                  "Discord {version} indirildi. 4Cord {} ile birlikte kurmak için Discord'u \
                    yeniden başlat.",
                   channel.label()
                ))
@@ -470,7 +470,7 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
       Err(_) if canceled => Gate::Idle,
       Err(err) => {
          Gate::Refused(format!(
-            "Discord {version} indirilemedi: {err}. FourCord Stable kanalda kalıyor."
+            "Discord {version} indirilemedi: {err}. 4Cord Stable kanalda kalıyor."
          ))
       },
    };
@@ -587,7 +587,7 @@ fn sticky(title: &str, body: &str, actions: Vec<NoticeAction>) -> Notice {
       accent: Some(WARNING),
       duration: None,
       actions,
-      ..Notice::plain("FourCord", title, Some(body))
+      ..Notice::plain("4Cord", title, Some(body))
    }
 }
 
@@ -597,7 +597,7 @@ fn show(notice: Notice) {
    let (title, body) = (notice.title.clone(), notice.body.clone());
    if notices::show_when_ready(notice, BANNER_WAIT).is_none() {
       let body = format!(
-         "{} Kullanıcı Ayarları -> FourCord Ayarları -> Güncelleyici bölümünü aç.",
+         "{} Kullanıcı Ayarları -> 4Cord Ayarları -> Güncelleyici bölümünü aç.",
          body.unwrap_or_default()
       );
       phoenix_ui_desktop::notify(&title, Some(&body));
@@ -609,14 +609,14 @@ fn older_notice(pin: &Pin, installed: &str) -> Notice {
    let updater = updater();
    if updater == Updater::FourCord && is_staged(&pin.version) {
       return sticky(
-         &format!("FourCord Ön Sürüm için Discord {} gerekiyor", pin.version),
+         &format!("4Cord Ön Sürüm için Discord {} gerekiyor", pin.version),
          "Dosya indirildi. Kurmak için Discord'u yeniden başlat veya Stable kanalına dön.",
          vec![NoticeAction::new("Yeniden Başlat", true, restart_for_discord), switch_back],
       );
    }
    if updater != Updater::FourCord {
       return sticky(
-         &format!("FourCord Ön Sürüm için Discord {} gerekiyor", pin.version),
+         &format!("4Cord Ön Sürüm için Discord {} gerekiyor", pin.version),
          &format!(
             "Kurulu sürüm: Discord {installed}. {} Veya Stable kanalına geri dön.",
             update_first(updater, &pin.version)
@@ -630,7 +630,7 @@ fn older_notice(pin: &Pin, installed: &str) -> Notice {
    };
    sticky(
       &format!(
-         "FourCord Ön Sürüm için Discord {} gerekiyor ({:.0} MB)",
+         "4Cord Ön Sürüm için Discord {} gerekiyor ({:.0} MB)",
          pin.version,
          pin.mb()
       ),
@@ -652,7 +652,7 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
    };
    sticky(
       &format!("Discord {installed} bu ön sürümle test edilmedi"),
-      &format!("Bazı özellikler kapalı olabilir. FourCord Ön Sürüm Discord {pin} ile test edilmiştir.{patches}"),
+      &format!("Bazı özellikler kapalı olabilir. 4Cord Ön Sürüm Discord {pin} ile test edilmiştir.{patches}"),
       Vec::new(),
    )
 }
@@ -712,7 +712,7 @@ fn switch_from_banner(channel: Channel) {
    show(Notice {
       accent: None,
       ..sticky(
-         &format!("Discord yeniden başlatıldığında FourCord {} kanalına geçecek", channel.label()),
+         &format!("Discord yeniden başlatıldığında 4Cord {} kanalına geçecek", channel.label()),
          &format!("Başlatıcı {} yükleyicisini getirecek.", channel.label()),
          vec![NoticeAction::new("Yeniden Başlat", true, crate::restart_after_update)],
       )

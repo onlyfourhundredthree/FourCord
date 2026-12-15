@@ -525,7 +525,7 @@ impl Engine {
          .and_then(|source| {
             if let Some(min) = loaded.header.min_fourcord.as_deref().filter(|min| outdated(min)) {
                return Err(Error::Js(format!(
-                  "needs FourCord {min}, update FourCord first"
+                  "needs 4Cord {min}, update 4Cord first"
                )));
             }
             source
@@ -1165,10 +1165,13 @@ fn installed(dir: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
             continue;
          },
       };
-      // Only FourCord's own plugins and the exact files the maintainers
-      // approved run; anything else in the folder is never evaluated.
-      let reviewed = crate::state()
-         .is_some_and(|state| crate::community::approved(&state.home, name, source.as_bytes()));
+      // Only FourCord's own plugins, the exact files the maintainers approved
+      // and the user's own drafts run; anything else in the folder is never
+      // evaluated.
+      let reviewed = crate::state().is_some_and(|state| {
+         crate::community::approved(&state.home, name, source.as_bytes())
+            || crate::drafts::is_draft_in(&state.home, name)
+      });
       if !crate::official::allowed(name) && !reviewed && !crate::developer_plugins() {
          log::info!("{}: not an official or approved plugin, skipped", path.display());
          continue;

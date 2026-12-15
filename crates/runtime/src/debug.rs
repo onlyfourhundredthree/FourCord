@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 pub const COMMAND: &str = "debug";
-pub const DESCRIPTION: &str = "FourCord'un son günlüğünü ve bu cihazın bilgilerini buraya gönder";
+pub const DESCRIPTION: &str = "4Cord'un son günlüğünü ve bu cihazın bilgilerini buraya gönder";
 
 const FILE: &str = "fourcord-debug.txt";
 const BOUNDARY: &str = "fourcord-debug-report-boundary";
@@ -40,7 +40,7 @@ fn post(channel: &str) -> Result<(), String> {
       .collect::<Vec<_>>();
 
    let mut summary = format!(
-      "**FourCord debug report**\nFourCord {}",
+      "**4Cord debug report**\n4Cord {}",
       crate::update::VERSION
    );
    for (key, value) in &about {
@@ -62,7 +62,7 @@ fn post(channel: &str) -> Result<(), String> {
       let _ = write!(summary, "\nFailed to load: {}", failed.join(", "));
    }
 
-   let mut file = format!("FourCord {}\n", crate::update::VERSION);
+   let mut file = format!("4Cord {}\n", crate::update::VERSION);
    for (key, value) in &about {
       let _ = writeln!(file, "{key}: {value}");
    }

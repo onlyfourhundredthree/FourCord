@@ -145,18 +145,18 @@ impl Pins {
       };
       match installed {
          Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} kurulu ve FourCord {FOURCORD} bu sürümle test edilmiştir.")
+            format!("Discord {installed} kurulu ve 4Cord {FOURCORD} bu sürümle test edilmiştir.")
          },
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" FourCord bunun üzerinde {} yükleyicisini çalıştırıyor.", kept.release)
+               format!(" 4Cord bunun üzerinde {} yükleyicisini çalıştırıyor.", kept.release)
             });
             format!(
-               "Discord {installed} kurulu. FourCord {FOURCORD}, {list} ile test edilmiştir; bu \
+               "Discord {installed} kurulu. 4Cord {FOURCORD}, {list} ile test edilmiştir; bu \
                 nedenle bazı özellikler kapalı olabilir.{kept}"
             )
          },
-         None => format!("FourCord {FOURCORD}, Discord {list} ile test edilmiştir."),
+         None => format!("4Cord {FOURCORD}, Discord {list} ile test edilmiştir."),
       }
    }
 }
@@ -305,7 +305,7 @@ mod tests {
       let pins = pins(Some("0.1.0.2498"));
       assert_eq!(
          pins.summary(Some("0.1.0.2498")),
-         format!("Discord 0.1.0.2498 kurulu ve FourCord {FOURCORD} bu sürümle test edilmiştir.")
+         format!("Discord 0.1.0.2498 kurulu ve 4Cord {FOURCORD} bu sürümle test edilmiştir.")
       );
       assert!(
          pins
@@ -314,7 +314,7 @@ mod tests {
       );
       assert_eq!(
          pins.summary(None),
-         format!("FourCord {FOURCORD}, Discord 2.0.100825 ve 0.1.0.2498 ile test edilmiştir.")
+         format!("4Cord {FOURCORD}, Discord 2.0.100825 ve 0.1.0.2498 ile test edilmiştir.")
       );
       assert_eq!(Pins::default().summary(None), "");
    }

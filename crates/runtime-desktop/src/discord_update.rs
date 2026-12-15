@@ -637,7 +637,7 @@ fn fetch_pinned_entry() -> Result<Option<ManifestEntry>, String> {
       return Ok(None);
    };
    Ok(Some(ManifestEntry {
-      label:   format!("Pinned {} (FourCord supported)", distro.version),
+      label:   format!("Pinned {} (4Cord supported)", distro.version),
       channel: "pinned".to_owned(),
       version: distro.version,
       url:     distro.url,
@@ -851,7 +851,7 @@ fn staging() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
    let root = managed_root()
-      .ok_or("FourCord can only update a Discord installed with install-discord.sh")?;
+      .ok_or("4Cord can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
@@ -997,7 +997,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "FourCord'un desteklediği Discord sürümü kontrol ediliyor...".to_owned(),
+            "4Cord'un desteklediği Discord sürümü kontrol ediliyor...".to_owned(),
             None,
          )
       },
@@ -1007,7 +1007,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::Unmanaged => {
          (
             format!(
-               "{summary} FourCord, yalnızca `curl -fsSL \
+               "{summary} 4Cord, yalnızca `curl -fsSL \
                 https://assets.fourcord.tools/plugins/install-discord.sh | sh` ile kurulan \
                 Discord'u günceller. AppImage yerinde güncellenemez."
             )
@@ -1021,7 +1021,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
          (
             format!(
                "{summary} Bu kurulumun sürümlerini Discord'un kendi güncelleyicisi seçer; bu yüzden \
-                FourCord test ettiği sürümde tutamaz."
+                4Cord test ettiği sürümde tutamaz."
             )
                .trim_start()
                .to_owned(),

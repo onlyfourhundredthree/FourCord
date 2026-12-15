@@ -46,6 +46,7 @@ mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
 pub mod community;
+pub mod drafts;
 pub mod console;
 pub mod debug;
 pub mod discord;
@@ -1325,6 +1326,9 @@ pub fn start_hooked(
    platform.started(first_run, &plugins);
    // Brings community plugins in line with the maintainers' approved list.
    community::refresh();
+   if !drafts::list().is_empty() {
+      drafts::refresh_reviews();
+   }
    Ok(Started {
       target: state.image.path.clone(),
       build: state.image.build_id,

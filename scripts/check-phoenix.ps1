@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Watches Discord's Phoenix builds for the maintainer (.github/workflows/phoenix-watch.yml).

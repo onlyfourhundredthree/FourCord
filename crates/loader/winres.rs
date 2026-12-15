@@ -71,11 +71,11 @@ pub fn embed(
    }
    let version = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
    let info = version_info(kind, parts, &[
-      ("CompanyName", "FourCord"),
+      ("CompanyName", "4Cord"),
       ("FileDescription", description),
       ("FileVersion", &version),
       ("OriginalFilename", file_name),
-      ("ProductName", "FourCord"),
+      ("ProductName", "4Cord"),
       ("ProductVersion", &version),
    ]);
 

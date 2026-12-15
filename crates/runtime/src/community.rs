@@ -1,7 +1,7 @@
-//! Community plugins: JS plugins other people write and FourCord's
-//! maintainers review in the `FourCord-Plugins` repository. A pull request
-//! there that gets merged is an approval; the repository's CI then publishes
-//! `index.json` on its `dist` branch with each approved plugin's SHA-256.
+//! Community plugins: JS plugins users write in FourCord ([`crate::drafts`])
+//! and send to the FourCord site, where the maintainers approve or reject
+//! them. The site publishes the approved ones in `/api/index.json` with each
+//! file's SHA-256.
 //!
 //! FourCord loads a community plugin only while that index lists it with the
 //! exact SHA-256 of the file on disk, so a file changed after review never
@@ -29,12 +29,26 @@ use crate::{
    },
 };
 
-/// The approved list the maintainers publish.
-pub const INDEX: &str =
-   "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord-Plugins/dist/index.json";
-/// Where the plugin files themselves are served, `<id>.js` under it.
-const FILES: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord-Plugins/dist/plugins/";
+/// The FourCord site, which `FOURCORD_SITE` replaces for testing a local copy.
+pub const SITE: &str = "https://4cord.com";
 const CACHE: &str = "community.json";
+
+/// The FourCord site's address, without a trailing `/`.
+#[must_use]
+pub fn site() -> String {
+   std::env::var("FOURCORD_SITE")
+      .ok()
+      .filter(|site| site.starts_with("https://") || site.starts_with("http://localhost"))
+      .unwrap_or_else(|| SITE.to_owned())
+      .trim_end_matches('/')
+      .to_owned()
+}
+
+/// The approved list the maintainers publish.
+#[must_use]
+pub fn index_url() -> String {
+   format!("{}/api/index.json", site())
+}
 /// The `index.json` layout this build reads.
 const SCHEMA: u32 = 1;
 
@@ -59,7 +73,7 @@ impl Entry {
    /// Where the reviewed file is served.
    #[must_use]
    pub fn url(&self) -> String {
-      format!("{FILES}{}.js", self.id)
+      format!("{}/api/plugins/{}.js", site(), self.id)
    }
 
    /// What the plugin may reach, as its permission names say.
@@ -130,7 +144,7 @@ fn parse(body: &[u8]) -> Result<Vec<Entry>, String> {
    let index: Index = serde_json::from_slice(body).map_err(|err| format!("index.json: {err}"))?;
    if index.schema != SCHEMA {
       return Err(format!(
-         "index.json şeması {} bu FourCord sürümünde okunmuyor, FourCord'u güncelle",
+         "index.json şeması {} bu 4Cord sürümünde okunmuyor, 4Cord'u güncelle",
          index.schema
       ));
    }
@@ -197,7 +211,7 @@ pub fn refresh() {
       *status = Status::Loading;
    }
    std::thread::spawn(|| {
-      let result = crate::fetch::get(INDEX)
+      let result = crate::fetch::get(&index_url())
          .map_err(|err| err.to_string())
          .and_then(|body| parse(&body).map(|entries| (entries, body)));
       match result {
@@ -226,7 +240,11 @@ pub fn refresh() {
 fn sync() {
    let approved = entries();
    for plugin in crate::plugins() {
-      if crate::official::allowed(&plugin.name) || !plugin.installed {
+      // A draft is the user's own code, never replaced by the list.
+      if crate::official::allowed(&plugin.name)
+         || !plugin.installed
+         || crate::drafts::is_draft(&plugin.name)
+      {
          continue;
       }
       let Some(source) = crate::source(&plugin.name) else {
@@ -283,7 +301,7 @@ pub fn ask(entry: &Entry, reach: &[Permission], update: bool) -> bool {
       (format!("{} açılsın mı?", entry.name), "eklentisi")
    };
    let message = format!(
-      "{} ({}) bir topluluk eklentisidir; FourCord ekibi inceleyip onayladı.\n\n{} {} şunlara \
+      "{} ({}) bir topluluk eklentisidir; 4Cord ekibi inceleyip onayladı.\n\n{} {} şunlara \
        erişmek istiyor:\n{list}",
       entry.name, entry.author, entry.name, verb
    );

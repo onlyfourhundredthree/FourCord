@@ -93,14 +93,14 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    // The styled lines need optional symbols; a build without them still names
    // FourCord and its version through the required text block.
    match (
-      b.text_line_weighted("FourCord", b.theme.text, 24.0, Some(600.0)),
+      b.text_line_weighted("4Cord", b.theme.text, 24.0, Some(600.0)),
       b.text_line(&counts, b.theme.muted, 14.0),
    ) {
       (Some(title), Some(sub)) => {
          names = b.push_div(names, title);
          names = b.push_div(names, sub);
       },
-      _ => names = b.push_div(names, b.text_block("FourCord", &counts)),
+      _ => names = b.push_div(names, b.text_block("4Cord", &counts)),
    }
    top = b.push_div(top, names);
 

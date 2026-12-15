@@ -4,7 +4,7 @@ fn main() {
    winres::embed(
       winres::Kind::Dll,
       "FourCord.dll",
-      "FourCord runtime for Discord Phoenix",
+      "4Cord runtime for Discord Phoenix",
       None,
       None,
    );

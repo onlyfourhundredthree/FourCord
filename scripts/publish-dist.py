@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the GitHub `dist` branch payload for FourCord's updater and its own plugins."""
+"""Builds the GitHub `dist` branch payload for 4Cord's updater and its own plugins."""
 
 import argparse
 import json
@@ -55,7 +55,7 @@ def main() -> int:
 
     shutil.copy2(args.dll, plugins_out / "phoenix-windows-x86_64.dll")
 
-    # FourCord's own plugins (official-plugins/*.js), which the Plugins tab
+    # 4Cord's own plugins (official-plugins/*.js), which the Plugins tab
     # downloads from here when one is first switched on and the updater keeps
     # current by CRC-32 and version.
     js_plugins: dict[str, int] = {}
@@ -85,7 +85,7 @@ def main() -> int:
     )
     (args.out / "discord.json").write_text("{}\n", encoding="utf-8")
 
-    print(f"Published FourCord loader {loader_version} with {len(js_plugins)} official plugins.")
+    print(f"Published 4Cord loader {loader_version} with {len(js_plugins)} official plugins.")
     return 0
 
 

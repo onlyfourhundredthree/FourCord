@@ -72,6 +72,7 @@ mod message_fade;
 mod modal;
 mod notices;
 mod observers;
+mod drafts;
 mod official;
 mod onboarding;
 mod os;
@@ -1282,18 +1283,18 @@ impl Platform for Desktop {
             safe_mode::Reason::Unclean => "Discord art arda iki kez çöktü veya kilitlendi.",
          };
          phoenix_ui_desktop::notify(
-            "FourCord güvenli mod",
+            "4Cord güvenli mod",
             Some(&format!(
                "{why} Eklentiler bu başlangıç için kapalı. Tekrar yüklemek için Discord'u yeniden başlatın."
             )),
          );
       } else {
          let ready_body = format!(
-            "Kullanıcı Ayarları -> FourCord'u açın, ya da DevTools için {} tuşuna basın",
+            "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          );
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
-            phoenix_ui_desktop::notify("FourCord hazır", Some(&ready_body));
+            phoenix_ui_desktop::notify("4Cord hazır", Some(&ready_body));
          }
       }
       std::thread::spawn(discord_version::check);
@@ -1379,25 +1380,25 @@ impl Platform for Desktop {
                   && !loader_is_installed(version)
                {
                   parts.push(format!(
-                     "FourCord {version} uygulanamadı: {}",
+                     "4Cord {version} uygulanamadı: {}",
                      why.describe()
                   ));
                } else {
                   let hint = if loader_is_installed(version) {
                      "uygulamak için yeniden başlat"
                   } else if recovery::installs_loader() {
-                     "FourCord Ayarları'nda uygula"
+                     "4Cord Ayarları'nda uygula"
                   } else {
                      "güncellemek için yeniden başlat"
                   };
-                  parts.push(format!("FourCord {version} ({hint})"));
+                  parts.push(format!("4Cord {version} ({hint})"));
                }
             }
             if !update.plugins.is_empty() {
                parts.push(format!("eklentiler: {}", update.plugins.join(", ")));
             }
             let body = if parts.is_empty() {
-               "Ayarlar -> FourCord'u açın".to_owned()
+               "Ayarlar -> 4Cord'u açın".to_owned()
             } else {
                parts.join(" · ")
             };
@@ -1419,7 +1420,7 @@ impl Platform for Desktop {
             let notice = notices::Notice {
                duration: actions.is_empty().then_some(notices::DURATION),
                actions,
-               ..notices::Notice::plain("FourCord", "FourCord güncellemesi mevcut", Some(&body))
+               ..notices::Notice::plain("4Cord", "4Cord güncellemesi mevcut", Some(&body))
             };
             // The startup check usually beats the overlay hook, and waiting for
             // it here would hold up the launcher refresh that follows the check.
@@ -1437,7 +1438,7 @@ impl Platform for Desktop {
                   if let Some((notice, body)) = pending
                      && notices::show(notice).is_none()
                   {
-                     phoenix_ui_desktop::notify("FourCord güncellemesi mevcut", Some(&body));
+                     phoenix_ui_desktop::notify("4Cord güncellemesi mevcut", Some(&body));
                   }
                });
             }
@@ -1619,7 +1620,7 @@ impl Platform for Desktop {
          ("Patches", patches),
       ];
       if config::load().developer_mode {
-         info.push(("FourCord developer mode", "on".to_owned()));
+         info.push(("4Cord developer mode", "on".to_owned()));
       }
       info
    }
@@ -1645,7 +1646,7 @@ impl Platform for Desktop {
             }
          })
          .collect();
-      let title = title.unwrap_or("FourCord").to_owned();
+      let title = title.unwrap_or("4Cord").to_owned();
       let picked = modal::ask(title, body, items, Duration::from_secs(600));
       Ok(u32::try_from(picked).ok())
    }
@@ -1970,7 +1971,7 @@ fn dialog(body: &[u8], sheet: bool) -> remote::Reply {
          },
       );
    }
-   let title = request.title.unwrap_or_else(|| "FourCord".to_owned());
+   let title = request.title.unwrap_or_else(|| "4Cord".to_owned());
    let index = modal::ask(title, content, options, Duration::from_secs(120));
    remote::ok_json(&DialogAnswer { index })
 }
@@ -2013,12 +2014,12 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 }
 
 fn restart_after_update() {
-   let Some(slot) = phoenix_runtime::update::begin("FourCord yeniden başlatılıyor...") else {
+   let Some(slot) = phoenix_runtime::update::begin("4Cord yeniden başlatılıyor...") else {
       return;
    };
    std::thread::spawn(move || {
       if let Err(err) = recovery::restart() {
-         let msg = format!("FourCord yeniden başlatılamadı: {err}");
+         let msg = format!("4Cord yeniden başlatılamadı: {err}");
          slot.finish(Some(msg.clone()));
          phoenix_ui_desktop::toast(&msg);
       }
@@ -2032,7 +2033,7 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   let ready = format!("FourCord {version} sürümüne güncellendi. Uygulamak için FourCord'u yeniden başlatın.");
+   let ready = format!("4Cord {version} sürümüne güncellendi. Uygulamak için 4Cord'u yeniden başlatın.");
    if update_is_staged(update) {
       return Ok(ready);
    }
@@ -2041,7 +2042,7 @@ fn install_update(
       // restart installs together with it.
       #[cfg(any(windows, target_os = "linux"))]
       discord_update::stage_for_loader(&|step| slot.step(step))?;
-      slot.step(format!("FourCord {version} indiriliyor..."));
+      slot.step(format!("4Cord {version} indiriliyor..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
@@ -2073,8 +2074,8 @@ fn install_update(
       ready
    } else {
       format!(
-         "Yükleyici FourCord {version} sürümüne güncellendi, ancak {} eklenti hazırlanamadı \
-          ({}). Uygulamak için FourCord'u yeniden başlatın.",
+         "Yükleyici 4Cord {version} sürümüne güncellendi, ancak {} eklenti hazırlanamadı \
+          ({}). Uygulamak için 4Cord'u yeniden başlatın.",
          failed_plugins.len(),
          failed_plugins.join("; ")
       )
