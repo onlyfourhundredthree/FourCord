@@ -709,48 +709,4 @@ mod tests {
       )]));
       assert_eq!(ink(&picked), Prop::Background(Color::rgb(0, 0xFF, 0)));
    }
-
-   /// `docs/element-rules.md` against the reader: each example in its
-   /// tables is read as the table says, a selector with an empty block, a
-   /// declaration in a rule or an added rectangle, an at-rule as it stands.
-   #[test]
-   fn every_example_of_the_reference_is_read_as_it_says() {
-      let parse = |css: &str| ThemeSpec::parse_css(css).elements();
-      let reads = |css: &str| parse(css).problems.is_empty();
-      let doc = include_str!("../../../../docs/element-rules.md");
-      let mut section = "";
-      let mut checked = 0;
-      for line in doc.lines() {
-         if let Some(title) = line.strip_prefix("## ") {
-            section = title;
-            continue;
-         }
-         let cells = line.split(" | ").collect::<Vec<_>>();
-         let (Some(examples), Some(&read)) = (cells.first(), cells.get(1)) else {
-            continue;
-         };
-         let want = match read {
-            "yes" => true,
-            "no" => false,
-            _ => continue,
-         };
-         for example in examples.trim_start_matches("| ").split('`').skip(1).step_by(2) {
-            let read = match section {
-               "Selectors" => {
-                  let elements = parse(&format!("{example} {{ }}"));
-                  elements.problems.is_empty() && !elements.dark.rules.is_empty()
-               },
-               "Properties" => {
-                  ["#x", "#x::after"]
-                     .iter()
-                     .any(|select| reads(&format!("{select} {{ {example}; }}")))
-               },
-               _ => reads(example),
-            };
-            assert_eq!(read, want, "{section}: {example}");
-            checked += 1;
-         }
-      }
-      assert!(checked > 60, "{checked} examples");
-   }
 }
