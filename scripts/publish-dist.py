@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the GitHub `dist` branch payload for 4Cord's updater and its own plugins."""
+"""Builds the GitHub `dist` branch payload for 4Cord's updater."""
 
 import argparse
 import json
@@ -10,7 +10,6 @@ import zlib
 from pathlib import Path
 
 VERSION_RE = re.compile(rb"phoenix-version:([0-9A-Za-z._-]+);")
-OFFICIAL_DIR = Path(__file__).resolve().parent.parent / "official-plugins"
 
 
 def crc32_file(path: Path) -> int:
@@ -23,20 +22,6 @@ def extract_loader_version(dll_path: Path) -> str:
     if not match:
         raise RuntimeError(f"Could not find phoenix-version marker in {dll_path}")
     return match.group(1).decode("ascii")
-
-
-def header_version(source: Path) -> str:
-    """The `// @version` line from the comment block a plugin opens with."""
-    for line in source.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if not line.startswith("//"):
-            break
-        tag = line[2:].strip()
-        if tag.startswith("@version "):
-            return tag[len("@version "):].strip()
-    raise ValueError(f"{source}: missing // @version")
 
 
 def main() -> int:
@@ -55,16 +40,12 @@ def main() -> int:
 
     shutil.copy2(args.dll, plugins_out / "phoenix-windows-x86_64.dll")
 
-    # 4Cord's own plugins (official-plugins/*.js), which the Plugins tab
-    # downloads from here when one is first switched on and the updater keeps
-    # current by CRC-32 and version.
+    # 4Cord's own plugins (official-plugins/) are no longer published here:
+    # the client reads official-plugins/index.json and the plugin files from
+    # the `main` branch, so a plugin changes with a push and no release. The
+    # empty lists keep version.json's layout for the updater.
     js_plugins: dict[str, int] = {}
     plugin_versions: dict[str, str] = {}
-    for source in sorted(OFFICIAL_DIR.glob("*.js")):
-        name = source.stem
-        plugin_versions[name] = header_version(source)
-        shutil.copy2(source, plugins_out / source.name)
-        js_plugins[name] = crc32_file(source)
 
     version_json = {
         "loader": loader_version,

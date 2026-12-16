@@ -1,0 +1,10 @@
+[
+  {
+    "id": "message-logger",
+    "name": "MessageLogger",
+    "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.0.1",
+    "sha256": "482de3264d625151333bc758b3afd29b090586bb2ce342234d36c43322a191ad"
+  }
+]

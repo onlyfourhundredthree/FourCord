@@ -442,7 +442,7 @@ mod tests {
    #[test]
    fn only_safe_entries_are_trusted() {
       assert!(entry("my-plugin", &["gateway", "http"]).valid());
-      assert!(!entry("call-timer", &[]).valid(), "an official id");
+      assert!(!entry("message-logger", &[]).valid(), "an official id");
       assert!(!entry("../evil", &[]).valid(), "a path");
       assert!(!entry("Upper", &[]).valid(), "upper case");
       assert!(!entry("x", &["hooks"]).valid(), "full access");

@@ -29,6 +29,7 @@
 
 !official-plugins/
 !official-plugins/*.js
+!official-plugins/index.json
 
 !.github/
 !.github/ISSUE_TEMPLATE/

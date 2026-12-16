@@ -808,8 +808,8 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Tüm Dosyalar", "All Files"),
    // Official plugins.
    (
-      "Sesli görüşmede ne kadar süredir bağlı olduğunu gösteren bir sayaç ekler.",
-      "Adds a timer showing how long you've been in a voice call.",
+      "{} artık 4Cord'un resmi eklentileri arasında değil, kaldırıldı",
+      "{} is no longer an official 4Cord plugin, removed",
    ),
    (
       "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",

@@ -999,30 +999,6 @@ pub fn evaluate(code: &str) {
    }
 }
 
-/// Installs FourCord's own plugin `name`: the copy published at `url` when it
-/// can be fetched, else `bundled`, the copy this loader was built with. An
-/// offline or blocked network still gets the plugin, just not its newest copy.
-pub fn install_official(
-   name: &str,
-   url: &str,
-   bundled: &str,
-) -> Result<installer::Installed, Error> {
-   match fetch::get(url) {
-      Ok(bytes) => {
-         match add(name.to_owned(), bytes, url) {
-            Ok(installed) => return Ok(installed),
-            Err(err) => log::warn!("{name}: published copy at {url} failed: {err}"),
-         }
-      },
-      Err(err) => log::info!("{name}: {url} unavailable ({err}), using the bundled copy"),
-   }
-   add(
-      name.to_owned(),
-      bundled.as_bytes().to_vec(),
-      "fourcord:bundled",
-   )
-}
-
 /// Saves `bytes` from `origin` as plugin `name`, a wasm component by its magic
 /// bytes or else JS source.
 fn add(
@@ -1344,6 +1320,8 @@ pub fn start_hooked(
    platform.started(first_run, &plugins);
    // Brings community plugins in line with the maintainers' approved list.
    community::refresh();
+   // Brings installed official plugins in line with the list on GitHub.
+   official::refresh();
    badges::refresh();
    if !drafts::list().is_empty() {
       drafts::refresh_reviews();

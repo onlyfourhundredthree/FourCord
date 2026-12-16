@@ -73,28 +73,32 @@ pub(super) fn render_tab(
    // FourCord's own plugins, like Vencord's fixed set, then the community
    // plugins the maintainers approved. Nothing is downloaded until a plugin is
    // first switched on; other files in the plugins folder are never offered.
-   let cards = crate::official::PLUGINS
+   let cards = crate::official::list()
       .iter()
       .filter_map(|official| {
          let info = plugins.iter().find(|plugin| plugin.name == official.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
-         let found = matches_query(official.name, Some(t(official.description)), &query)
-            || matches_query(official.id, Some(&official.tags.join(" ")), &query);
+         let found = matches_query(&official.name, Some(t(&official.description)), &query)
+            || matches_query(&official.id, Some(&official.tags.join(" ")), &query);
          (ui.filter.keeps(on) && found).then(|| {
             let version = info
                .and_then(|plugin| plugin.header.version.clone())
-               .or_else(|| bundled_version(official.bundled));
+               .or_else(|| Some(official.version.clone()));
             // The author is a Discord id in the plugin's header, which the
-            // site turns into a name and avatar.
+            // site turns into a name and avatar. A plugin not installed yet
+            // has its header only in the copy built into this loader.
             let author = info
                .and_then(|plugin| plugin.header.author.clone())
-               .or_else(|| phoenix_runtime::Header::from(official.bundled).author);
+               .or_else(|| {
+                  phoenix_runtime::official::compiled(&official.id)
+                     .and_then(|source| phoenix_runtime::Header::from(source).author)
+               });
             let meta = official_meta(b, version.as_deref(), author.as_deref());
             plugin_card(
                b,
-               official.id,
-               official.name,
-               t(official.description),
+               &official.id,
+               &official.name,
+               t(&official.description),
                meta,
                info,
             )
@@ -109,6 +113,7 @@ pub(super) fn render_tab(
    // Read again now and then while the tab is open, so a plugin approved, or
    // taken down, while Discord runs shows without a restart.
    phoenix_runtime::community::refresh_if_stale(REFRESH_EVERY);
+   phoenix_runtime::official::refresh_if_stale(REFRESH_EVERY);
    phoenix_runtime::drafts::refresh_reviews_if_stale(REFRESH_EVERY);
    let entries = phoenix_runtime::community::entries();
    let drafts = phoenix_runtime::drafts::list();
@@ -220,21 +225,9 @@ pub(super) fn open_folder() {
    std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
 }
 
-/// How often an open Plugins tab reads the community list and the drafts'
-/// review states again.
+/// How often an open Plugins tab reads the official and community lists and
+/// the drafts' review states again.
 const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The `// @version` of a bundled plugin's code.
-fn bundled_version(source: &str) -> Option<String> {
-   source.lines().find_map(|line| {
-      line
-         .trim()
-         .strip_prefix("// @version")
-         .map(str::trim)
-         .filter(|version| !version.is_empty())
-         .map(str::to_owned)
-   })
-}
 
 /// An official card's last line: the version, then the author's avatar and
 /// name, which open their Discord profile. An author who isn't a Discord id,

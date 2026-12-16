@@ -999,7 +999,7 @@ mod windows {
          let _ = fs::remove_file(home.join("version.txt"));
       }
       save_app(home, app);
-      install(local, home, app, true, wanted)?;
+      install(local, home, app, true, wanted, repair)?;
       Ok(if english() {
          format!(
             "4Cord was installed for {} in {}. Discord now starts with 4Cord from its shortcut \
@@ -1802,7 +1802,7 @@ mod windows {
       };
       let dll = if let Some(path) = &explicit_or_sibling {
          path.clone()
-      } else if let Some(dll) = install(&local, &home, &app, self_updated, asked)? {
+      } else if let Some(dll) = install(&local, &home, &app, self_updated, asked, false)? {
          dll
       } else {
          return Ok(());
@@ -1854,9 +1854,9 @@ mod windows {
          }
          if !restart {
             // Brings the running Discord forward, or leaves it as the user chose.
-            if with_fourcord {
-               Command::new(&exe).args(&args).current_dir(&app).spawn()?;
-            }
+            // The second Discord hands off to the running one, so the click
+            // visibly does something even when the user kept it without 4Cord.
+            let _ = Command::new(&exe).args(&args).current_dir(&app).spawn();
             return Ok(());
          }
       }
@@ -2205,6 +2205,7 @@ mod windows {
       app: &Path,
       self_updated: bool,
       asked: Option<Channel>,
+      repair: bool,
    ) -> misstep::Result<Option<PathBuf>> {
       let channel = channel(local, app, asked)?;
       fs::create_dir_all(home)?;
@@ -2214,7 +2215,18 @@ mod windows {
       let me = env::current_exe()?;
       let copied = !same_file(&me, &launcher);
       if copied {
-         fs::copy(&me, &launcher).with_context(|| {
+         // A launcher that still runs (Discord's restart helper) can't be
+         // overwritten but can be renamed, so the copy goes through `replace`.
+         fs::copy(&me, &launcher)
+            .or_else(|_| -> io::Result<u64> {
+               let fresh = launcher.with_file_name(format!("FourCord.exe.{}.new", std::process::id()));
+               fs::copy(&me, &fresh)?;
+               replace(&launcher, &fresh).inspect_err(|_| {
+                  let _ = fs::remove_file(&fresh);
+               })?;
+               Ok(0)
+            })
+            .with_context(|| {
             trf!(
                "4Cord kendini {} konumuna kuramadı.",
                "4Cord couldn't install itself in {}.",
@@ -2223,12 +2235,18 @@ mod windows {
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
-         let _ = crate::shortcuts::sync(app, &launcher, false);
+         let _ = crate::shortcuts::sync(app, &launcher, false, &[]);
       }
       // Discord's own shortcuts start it at the access gate while this fails.
       // Routed shortcuts start the saved install, so only its are routed.
       // Its start-at-login entry too, so login starts Discord with FourCord.
       if saved_app(home).as_deref() == Some(app) {
+         // The launcher starts one install, so another channel's routed
+         // shortcuts and login entries go back to their own Discord rather
+         // than starting this one.
+         let installs = crate::discord::installs(local);
+         let _ = crate::shortcuts::release_others(app, &launcher, &installs);
+         crate::startup::release_others(app, &launcher, &installs);
          let _ = crate::shortcuts::route(app, &launcher);
          crate::startup::route(app, &launcher);
       }
@@ -2237,7 +2255,7 @@ mod windows {
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       let switching = Channel::of_version(installed.trim()) != channel;
       // A missing DLL is always downloaded, whatever the setting says.
-      if dll.is_file() && !auto && !switching {
+      if keeps_dll(dll.is_file(), auto, switching, repair) {
          return Ok(Some(dll));
       }
       let updated = site().and_then(|root| {
@@ -2304,6 +2322,13 @@ mod windows {
          },
          _ => Ok(Some(dll)),
       }
+   }
+
+   /// Whether a start leaves the loader it has: it exists, updates are off, the
+   /// channel didn't change, and this isn't a repair, which always fetches it
+   /// again.
+   const fn keeps_dll(exists: bool, auto: bool, switching: bool, repair: bool) -> bool {
+      exists && !auto && !switching && !repair
    }
 
    /// The Discord build `site`'s newest loader is released with, when
@@ -2511,6 +2536,40 @@ mod windows {
       rest.get(..rest.find('"')?)
    }
 
+   /// Deletes `home`, also while Discord runs with `FourCord.dll` loaded.
+   /// Windows won't delete a file a process has mapped but lets it be moved, and
+   /// `remove_dir_all` stops at the first such file and leaves the rest. So every
+   /// file that can go is deleted, the ones that can't are moved into `spill`
+   /// (Windows cleans temp), and `home` itself then goes.
+   fn remove_home(home: &Path, spill: &Path) -> io::Result<()> {
+      fn sweep(dir: &Path, stuck: &mut Vec<PathBuf>) -> io::Result<()> {
+         for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if fs::symlink_metadata(&path)?.is_dir() {
+               sweep(&path, stuck)?;
+            } else if fs::remove_file(&path).is_err() {
+               stuck.push(path);
+            }
+         }
+         Ok(())
+      }
+      // Whatever an earlier uninstall moved here that nothing holds any more.
+      let _ = fs::remove_dir_all(spill);
+      if fs::remove_dir_all(home).is_ok() {
+         return Ok(());
+      }
+      let mut stuck = Vec::new();
+      sweep(home, &mut stuck)?;
+      if !stuck.is_empty() {
+         fs::create_dir_all(spill)?;
+         for (index, path) in stuck.iter().enumerate() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            fs::rename(path, spill.join(format!("{}-{index}-{name}", std::process::id())))?;
+         }
+      }
+      fs::remove_dir_all(home)
+   }
+
    /// Removes the shortcuts and `home`. Files a running Discord or launcher
    /// still holds stay until they exit, and the user is told so. Discord's
    /// shortcuts go back to the install `asked` names, else the saved one,
@@ -2522,8 +2581,10 @@ mod windows {
          .and_then(crate::discord::app_in)
          .or_else(|| saved_app(home))
          .unwrap_or_else(|| default_app(local));
-      let _ = crate::shortcuts::sync(&app, &home.join("FourCord.exe"), true);
-      crate::startup::restore(&app, &home.join("FourCord.exe"));
+      // Every routed shortcut goes back to its own channel, not all to `app`.
+      let installs = crate::discord::installs(local);
+      let _ = crate::shortcuts::sync(&app, &home.join("FourCord.exe"), true, &installs);
+      crate::startup::restore(&app, &home.join("FourCord.exe"), &installs);
       // SAFETY: both strings are NUL-terminated and outlive the call. A
       // value that isn't there is not an error worth reporting.
       unsafe {
@@ -2533,7 +2594,7 @@ mod windows {
             wide("FourCord").as_ptr(),
          );
       }
-      match fs::remove_dir_all(home) {
+      match remove_home(home, &env::temp_dir().join("FourCord-removed")) {
          Err(err) if err.kind() != io::ErrorKind::NotFound => {
             let home = home.display();
             alert(&trf!(
@@ -2640,6 +2701,52 @@ mod windows {
          assert!(super::replace(&dest, &fresh).is_err());
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
          std::fs::remove_dir_all(&dir).unwrap();
+      }
+
+      #[test]
+      fn removes_home_while_a_dll_in_it_is_loaded() {
+         use std::{
+            env,
+            fs,
+         };
+         #[link(name = "kernel32")]
+         unsafe extern "system" {
+            fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
+         }
+         let root = env::temp_dir().join(format!("fourcord-rm-{}", std::process::id()));
+         let _ = fs::remove_dir_all(&root);
+         let home = root.join("FourCord");
+         let spill = root.join("spill");
+         fs::create_dir_all(home.join("sub")).unwrap();
+         fs::write(home.join("FourCord.exe"), b"MZ").unwrap();
+         fs::write(home.join("sub").join("a.txt"), b"a").unwrap();
+         // A loaded image can be moved but not deleted, like Discord's loader.
+         let dll = home.join("FourCord.dll");
+         fs::copy(r"C:\Windows\System32\version.dll", &dll).unwrap();
+         // SAFETY: loads a system DLL's copy, freed below.
+         let module = unsafe { super::LoadLibraryW(super::wide(&dll).as_ptr()) };
+         assert!(!module.is_null());
+         assert!(fs::remove_file(&dll).is_err());
+         let removed = super::remove_home(&home, &spill);
+         assert!(removed.is_ok(), "{removed:?}");
+         assert!(!home.exists());
+         assert_eq!(fs::read_dir(&spill).unwrap().count(), 1);
+         // SAFETY: the module loaded above.
+         unsafe { FreeLibrary(module) };
+         // The next uninstall clears what the first one moved.
+         fs::create_dir_all(&home).unwrap();
+         super::remove_home(&home, &spill).unwrap();
+         assert!(!spill.exists());
+         let _ = fs::remove_dir_all(&root);
+      }
+
+      #[test]
+      fn repair_fetches_the_loader_even_with_updates_off() {
+         use super::keeps_dll;
+         assert!(keeps_dll(true, false, false, false));
+         assert!(!keeps_dll(true, false, false, true));
+         assert!(!keeps_dll(false, false, false, false));
+         assert!(!keeps_dll(true, true, false, false));
       }
 
       #[test]

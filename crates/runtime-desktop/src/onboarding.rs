@@ -138,6 +138,8 @@ fn spec() -> PageModalSpec {
 
 fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
    config::update(change);
+   // Saved at once, so a Discord closed with the modal still open keeps it.
+   config::save_or_report();
    if !modal::replace_page(PAGE.load(Ordering::Acquire), spec()) {
       // An `AppKit` panel can't be rebuilt in place, so it is reopened with
       // the new state; closing the old one saves it, which is harmless.

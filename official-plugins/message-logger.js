@@ -1,8 +1,8 @@
 // @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
-// @version 1.0.0
+// @version 1.0.1
 // @author 1078973188718993418
 // @platform desktop
-// @permissions gateway
+// @permissions gateway discord-read
 
 "use strict";
 
@@ -228,6 +228,64 @@ if (messageDeleteBulk) {
 
 phoenix.on(phoenix.gateway.messageCreate, (m) => remember(m));
 
+/// Every message a REST reply carries: history and jumps (an array), a single message, a pins
+/// page (`items[].message`) and a search (`messages` as hit groups).
+function collect(body, out) {
+  if (Array.isArray(body)) {
+    for (const item of body) collect(item, out);
+  } else if (body && typeof body === "object") {
+    if (typeof body.id === "string" && typeof body.channel_id === "string" && "content" in body) {
+      out.push(body);
+    } else if (Array.isArray(body.messages)) {
+      collect(body.messages, out);
+    } else if (Array.isArray(body.items)) {
+      for (const item of body.items) collect(item?.message, out);
+    }
+  }
+  return out;
+}
+
+/// Messages Discord loaded over REST (history, search, jump, pins) never come through the
+/// gateway, so this is where a message sent while Discord was closed gets cached. A copy
+/// already held is kept, since the gateway's is newer than a reply that was in flight.
+try {
+  phoenix.discord.onResponse({ method: "GET", pathIncludes: "/messages" }, (res) => {
+    if (res.status !== 200) return;
+    try {
+      for (const m of collect(res.json(), [])) if (!cache.has(m.id)) remember(m);
+    } catch (e) {
+      phoenix.log.warn("message-logger: yanıt okunamadı", e);
+    }
+  });
+  phoenix.discord.onResponse({ method: "GET", pathIncludes: "/pins" }, (res) => {
+    if (res.status !== 200) return;
+    try {
+      for (const m of collect(res.json(), [])) if (!cache.has(m.id)) remember(m);
+    } catch {}
+  });
+} catch (e) {
+  phoenix.log.warn("message-logger: geçmiş yanıtları izlenemedi", e);
+}
+
+/// Message ids already looked up in Phoenix's cache, found or not.
+const looked = new Set();
+
+/// Reads a message Phoenix cached on disk into the cache. Hooks can't wait, so this runs ahead
+/// of time, when Discord draws the message.
+function lookup(id) {
+  const sql = phoenix.stores?.sql;
+  if (!sql || cache.has(id) || looked.has(id)) return;
+  looked.add(id);
+  if (looked.size > CACHE_LIMIT) looked.delete(looked.values().next().value);
+  sql("SELECT v FROM messages WHERE k LIKE ? LIMIT 1", "%:" + String(id).padStart(20, "0"))
+    .then((rows) => {
+      let v = rows?.[0]?.v;
+      if (typeof v === "string") v = JSON.parse(v);
+      if (v?.id === id && !cache.has(id)) remember(v);
+    })
+    .catch(() => {});
+}
+
 phoenix.hook(phoenix.gateway.messageUpdate, {
   before(p) {
     const old = cache.get(p.id);
@@ -293,6 +351,7 @@ const accessory = phoenix.ui.addMessageAccessory({
   render(ctx) {
     // Remember what Discord shows, unless a newer copy is already held.
     if (ctx.message && !cache.has(ctx.messageId)) remember(ctx.message);
+    else if (!ctx.message) lookup(ctx.messageId);
     const entry = log.get(ctx.messageId);
     if (!entry) return null;
 

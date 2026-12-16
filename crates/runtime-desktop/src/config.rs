@@ -110,8 +110,24 @@ impl LauncherConfig {
    }
 }
 
+/// FourCord's home, set by [`init`] before anything reads the config.
+static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Tells the config where FourCord's home is. [`crate::start`] calls it first:
+/// the runtime's own state, which this used to wait for, only exists after
+/// `safe_mode::begin` has already read the config, and that early read cached
+/// the defaults for the whole run, so every start showed the first-launch modal
+/// again and overwrote the user's saved choices.
+pub fn init(home: &std::path::Path) {
+   let _ = HOME.set(home.to_path_buf());
+}
+
 fn path() -> Option<PathBuf> {
-   phoenix_runtime::state().map(|state| state.home.join("launcher.conf"))
+   HOME
+      .get()
+      .cloned()
+      .or_else(|| phoenix_runtime::state().map(|state| state.home.clone()))
+      .map(|home| home.join("launcher.conf"))
 }
 
 /// The config in `home`, for the startup paths that run before the runtime's
@@ -141,30 +157,41 @@ static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
-   *CURRENT
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .get_or_insert_with(load_from_disk)
+   let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
+   cached(&mut current, path())
 }
 
-fn load_from_disk() -> LauncherConfig {
-   path().map_or_else(LauncherConfig::default, |path| {
-      match std::fs::read_to_string(&path) {
-         Ok(text) => LauncherConfig::parse(&text),
-         Err(err) if err.kind() == std::io::ErrorKind::NotFound => LauncherConfig::default(),
-         Err(err) => {
-            log::warn!("launcher.conf could not be read: {err}");
-            UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
-            LauncherConfig::default()
-         },
-      }
-   })
+/// `slot`'s config, read from `path` the first time. With no path yet the
+/// defaults are returned without being kept, so a read before the home is
+/// known never hides the saved file.
+fn cached(slot: &mut Option<LauncherConfig>, path: Option<PathBuf>) -> LauncherConfig {
+   if let Some(config) = *slot {
+      return config;
+   }
+   let Some(path) = path else {
+      return LauncherConfig::default();
+   };
+   let config = match std::fs::read_to_string(&path) {
+      Ok(text) => LauncherConfig::parse(&text),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => LauncherConfig::default(),
+      Err(err) => {
+         log::warn!("launcher.conf could not be read: {err}");
+         UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+         LauncherConfig::default()
+      },
+   };
+   *slot = Some(config);
+   config
 }
 
 /// Changes the config [`load`] returns from now on, without saving it.
 pub fn update(change: impl FnOnce(&mut LauncherConfig)) {
    let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
-   change(current.get_or_insert_with(load_from_disk));
+   let mut config = cached(&mut current, path());
+   change(&mut config);
+   // Kept even before the home is known, so the change isn't lost; that
+   // can't happen once `init` ran.
+   *current = Some(config);
 }
 
 /// Writes the current config and updates the OS login entry to match it.
@@ -210,7 +237,27 @@ mod tests {
    use super::{
       Channel,
       LauncherConfig,
+      cached,
    };
+
+   #[test]
+   fn a_read_before_the_home_is_known_never_hides_the_saved_file() {
+      let dir = std::env::temp_dir().join(format!("fourcord-conf-{}", std::process::id()));
+      let _ = std::fs::remove_dir_all(&dir);
+      std::fs::create_dir_all(&dir).unwrap();
+      let file = dir.join("launcher.conf");
+      std::fs::write(&file, "onboarded=true\nauto_start=true\nauto_update=false\n").unwrap();
+      let mut slot = None;
+      // `safe_mode::begin` reads the config before the runtime has a home.
+      assert_eq!(cached(&mut slot, None), LauncherConfig::default());
+      assert_eq!(slot, None);
+      let config = cached(&mut slot, Some(file.clone()));
+      assert!(config.onboarded && config.auto_start && !config.auto_update);
+      // Once read, the file isn't consulted again.
+      std::fs::write(&file, "onboarded=false\n").unwrap();
+      assert_eq!(cached(&mut slot, Some(file)), config);
+      let _ = std::fs::remove_dir_all(&dir);
+   }
 
    #[test]
    fn missing_file_means_defaults() {

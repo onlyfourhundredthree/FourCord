@@ -106,10 +106,23 @@ crates/inject           Kurulum penceresi ve başlatıcı (FourCord.exe)
 crates/loader           Discord'a yüklenen kütüphane (FourCord.dll)
 crates/runtime          Eklenti çalışma zamanı, güncelleyici, topluluk eklentileri
 crates/runtime-desktop  4Cord Ayarları arayüzü ve masaüstü entegrasyonu
-official-plugins/       4Cord'un kendi eklentileri
+official-plugins/       4Cord'un kendi eklentilerinin çevrimdışı yedeği
 ```
 
 Site ve topluluk eklentilerinin yönetim paneli ayrı bir depoda (`FourCord-Web`) bulunur.
+
+### 4Cord'un kendi eklentileri
+
+4Cord'un resmi eklentileri sitenin yönetim panelinden (`/panel/resmi`) yönetilir; eklenti
+eklemek, düzenlemek, kapatmak veya silmek yeni bir 4Cord sürümü gerektirmez. 4Cord listeyi
+`<site>/api/official/index.json`, kodu `<site>/api/official/<id>.js` adresinden okur
+(`FOURCORD_SITE` ile değiştirilebilir) ve bir dosyayı yalnızca listedeki SHA-256 ile birebir
+aynıysa kurar. Panelde kapatılan veya silinen eklenti kullanıcılardan da kaldırılır.
+
+`official-plugins/` altındaki kopya yalnızca ilk çalıştırmada ya da çevrimdışıyken kullanılan
+yedektir; 4Cord'un içine gömülür. Bu kopyayı değiştirirsen `powershell -File
+scripts/official-index.ps1` komutuyla `index.json`'daki `version` ve `sha256` değerlerini
+yeniden yaz; yoksa `cargo test -p phoenix-runtime` başarısız olur.
 
 ## Sık sorulanlar
 

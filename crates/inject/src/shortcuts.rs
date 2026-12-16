@@ -190,7 +190,12 @@ fn new_link() -> misstep::Result<(Com, Com)> {
 /// FourCord adds no shortcuts of its own: Discord's own start it through the
 /// launcher ([`route`]), like Vencord. This removes the `FourCord.lnk` ones
 /// older versions added, and on `remove` gives Discord's back to Discord.
-pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
+///
+/// `installs` are every Discord install on the computer: a routed shortcut
+/// goes back to the install it was routed from, which is not always `app`
+/// (the launcher is shared, so Stable's and Canary's shortcuts can both point
+/// at it).
+pub fn sync(app: &Path, launcher: &Path, remove: bool, installs: &[PathBuf]) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
    for lnk in [programs.join("FourCord.lnk"), desktop.join("FourCord.lnk")] {
@@ -199,27 +204,63 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    if remove {
       init_com()?;
       // Back to Discord, since the launcher they start is about to go.
-      let (target, args) = crate::startup::discord_target(app);
-      for lnk in discord_links()? {
-         let _ = retarget(&lnk, |path, _| {
-            same_path(path, launcher).then(|| (target.clone(), args.clone()))
-         });
-      }
+      restore_links(&discord_links()?, app, launcher, installs, None);
    }
    Ok(())
 }
 
-/// Points Discord's own shortcuts at `launcher`. Runs on every start, since
-/// Discord's setup and a new pin write them again.
-pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
+/// Gives every routed shortcut that does not belong to `keep` back to its own
+/// Discord, for when the launcher's saved install moves to `keep`: a shortcut
+/// of another channel would otherwise start `keep` instead.
+pub fn release_others(keep: &Path, launcher: &Path, installs: &[PathBuf]) -> misstep::Result<()> {
    init_com()?;
+   restore_links(&discord_links()?, keep, launcher, installs, Some(keep));
+   Ok(())
+}
+
+/// A routed shortcut and what it started before: its path, target and
+/// arguments.
+type Original = (PathBuf, PathBuf, String);
+
+/// Where the original targets of routed shortcuts are kept, beside the
+/// launcher, so uninstalling gives each shortcut back to its own channel.
+fn backup_file(launcher: &Path) -> PathBuf {
+   launcher.with_file_name("routed-shortcuts.txt")
+}
+
+fn read_backup(launcher: &Path) -> Vec<Original> {
+   let text = fs::read_to_string(backup_file(launcher)).unwrap_or_default();
+   text
+      .lines()
+      .filter_map(|line| {
+         let mut parts = line.splitn(3, '|');
+         Some((
+            PathBuf::from(parts.next()?),
+            PathBuf::from(parts.next()?),
+            parts.next()?.to_owned(),
+         ))
+      })
+      .collect()
+}
+
+fn save_backup(launcher: &Path, all: &[Original]) {
+   let text: String = all
+      .iter()
+      .map(|(lnk, target, args)| format!("{}|{}|{args}\n", lnk.display(), target.display()))
+      .collect();
+   let _ = fs::write(backup_file(launcher), text);
+}
+
+fn route_links(links: &[PathBuf], app: &Path, launcher: &Path) {
+   let mut added = Vec::new();
    // Every shortcut in these folders is read, so one that fails to load
    // leaves the rest to be routed.
    // A channel's shortcuts start its stub with `--processStart`, which only
    // the updater reads, so those arguments go.
-   for lnk in discord_links()? {
-      let _ = retarget(&lnk, |path, args| {
+   for lnk in links {
+      let _ = retarget(lnk, |path, args, _| {
          crate::startup::starts(app, path, args).map(|start| {
+            added.push((lnk.clone(), path.to_owned(), args.to_owned()));
             (
                launcher.to_owned(),
                crate::startup::launcher_args(start, args),
@@ -227,6 +268,80 @@ pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
          })
       });
    }
+   if !added.is_empty() {
+      let mut all = read_backup(launcher);
+      for entry in added {
+         all.retain(|(lnk, ..)| !same_path(lnk, &entry.0));
+         all.push(entry);
+      }
+      save_backup(launcher, &all);
+   }
+}
+
+/// What the routed shortcut `lnk` (with icon `icon`) started before, and the
+/// install it belongs to: its saved original, else the install its icon or
+/// its name points at, else `app`.
+fn original(
+   lnk: &Path,
+   icon: &Path,
+   backup: &[Original],
+   installs: &[PathBuf],
+   app: &Path,
+) -> (PathBuf, String, PathBuf) {
+   let from = |install: &Path| {
+      let (target, args) = crate::startup::discord_target(install);
+      (target, args, install.to_owned())
+   };
+   if let Some((_, target, args)) = backup.iter().find(|(saved, ..)| same_path(saved, lnk)) {
+      let owner = crate::startup::owner_of_path(installs, target).unwrap_or(app);
+      return (target.clone(), args.clone(), owner.to_owned());
+   }
+   if let Some(owner) = crate::startup::owner_of_path(installs, icon) {
+      return from(owner);
+   }
+   let name = lnk.file_stem().and_then(OsStr::to_str).unwrap_or("");
+   if let Some(owner) = crate::startup::owner_by_name(installs, name) {
+      return from(owner);
+   }
+   from(app)
+}
+
+fn restore_links(
+   links: &[PathBuf],
+   app: &Path,
+   launcher: &Path,
+   installs: &[PathBuf],
+   keep: Option<&Path>,
+) {
+   let backup = read_backup(launcher);
+   let mut released = Vec::new();
+   for lnk in links {
+      let _ = retarget(lnk, |path, _, icon| {
+         if !same_path(path, launcher) {
+            return None;
+         }
+         let (target, args, owner) = original(lnk, icon, &backup, installs, app);
+         if keep.is_some_and(|keep| {
+            crate::discord::saved_path(keep) == crate::discord::saved_path(&owner)
+         }) {
+            return None;
+         }
+         released.push(lnk.clone());
+         Some((target, args))
+      });
+   }
+   if keep.is_some() && !released.is_empty() {
+      let mut all = backup;
+      all.retain(|(lnk, ..)| !released.iter().any(|done| same_path(done, lnk)));
+      save_backup(launcher, &all);
+   }
+}
+
+/// Points Discord's own shortcuts at `launcher`. Runs on every start, since
+/// Discord's setup and a new pin write them again.
+pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
+   init_com()?;
+   route_links(&discord_links()?, app, launcher);
    // A Discord update that renames its executable deletes the old one, which
    // these shortcuts took their icon from.
    if let Some(client) = crate::discord::client(app) {
@@ -250,28 +365,30 @@ fn init_com() -> misstep::Result<()> {
 /// Every shortcut in the Start Menu and its folders (Discord's setup puts its
 /// own in `Discord Inc`), on the Desktop and pinned to the taskbar.
 fn links() -> misstep::Result<Vec<PathBuf>> {
-   let programs = known_folder(&FOLDER_PROGRAMS)?;
-   let mut folders = vec![
-      known_folder(&FOLDER_DESKTOP)?,
-      known_folder(&FOLDER_USER_PINNED)?.join("TaskBar"),
-   ];
-   folders.extend(
-      fs::read_dir(&programs)
-         .into_iter()
-         .flatten()
-         .filter_map(Result::ok)
-         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-         .map(|entry| entry.path()),
-   );
-   folders.push(programs);
-   Ok(folders
-      .iter()
-      .filter_map(|folder| fs::read_dir(folder).ok())
-      .flatten()
-      .filter_map(Result::ok)
-      .map(|entry| entry.path())
-      .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
-      .collect())
+   let mut found = Vec::new();
+   // Desktop and Start Menu folders people sort their shortcuts into
+   // (`Desktop\Masaüst\Discord.lnk`) hold Discord's too.
+   collect_links(&known_folder(&FOLDER_PROGRAMS)?, 3, &mut found);
+   collect_links(&known_folder(&FOLDER_DESKTOP)?, 3, &mut found);
+   collect_links(&known_folder(&FOLDER_USER_PINNED)?.join("TaskBar"), 0, &mut found);
+   Ok(found)
+}
+
+/// The `.lnk` files in `folder` and, down to `depth` levels, its folders.
+fn collect_links(folder: &Path, depth: u32, found: &mut Vec<PathBuf>) {
+   let Ok(entries) = fs::read_dir(folder) else {
+      return;
+   };
+   for entry in entries.flatten() {
+      let path = entry.path();
+      if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+         if depth > 0 {
+            collect_links(&path, depth - 1, found);
+         }
+      } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+         found.push(path);
+      }
+   }
 }
 
 /// Shortcuts that may start Discord. FourCord's own are left out.
@@ -396,10 +513,10 @@ impl Shortcut {
 /// keeping the icon it showed.
 fn retarget(
    shortcut: &Path,
-   to: impl Fn(&Path, &str) -> Option<(PathBuf, String)>,
+   mut to: impl FnMut(&Path, &str, &Path) -> Option<(PathBuf, String)>,
 ) -> misstep::Result<()> {
    let shortcut = Shortcut::load(shortcut)?;
-   let Some((target, args)) = to(&shortcut.target, &shortcut.args) else {
+   let Some((target, args)) = to(&shortcut.target, &shortcut.args, &shortcut.icon) else {
       return Ok(());
    };
    if same_path(&target, &shortcut.target) && args == shortcut.args {
@@ -430,4 +547,188 @@ fn repair_icon(shortcut: &Path, launcher: &Path, icon: &Path) -> misstep::Result
 
 fn until_nul(units: &[u16]) -> &[u16] {
    &units[..units.iter().position(|&unit| unit == 0).unwrap_or(units.len())]
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   struct Fake {
+      root:     PathBuf,
+      local:    PathBuf,
+      launcher: PathBuf,
+      links:    PathBuf,
+   }
+
+   impl Drop for Fake {
+      fn drop(&mut self) {
+         let _ = fs::remove_dir_all(&self.root);
+      }
+   }
+
+   fn make(lnk: &Path, target: &Path, args: &str, icon: &Path) {
+      init_com().unwrap();
+      let (link, file) = new_link().unwrap();
+      let shell = link.vtable::<ShellLink>();
+      // SAFETY: live COM objects and NUL-terminated strings.
+      unsafe {
+         check((shell.set_path)(link.0, wide(target).as_ptr()), "SetPath").unwrap();
+         check((shell.set_arguments)(link.0, wide(args).as_ptr()), "SetArguments").unwrap();
+         check((shell.set_icon)(link.0, wide(icon).as_ptr(), 0), "SetIcon").unwrap();
+         check(
+            (file.vtable::<PersistFile>().save)(file.0, wide(lnk).as_ptr(), 1),
+            "Save",
+         )
+         .unwrap();
+      }
+   }
+
+   fn read(lnk: &Path) -> (PathBuf, String) {
+      let shortcut = Shortcut::load(lnk).unwrap();
+      (shortcut.target, shortcut.args)
+   }
+
+   /// Stable, Canary and PTB channel installs and one shortcut each, all in a
+   /// temp folder.
+   fn fake(name: &str) -> Fake {
+      let root = std::env::temp_dir().join(format!("fourcord-lnk-{name}-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let local = root.join("Local");
+      let links = root.join("Links");
+      fs::create_dir_all(&links).unwrap();
+      fs::create_dir_all(root.join("Local").join("FourCord")).unwrap();
+      for (dir, exe, shortcut) in [
+         ("Discord", "Discord.exe", "Discord"),
+         ("DiscordCanary", "DiscordCanary.exe", "Discord Canary"),
+         ("DiscordPTB", "DiscordPTB.exe", "Discord PTB"),
+      ] {
+         let channel = local.join(dir);
+         let build = channel.join("phoenix-2.0.100");
+         fs::create_dir_all(&build).unwrap();
+         fs::write(channel.join("Update.exe"), b"MZ").unwrap();
+         fs::write(channel.join(exe), b"MZ").unwrap();
+         fs::write(build.join(exe), b"MZ").unwrap();
+         fs::write(build.join("discord_media.exe"), b"").unwrap();
+         make(
+            &links.join(format!("{shortcut}.lnk")),
+            &channel.join("Update.exe"),
+            &format!("--processStart {exe}"),
+            &channel.join(exe),
+         );
+      }
+      Fake {
+         launcher: local.join("FourCord").join("FourCord.exe"),
+         root,
+         local,
+         links,
+      }
+   }
+
+   fn lnks(fake: &Fake) -> Vec<PathBuf> {
+      ["Discord", "Discord Canary", "Discord PTB"]
+         .map(|name| fake.links.join(format!("{name}.lnk")))
+         .to_vec()
+   }
+
+   fn app(fake: &Fake, dir: &str) -> PathBuf {
+      fake.local.join(dir).join("phoenix-2.0.100")
+   }
+
+   fn assert_starts(lnk: &Path, dir: &Path, exe: &str) {
+      let (target, args) = read(lnk);
+      assert!(target.parent().is_some_and(|parent| same_path(parent, dir)), "{lnk:?} -> {target:?}");
+      assert_eq!(args, format!("--processStart {exe}"));
+   }
+
+   #[test]
+   fn uninstall_gives_each_shortcut_back_to_its_own_channel() {
+      let fake = fake("uninstall");
+      let installs = crate::discord::installs(&fake.local);
+      assert_eq!(installs.len(), 3);
+      let [stable, canary, ptb] = lnks(&fake).try_into().unwrap();
+      let (stable_app, canary_app) = (app(&fake, "Discord"), app(&fake, "DiscordCanary"));
+      let before = (fs::read(&canary).unwrap(), fs::read(&ptb).unwrap());
+
+      // FourCord was installed into Stable (and once into Canary, which is
+      // the install the launcher saved last).
+      route_links(&lnks(&fake)[..1], &stable_app, &fake.launcher);
+      route_links(&lnks(&fake)[1..2], &canary_app, &fake.launcher);
+      assert!(same_path(&read(&stable).0, &fake.launcher));
+      assert!(same_path(&read(&canary).0, &fake.launcher));
+
+      // Uninstalling with Canary as the picked install must not move Stable.
+      restore_links(&lnks(&fake), &canary_app, &fake.launcher, &installs, None);
+      assert_starts(&stable, &fake.local.join("Discord"), "Discord.exe");
+      assert_starts(&canary, &fake.local.join("DiscordCanary"), "DiscordCanary.exe");
+      assert_eq!(fs::read(&ptb).unwrap(), before.1);
+      // Canary's file was routed and restored to the same target and args.
+      assert_eq!(read(&canary).1, "--processStart DiscordCanary.exe");
+   }
+
+   #[test]
+   fn stable_only_install_leaves_canary_and_ptb_untouched() {
+      let fake = fake("stable-only");
+      let installs = crate::discord::installs(&fake.local);
+      let [stable, canary, ptb] = lnks(&fake).try_into().unwrap();
+      let stable_app = app(&fake, "Discord");
+      let before = (fs::read(&canary).unwrap(), fs::read(&ptb).unwrap());
+
+      route_links(&lnks(&fake), &stable_app, &fake.launcher);
+      assert!(same_path(&read(&stable).0, &fake.launcher));
+      assert_eq!(fs::read(&canary).unwrap(), before.0);
+      assert_eq!(fs::read(&ptb).unwrap(), before.1);
+
+      // Even when the uninstall's own install guess is wrong (the saved one
+      // is Canary), Stable goes back to Stable.
+      restore_links(&lnks(&fake), &app(&fake, "DiscordCanary"), &fake.launcher, &installs, None);
+      assert_starts(&stable, &fake.local.join("Discord"), "Discord.exe");
+      assert_eq!(fs::read(&canary).unwrap(), before.0);
+      assert_eq!(fs::read(&ptb).unwrap(), before.1);
+   }
+
+   #[test]
+   fn finds_the_owner_without_a_backup() {
+      let fake = fake("no-backup");
+      let installs = crate::discord::installs(&fake.local);
+      let [stable, canary, _] = lnks(&fake).try_into().unwrap();
+      route_links(&lnks(&fake), &app(&fake, "Discord"), &fake.launcher);
+      route_links(&lnks(&fake), &app(&fake, "DiscordCanary"), &fake.launcher);
+      fs::remove_file(backup_file(&fake.launcher)).unwrap();
+      restore_links(&lnks(&fake), &app(&fake, "DiscordPTB"), &fake.launcher, &installs, None);
+      assert_starts(&stable, &fake.local.join("Discord"), "Discord.exe");
+      assert_starts(&canary, &fake.local.join("DiscordCanary"), "DiscordCanary.exe");
+   }
+
+   #[test]
+   fn switching_the_saved_install_releases_the_others() {
+      let fake = fake("switch");
+      let installs = crate::discord::installs(&fake.local);
+      let [stable, canary, _] = lnks(&fake).try_into().unwrap();
+      route_links(&lnks(&fake), &app(&fake, "Discord"), &fake.launcher);
+      // Canary becomes the saved install: Stable's shortcut stops starting it.
+      release_links_for_test(&fake, &installs, &app(&fake, "DiscordCanary"));
+      route_links(&lnks(&fake), &app(&fake, "DiscordCanary"), &fake.launcher);
+      assert_starts(&stable, &fake.local.join("Discord"), "Discord.exe");
+      assert!(same_path(&read(&canary).0, &fake.launcher));
+   }
+
+   #[test]
+   fn finds_shortcuts_in_nested_folders() {
+      let fake = fake("nested");
+      let deep = fake.links.join("Masaüst").join("Games");
+      fs::create_dir_all(&deep).unwrap();
+      fs::write(fake.links.join("Masaüst").join("a.lnk"), b"").unwrap();
+      fs::write(deep.join("b.LNK"), b"").unwrap();
+      fs::write(deep.join("c.txt"), b"").unwrap();
+      let mut found = Vec::new();
+      collect_links(&fake.links, 3, &mut found);
+      assert_eq!(found.len(), 3 + 2);
+      let mut shallow = Vec::new();
+      collect_links(&fake.links, 0, &mut shallow);
+      assert_eq!(shallow.len(), 3);
+   }
+
+   fn release_links_for_test(fake: &Fake, installs: &[PathBuf], keep: &Path) {
+      restore_links(&lnks(fake), keep, &fake.launcher, installs, Some(keep));
+   }
 }

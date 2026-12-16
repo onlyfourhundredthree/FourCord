@@ -299,15 +299,54 @@ pub fn route(app: &Path, launcher: &Path) {
    }
 }
 
-/// Gives Discord its start-at-login entry back: the entries routed through
-/// `launcher`, and the one FourCord's own entry stood in for.
-pub fn restore(app: &Path, launcher: &Path) {
-   let Some(key) = RunKey::open() else {
-      return;
-   };
-   let values = key.values();
-   let mut restored = false;
-   for (name, command) in &values {
+/// Lowercased letters and digits only, so `Discord PTB` is `DiscordPTB`.
+fn squash(name: &str) -> String {
+   name
+      .trim_end_matches(".lnk")
+      .trim_end_matches(".exe")
+      .chars()
+      .filter(|c| c.is_alphanumeric())
+      .flat_map(char::to_lowercase)
+      .collect()
+}
+
+/// The install whose channel folder is named `name` (`Discord`,
+/// `DiscordPTB`, a shortcut's or a `Run` value's name).
+pub fn owner_by_name<'a>(installs: &'a [PathBuf], name: &str) -> Option<&'a Path> {
+   let name = squash(name);
+   installs.iter().map(PathBuf::as_path).find(|app| {
+      crate::channel::root(app)
+         .and_then(Path::file_name)
+         .and_then(std::ffi::OsStr::to_str)
+         .is_some_and(|dir| squash(dir) == name)
+   })
+}
+
+/// The install whose channel folder holds `path`.
+pub fn owner_of_path<'a>(installs: &'a [PathBuf], path: &Path) -> Option<&'a Path> {
+   let path = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+   installs.iter().map(PathBuf::as_path).find(|app| {
+      let root = crate::discord::saved_path(app)
+         .to_string_lossy()
+         .to_ascii_lowercase();
+      path.strip_prefix(root.trim_end_matches('\\'))
+         .is_some_and(|rest| rest.starts_with('\\'))
+   })
+}
+
+/// What `values` of the `Run` key become when the entries routed through
+/// `launcher` go back to Discord: each to the install its own name is, else
+/// `app`; and the one FourCord's own entry stood in for. With `keep`, that
+/// install's entries stay routed.
+fn restored(
+   values: &[(String, String)],
+   app: &Path,
+   launcher: &Path,
+   installs: &[PathBuf],
+   keep: Option<&Path>,
+) -> Vec<(String, String)> {
+   let mut sets = Vec::new();
+   for (name, command) in values {
       if name.eq_ignore_ascii_case(RUN_VALUE) {
          continue;
       }
@@ -315,20 +354,49 @@ pub fn restore(app: &Path, launcher: &Path) {
       if !same(Path::new(exe), launcher) {
          continue;
       }
-      if let Some((_, original)) = discord_command(app, minimized(args)) {
-         key.set(name, &original);
-         restored = true;
+      let owner = owner_by_name(installs, name).unwrap_or(app);
+      if keep.is_some_and(|keep| {
+         crate::discord::saved_path(keep) == crate::discord::saved_path(owner)
+      }) {
+         continue;
+      }
+      if let Some((_, original)) = discord_command(owner, minimized(args)) {
+         sets.push((name.clone(), original));
       }
    }
    let ours = values
       .iter()
       .find(|(name, _)| name.eq_ignore_ascii_case(RUN_VALUE));
-   if let Some((_, command)) = ours
-      && !restored
+   if keep.is_none()
+      && let Some((_, command)) = ours
+      && sets.is_empty()
       && let Some((name, original)) = discord_command(app, minimized(command))
       && !values.iter().any(|(other, _)| other.eq_ignore_ascii_case(&name))
    {
-      key.set(&name, &original);
+      sets.push((name, original));
+   }
+   sets
+}
+
+/// Gives Discord its start-at-login entry back: the entries routed through
+/// `launcher`, and the one FourCord's own entry stood in for.
+pub fn restore(app: &Path, launcher: &Path, installs: &[PathBuf]) {
+   let Some(key) = RunKey::open() else {
+      return;
+   };
+   for (name, command) in restored(&key.values(), app, launcher, installs, None) {
+      key.set(&name, &command);
+   }
+}
+
+/// Gives the entries routed through `launcher` that don't belong to `keep`
+/// back to their own Discord, for when the saved install moves to `keep`.
+pub fn release_others(keep: &Path, launcher: &Path, installs: &[PathBuf]) {
+   let Some(key) = RunKey::open() else {
+      return;
+   };
+   for (name, command) in restored(&key.values(), keep, launcher, installs, Some(keep)) {
+      key.set(&name, &command);
    }
 }
 
@@ -419,6 +487,37 @@ mod tests {
       let lone = root.join("lone");
       fs::create_dir_all(&lone).unwrap();
       assert_eq!(discord_command(&lone, false), None);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn login_entries_go_back_to_their_own_channel() {
+      let root = std::env::temp_dir().join(format!("fourcord-run-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let mut installs = Vec::new();
+      for (dir, exe) in [("Discord", "Discord.exe"), ("DiscordCanary", "DiscordCanary.exe")] {
+         let app = root.join(dir).join("phoenix-2.0.100");
+         fs::create_dir_all(&app).unwrap();
+         fs::write(root.join(dir).join("Update.exe"), b"MZ").unwrap();
+         fs::write(root.join(dir).join(exe), b"MZ").unwrap();
+         fs::write(app.join(exe), b"MZ").unwrap();
+         installs.push(app);
+      }
+      let launcher = Path::new(r"C:\Users\u\AppData\Local\FourCord\FourCord.exe");
+      let routed = format!("\"{}\"", launcher.display());
+      let values = vec![
+         ("Discord".to_owned(), routed.clone()),
+         ("DiscordCanary".to_owned(), routed.clone()),
+      ];
+      // The picked install is Canary, yet Stable's entry goes back to Stable.
+      let sets = restored(&values, &installs[1], launcher, &installs, None);
+      assert_eq!(sets.len(), 2);
+      assert!(sets[0].1.contains(&format!("{}\\Discord.exe", root.join("Discord").display())));
+      assert!(sets[1].1.contains("DiscordCanary.exe\" --processStart DiscordCanary.exe"));
+      // Keeping Canary routed releases only Stable.
+      let sets = restored(&values, &installs[1], launcher, &installs, Some(&installs[1]));
+      assert_eq!(sets.len(), 1);
+      assert_eq!(sets[0].0, "Discord");
       fs::remove_dir_all(root).unwrap();
    }
 }

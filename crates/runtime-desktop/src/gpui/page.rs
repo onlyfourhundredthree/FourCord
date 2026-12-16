@@ -76,7 +76,7 @@ pub(super) fn render(
 /// The one card above every tab: which FourCord this is, what state it is in,
 /// and the two actions that matter everywhere.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
-   let total = crate::official::PLUGINS.len();
+   let total = crate::official::list().len();
    let enabled = all
       .iter()
       .filter(|plugin| crate::official::find(&plugin.name).is_some() && plugin.state.is_on())

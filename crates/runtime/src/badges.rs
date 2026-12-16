@@ -34,7 +34,11 @@ use crate::atomic_file;
 pub const ICON_PREFIX: &str = "4cord-";
 const CACHE: &str = "badges.json";
 /// How often the list is read again while profiles are opened.
-const REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
+const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
+/// How soon a read that failed is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long a profile response waits for a list still being read.
+const LIST_WAIT: Duration = Duration::from_secs(3);
 /// The `badges.json` layout this build reads.
 const SCHEMA: u32 = 1;
 
@@ -82,11 +86,12 @@ impl Badge {
    }
 }
 
+/// Badges are read one by one, so one the build can't read costs only itself.
 #[derive(serde::Deserialize)]
 struct List {
    schema: u32,
    #[serde(default)]
-   users:  HashMap<String, Vec<Badge>>,
+   users:  HashMap<String, Vec<serde_json::Value>>,
 }
 
 static BADGES: Mutex<Option<HashMap<u64, Vec<Badge>>>> = Mutex::new(None);
@@ -121,7 +126,11 @@ fn parse(body: &[u8]) -> Result<HashMap<u64, Vec<Badge>>, String> {
       .into_iter()
       .filter_map(|(user, badges)| {
          let user = user_id(&user)?;
-         let mut badges = badges.into_iter().filter(Badge::valid).collect::<Vec<_>>();
+         let mut badges = badges
+            .into_iter()
+            .filter_map(|badge| serde_json::from_value::<Badge>(badge).ok())
+            .filter(Badge::valid)
+            .collect::<Vec<_>>();
          badges.dedup_by(|a, b| a.id == b.id);
          badges.truncate(8);
          (!badges.is_empty()).then_some((user, badges))
@@ -142,7 +151,7 @@ pub fn refresh() {
       return;
    }
    *lock(&FETCHED) = Some(Instant::now());
-   std::thread::spawn(|| {
+   let spawned = std::thread::Builder::new().name("badges".to_owned()).spawn(|| {
       let url = format!("{}/api/badges.json", crate::community::site());
       let cache = crate::state().map(|state| state.home.join(CACHE));
       let result = crate::fetch::get(&url)
@@ -159,7 +168,9 @@ pub fn refresh() {
             *lock(&BADGES) = Some(badges);
          },
          Err(err) => {
-            log::info!("badges: {err}");
+            log::warn!("badges: {err}");
+            // Try again soon, not after a whole refresh period.
+            *lock(&FETCHED) = Instant::now().checked_sub(REFRESH_EVERY - RETRY_AFTER);
             let mut loaded = lock(&BADGES);
             if loaded.is_none()
                && let Some(cache) = &cache
@@ -171,18 +182,31 @@ pub fn refresh() {
       }
       LOADING.store(false, Ordering::Release);
    });
+   if let Err(err) = spawned {
+      log::warn!("badges: no thread to read the list: {err}");
+      LOADING.store(false, Ordering::Release);
+   }
 }
 
-/// The user whose profile `path` fetches, for `/users/{id}/profile`.
+/// The user whose profile `path` fetches, for `/users/{id}/profile`. `@me` is
+/// the signed-in account.
 #[must_use]
 pub fn profile_user(path: &str) -> Option<u64> {
    let path = path.split('?').next()?;
    let rest = path.strip_prefix("/users/")?;
    let (user, tail) = rest.split_once('/')?;
-   (tail == "profile").then(|| user_id(user)).flatten()
+   if tail != "profile" {
+      return None;
+   }
+   if user == "@me" {
+      return crate::account::current_user();
+   }
+   user_id(user)
 }
 
-/// The user whose badges go into the response to `method path`, if any.
+/// The user whose badges go into the response to `method path`, if any. While
+/// the list has not been read yet every profile is wanted, and [`inject`]
+/// decides once it has.
 #[must_use]
 pub fn wanted(method: &str, path: &str) -> Option<u64> {
    if method != "GET" || !ICONS_READY.load(Ordering::Acquire) {
@@ -192,17 +216,32 @@ pub fn wanted(method: &str, path: &str) -> Option<u64> {
    if lock(&FETCHED).is_none_or(|at| at.elapsed() >= REFRESH_EVERY) {
       refresh();
    }
-   lock(&BADGES)
-      .as_ref()
-      .is_some_and(|badges| badges.contains_key(&user))
-      .then_some(user)
+   match lock(&BADGES).as_ref() {
+      Some(badges) => badges.contains_key(&user).then_some(user),
+      None => Some(user),
+   }
+}
+
+/// The badges of `user`, waiting a few seconds for the list when it is still
+/// being read, as it is when a profile opens right after start.
+fn badges_of(user: u64) -> Option<Vec<Badge>> {
+   let deadline = Instant::now() + LIST_WAIT;
+   loop {
+      if let Some(badges) = lock(&BADGES).as_ref() {
+         return badges.get(&user).cloned();
+      }
+      if !LOADING.load(Ordering::Acquire) || Instant::now() >= deadline {
+         return None;
+      }
+      std::thread::sleep(Duration::from_millis(25));
+   }
 }
 
 /// `body` with `user`'s badges in front of the profile's own. Anything but a
 /// profile object comes back as it was.
 #[must_use]
 pub fn inject(user: u64, body: Vec<u8>) -> Vec<u8> {
-   let Some(ours) = lock(&BADGES).as_ref().and_then(|badges| badges.get(&user).cloned()) else {
+   let Some(ours) = badges_of(user) else {
       return body;
    };
    add(&ours, body)
@@ -260,6 +299,40 @@ mod tests {
       assert_eq!(badges.len(), 1);
       assert_eq!(badges[&123_456_789_012_345_678].len(), 1);
       assert!(parse(br#"{"schema":2,"users":{}}"#).is_err());
+   }
+
+   /// What the site's `/api/badges.json` really serves.
+   const SITE: &str = r#"{"schema":1,"users":{"1078973188718993418":[{"id":"4cord","description":"4Cord Geliştiricisi","icon":"4cord-7c62252c","link":"https://4cord.com/"}],"219652216095506433":[{"id":"4cord","description":"4Cord Geliştiricisi","icon":"4cord-7c62252c","link":"https://4cord.com/"}]}}"#;
+
+   #[test]
+   fn the_sites_own_list_parses_and_reaches_the_profile() {
+      let list = parse(SITE.as_bytes()).unwrap();
+      assert_eq!(list.len(), 2);
+      let ours = &list[&1_078_973_188_718_993_418];
+      assert_eq!(ours[0].icon, "4cord-7c62252c");
+      assert_eq!(ours[0].link.as_deref(), Some("https://4cord.com/"));
+      let profile = br#"{"user":{"id":"1078973188718993418"},"badges":[{"id":"premium","description":"Nitro","icon":"abc"}]}"#;
+      let out: serde_json::Value = serde_json::from_slice(&add(ours, profile.to_vec())).unwrap();
+      assert_eq!(out["badges"][0]["id"], "4cord-4cord");
+      // Discord builds `{base}/badge-icons/{icon}.png`, which the site serves.
+      assert_eq!(out["badges"][0]["icon"], "4cord-4cord-7c62252c");
+      assert_eq!(out["badges"][0]["description"], "4Cord Geliştiricisi");
+      assert_eq!(out["badges"][0]["link"], "https://4cord.com/");
+      assert_eq!(out["badges"][1]["id"], "premium");
+      assert_eq!(out["user"]["id"], "1078973188718993418");
+   }
+
+   #[test]
+   fn one_unreadable_badge_does_not_drop_the_list() {
+      let body = br#"{"schema":1,"users":{"123456789012345678":[
+         {"id":"dev"},
+         {"id":"ok","description":"Tamam","icon":"ok-12345678","link":null,"extra":1}
+      ]}}"#;
+      let list = parse(body).unwrap();
+      let badges = &list[&123_456_789_012_345_678];
+      assert_eq!(badges.len(), 1);
+      assert_eq!(badges[0].id, "ok");
+      assert_eq!(parse(br#"{"schema":1}"#).unwrap().len(), 0);
    }
 
    #[test]

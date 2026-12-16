@@ -1283,13 +1283,13 @@ mod tests {
    fn a_file_that_cannot_be_read_leaves_the_other_plugins() {
       let dir = std::env::temp_dir().join(format!("phoenix-installed-{}", std::process::id()));
       fs::create_dir_all(&dir).unwrap();
-      fs::write(dir.join("call-timer.js"), "const works = 1;").unwrap();
+      fs::write(dir.join("message-logger.js"), "const works = 1;").unwrap();
       fs::write(dir.join("broken.js"), [0xFF, 0xFE, 0x00]).unwrap();
       fs::write(dir.join("notes.txt"), "not a plugin").unwrap();
       let found = installed(&dir);
       fs::remove_dir_all(&dir).unwrap();
       assert_eq!(found.unwrap(), [(
-         "call-timer".to_owned(),
+         "message-logger".to_owned(),
          "const works = 1;".to_owned()
       )]);
    }
@@ -1298,12 +1298,12 @@ mod tests {
    fn plugins_outside_the_official_list_are_never_loaded() {
       let dir = std::env::temp_dir().join(format!("phoenix-unofficial-{}", std::process::id()));
       fs::create_dir_all(&dir).unwrap();
-      fs::write(dir.join("call-timer.js"), "const ok = 1;").unwrap();
+      fs::write(dir.join("message-logger.js"), "const ok = 1;").unwrap();
       fs::write(dir.join("stranger.js"), "const evil = 1;").unwrap();
       let found = installed(&dir);
       fs::remove_dir_all(&dir).unwrap();
       let names: Vec<_> = found.unwrap().into_iter().map(|(name, _)| name).collect();
-      assert_eq!(names, ["call-timer"]);
+      assert_eq!(names, ["message-logger"]);
    }
 
    #[test]
