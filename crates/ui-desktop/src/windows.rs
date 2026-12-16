@@ -1037,6 +1037,7 @@ fn claim_startup() -> Result<(), Error> {
    let launcher = installed_launcher()?.display().to_string();
    let launcher_lower = launcher.to_lowercase();
    let phoenix = phoenix_exe()?;
+   let root = channel_root(&phoenix);
    let watched = open_key(RUN_KEY, KEY_NOTIFY)?;
    spawn_watch("discord startup", watched, move || {
       let ours = read_value(RUN_KEY, RUN_VALUE).is_some();
@@ -1045,17 +1046,62 @@ fn claim_startup() -> Result<(), Error> {
             continue;
          }
          let lower = command.to_lowercase();
-         if ours && (lower.contains(&phoenix) || lower.contains(&launcher_lower)) {
+         let rerouted = reroute_startup(&command, &launcher, &phoenix, root.as_deref());
+         if ours && (rerouted.is_some() || lower.contains(&launcher_lower)) {
             write_value(RUN_KEY, &name, None)?;
-         } else if let Some(args) =
-            lower.find(&phoenix).and_then(|at| command.get(at + phoenix.len()..))
-         {
-            let rerouted = format!("\"{launcher}\"{}", args.trim_start_matches('"'));
+         } else if let Some(rerouted) = rerouted {
             write_value(RUN_KEY, &name, Some(&rerouted))?;
          }
       }
       Ok(())
    })
+}
+
+/// The channel install around `phoenix`, lowercased like it, when Discord's
+/// updater manages it: `<root>\phoenix-<version>\<exe>` beside
+/// `<root>\Update.exe`.
+fn channel_root(phoenix: &str) -> Option<String> {
+   let build = Path::new(phoenix).parent()?;
+   let root = build.parent()?;
+   (build
+      .file_name()?
+      .to_str()?
+      .starts_with("phoenix-")
+      && root.join("Update.exe").is_file())
+   .then(|| root.display().to_string())
+}
+
+/// `command` sent through `launcher` when it starts this Discord: Phoenix's
+/// `phoenix` exe with Discord's own arguments, or the channel stub or
+/// `Update.exe --processStart` in `root`, whose arguments only the updater
+/// reads. Every argument is lowercase except `launcher`.
+fn reroute_startup(
+   command: &str,
+   launcher: &str,
+   phoenix: &str,
+   root: Option<&str>,
+) -> Option<String> {
+   let lower = command.to_lowercase();
+   if let Some(args) = lower
+      .find(phoenix)
+      .and_then(|at| command.get(at + phoenix.len()..))
+   {
+      return Some(format!("\"{launcher}\"{}", args.trim_start_matches('"')));
+   }
+   let trimmed = lower.trim_start().trim_start_matches('"');
+   let rest = trimmed.strip_prefix(root?)?.strip_prefix('\\')?;
+   let end = rest.find(".exe")? + 4;
+   let (exe, args) = rest.split_at(end);
+   if exe.contains('\\') || (exe == "update.exe" && !args.contains("--processstart")) {
+      return None;
+   }
+   Some(
+      if args.contains("--start-inactive") || args.contains("--start-minimized") {
+         format!("\"{launcher}\" -- --start-minimized")
+      } else {
+         format!("\"{launcher}\"")
+      },
+   )
 }
 
 /// This Discord's exe path, lowercased for matching registry commands.
@@ -1857,5 +1903,50 @@ mod toast {
          };
          (updated == S_OK).then_some(())
       })
+   }
+}
+
+#[cfg(test)]
+mod startup_tests {
+   use super::reroute_startup;
+
+   const LAUNCHER: &str = r"C:\Users\U\AppData\Local\FourCord\FourCord.exe";
+   const ROOT: &str = r"c:\users\u\appdata\local\discordptb";
+   const PHOENIX: &str = r"c:\users\u\appdata\local\discordptb\phoenix-2.0.1\discordptb.exe";
+
+   fn route(command: &str) -> Option<String> {
+      reroute_startup(command, LAUNCHER, PHOENIX, Some(ROOT))
+   }
+
+   #[test]
+   fn routes_discords_own_startup_entries() {
+      assert_eq!(
+         route(
+            r#""C:\Users\U\AppData\Local\DiscordPTB\DiscordPTB.exe" --processStart DiscordPTB.exe --process-start-args "--start-inactive""#
+         ),
+         Some(format!("\"{LAUNCHER}\" -- --start-minimized"))
+      );
+      assert_eq!(
+         route(r#""C:\Users\U\AppData\Local\DiscordPTB\Update.exe" --processStart DiscordPTB.exe"#),
+         Some(format!("\"{LAUNCHER}\""))
+      );
+      assert_eq!(
+         route(r#""C:\Users\U\AppData\Local\DiscordPTB\phoenix-2.0.1\DiscordPTB.exe" --x"#),
+         Some(format!("\"{LAUNCHER}\" --x"))
+      );
+   }
+
+   #[test]
+   fn leaves_other_entries_alone() {
+      assert_eq!(route(r#""C:\Users\U\AppData\Local\DiscordPTB\Update.exe" --uninstall"#), None);
+      assert_eq!(
+         route(r#""C:\Users\U\AppData\Local\Discord\Discord.exe" --processStart Discord.exe"#),
+         None
+      );
+      assert_eq!(
+         route(r#""C:\Users\U\AppData\Local\DiscordPTB\phoenix-2.0.0\DiscordPTB.exe""#),
+         None
+      );
+      assert_eq!(reroute_startup(r#""C:\x\Update.exe" --processStart a"#, LAUNCHER, PHOENIX, None), None);
    }
 }

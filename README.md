@@ -49,11 +49,13 @@ kaldırdığında Discord eskisi gibi çalışmaya devam eder.
    [son sürümden](https://github.com/onlyfourhundredthree/FourCord/releases/latest)
    `FourCord.exe`'yi indir.
 2. Discord'u kapat ve `FourCord.exe`'yi çalıştır.
-3. Açılan pencerede **Kur**'a bas. Discord kurulu değilse 4Cord doğru sürümü kendisi indirir.
-4. Discord'u masaüstündeki **FourCord** kısayolundan aç. Ayarlarda en üstte
-   **4Cord Ayarları** bölümünü göreceksin.
+3. Açılan pencerede Discord'unu (Stable, PTB veya Canary) seç ve **Kur**'a bas. Discord kurulu
+   değilse 4Cord doğru sürümü kendisi indirir.
+4. Discord'u her zamanki gibi aç. Kendi kısayolundan, görev çubuğundan ya da Windows açılışında
+   başlasa da 4Cord'la birlikte gelir. Ayarlarda en üstte **4Cord Ayarları** bölümünü göreceksin.
 
-Kaldırmak için `FourCord.exe`'yi tekrar çalıştırıp **Kaldır**'a bas.
+Kaldırmak için `FourCord.exe`'yi tekrar çalıştırıp **Kaldır**'a bas. Discord'un kısayolları ve
+açılış kaydı eski haline döner.
 
 > [!IMPORTANT]
 > **Türkiye'den kullanıyorsan:** Discord erişim engeli nedeniyle SplitWire, WireSock,
@@ -129,8 +131,8 @@ bölümünden test edilmiş sürüme dönebilir veya 4Cord güncellemesini bekle
 <details>
 <summary><b>Discord açılmıyor, ne yapayım?</b></summary>
 
-Discord'u başlat menüsündeki kendi kısayolundan aç; o kısayol 4Cord olmadan açılır. Sorun
-devam ederse `FourCord.exe` ile **Kaldır**'a basıp tekrar kur ve
+`FourCord.exe`'yi çalıştırıp **Onar**'a bas. Düzelmezse **Kaldır**'a bas; Discord 4Cord'suz
+eski haline döner. Sorun devam ederse
 [destek sunucumuza](https://discord.gg/403) yaz.
 </details>
 

@@ -44,6 +44,7 @@
 #[cfg(windows)] mod install;
 #[cfg(any(windows, test))] mod loaders;
 #[cfg(windows)] mod shortcuts;
+#[cfg(windows)] mod startup;
 #[cfg(any(windows, test))] mod version_info;
 
 #[cfg(windows)]
@@ -934,7 +935,8 @@ mod windows {
       save_app(home, app);
       install(local, home, app, true, wanted)?;
       Ok(format!(
-         "4Cord, {} için {} konumuna kuruldu. Discord'u 4Cord kısayolundan açın.",
+         "4Cord, {} için {} konumuna kuruldu. Discord artık kısayolundan da, Windows \
+          açılışında da 4Cord ile başlar.",
          channel_label(app),
          home.display()
       ))
@@ -2050,8 +2052,10 @@ mod windows {
       }
       // Discord's own shortcuts start it at the access gate while this fails.
       // Routed shortcuts start the saved install, so only its are routed.
+      // Its start-at-login entry too, so login starts Discord with FourCord.
       if saved_app(home).as_deref() == Some(app) {
          let _ = crate::shortcuts::route(app, &launcher);
+         crate::startup::route(app, &launcher);
       }
       let dll = home.join("FourCord.dll");
       let auto = auto_update(local, app);
@@ -2319,6 +2323,7 @@ mod windows {
          .or_else(|| saved_app(home))
          .unwrap_or_else(|| default_app(local));
       let _ = crate::shortcuts::sync(&app, &home.join("FourCord.exe"), true);
+      crate::startup::restore(&app, &home.join("FourCord.exe"));
       // SAFETY: both strings are NUL-terminated and outlive the call. A
       // value that isn't there is not an error worth reporting.
       unsafe {

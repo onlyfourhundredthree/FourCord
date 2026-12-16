@@ -20,7 +20,7 @@ use std::{
 /// Phoenix's executable names before `discord-packaging.json` named it.
 /// Package 2.0.2 renamed build 2498's `Discord.exe` to
 /// `DiscordDevelopment.exe`.
-const CLIENTS: [&str; 4] = [
+pub const CLIENTS: [&str; 4] = [
    "Discord.exe",
    "DiscordDevelopment.exe",
    "DiscordCanary.exe",

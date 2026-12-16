@@ -67,7 +67,8 @@ struct ShellLink {
       unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
    _ids:            [usize; 3],
    set_description: SetText,
-   _working_dir:    [usize; 3],
+   _working_dir:    [usize; 2],
+   get_arguments:   unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32,
    set_arguments:   SetText,
    _hotkey_show:    [usize; 4],
    get_icon:        unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> i32,
@@ -234,8 +235,11 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
       }
       init_com()?;
       // Back to Discord, since the launcher they start is about to go.
+      let (target, args) = crate::startup::discord_target(app);
       for lnk in discord_links()? {
-         let _ = retarget(&lnk, |path| same_path(path, launcher), &icon);
+         let _ = retarget(&lnk, |path, _| {
+            same_path(path, launcher).then(|| (target.clone(), args.clone()))
+         });
       }
       return Ok(());
    }
@@ -254,8 +258,17 @@ pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
    init_com()?;
    // Every shortcut in these folders is read, so one that fails to load
    // leaves the rest to be routed.
+   // A channel's shortcuts start its stub with `--processStart`, which only
+   // the updater reads, so those arguments go.
    for lnk in discord_links()? {
-      let _ = retarget(&lnk, |path| crate::discord::is_client(app, path), launcher);
+      let _ = retarget(&lnk, |path, args| {
+         crate::startup::starts(app, path, args).map(|start| {
+            (
+               launcher.to_owned(),
+               crate::startup::launcher_args(start, args),
+            )
+         })
+      });
    }
    // A Discord update that renames its executable deletes the old one, which
    // these shortcuts took their icon from.
@@ -277,13 +290,23 @@ fn init_com() -> misstep::Result<()> {
    )
 }
 
-/// Every shortcut in the Start Menu, on the Desktop and pinned to the taskbar.
+/// Every shortcut in the Start Menu and its folders (Discord's setup puts its
+/// own in `Discord Inc`), on the Desktop and pinned to the taskbar.
 fn links() -> misstep::Result<Vec<PathBuf>> {
-   let folders = [
-      known_folder(&FOLDER_PROGRAMS)?,
+   let programs = known_folder(&FOLDER_PROGRAMS)?;
+   let mut folders = vec![
       known_folder(&FOLDER_DESKTOP)?,
       known_folder(&FOLDER_USER_PINNED)?.join("TaskBar"),
    ];
+   folders.extend(
+      fs::read_dir(&programs)
+         .into_iter()
+         .flatten()
+         .filter_map(Result::ok)
+         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+         .map(|entry| entry.path()),
+   );
+   folders.push(programs);
    Ok(folders
       .iter()
       .filter_map(|folder| fs::read_dir(folder).ok())
@@ -316,6 +339,7 @@ struct Shortcut {
    link:   Com,
    file:   Com,
    target: PathBuf,
+   args:   String,
    icon:   PathBuf,
 }
 
@@ -359,8 +383,16 @@ impl Shortcut {
          },
          "GetIconLocation",
       )?;
+      // INFOTIPSIZE, the longest arguments a shortcut keeps.
+      let mut args = [0u16; 1024];
+      // SAFETY: a live `IShellLinkW` and a buffer of the length passed.
+      check(
+         unsafe { (shell.get_arguments)(link.0, args.as_mut_ptr(), 1024) },
+         "GetArguments",
+      )?;
       Ok(Self {
          target: OsString::from_wide(until_nul(&target)).into(),
+         args: String::from_utf16_lossy(until_nul(&args)),
          icon: OsString::from_wide(until_nul(&icon)).into(),
          link,
          file,
@@ -373,6 +405,15 @@ impl Shortcut {
       check(
          unsafe { (self.link.vtable::<ShellLink>().set_path)(self.link.0, target.as_ptr()) },
          "SetPath",
+      )
+   }
+
+   fn set_arguments(&self, args: &str) -> misstep::Result<()> {
+      let args = wide(args);
+      // SAFETY: a live `IShellLinkW` and a NUL-terminated string.
+      check(
+         unsafe { (self.link.vtable::<ShellLink>().set_arguments)(self.link.0, args.as_ptr()) },
+         "SetArguments",
       )
    }
 
@@ -394,18 +435,21 @@ impl Shortcut {
    }
 }
 
-/// Points `shortcut` at `target` when `matches` its target, keeping the icon
-/// it showed.
+/// Points `shortcut` at the target and arguments `to` gives for its own,
+/// keeping the icon it showed.
 fn retarget(
    shortcut: &Path,
-   matches: impl Fn(&Path) -> bool,
-   target: &Path,
+   to: impl Fn(&Path, &str) -> Option<(PathBuf, String)>,
 ) -> misstep::Result<()> {
    let shortcut = Shortcut::load(shortcut)?;
-   if !matches(&shortcut.target) {
+   let Some((target, args)) = to(&shortcut.target, &shortcut.args) else {
+      return Ok(());
+   };
+   if same_path(&target, &shortcut.target) && args == shortcut.args {
       return Ok(());
    }
-   shortcut.set_target(target)?;
+   shortcut.set_target(&target)?;
+   shortcut.set_arguments(&args)?;
    // Without an icon of its own a shortcut shows its target's.
    if shortcut.icon.as_os_str().is_empty() {
       shortcut.set_icon(&shortcut.target)?;
