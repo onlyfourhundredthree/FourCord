@@ -47,6 +47,7 @@ pub mod capabilities;
 pub mod codecs;
 pub mod community;
 pub mod drafts;
+pub mod i18n;
 pub mod console;
 pub mod debug;
 pub mod discord;

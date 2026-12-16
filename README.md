@@ -1,88 +1,144 @@
 <p align="center">
-  <img src="assets/logo-readme.png" alt="4Cord" width="256" height="256">
+  <img src="assets/logo-readme.png" alt="4Cord" width="200" height="200">
 </p>
 
 <h1 align="center">4Cord</h1>
 
-<p align="center">Discord Phoenix için Türkçe istemci değiştirme ve eklenti çalışma zamanı.</p>
+<p align="center">
+  <b>Discord'un yeni masaüstü uygulaması için eklentiler, temalar ve daha fazlası.</b><br>
+  Tamamen Türkçe. Kurulumu tek tık.
+</p>
 
-4Cord, **Discord Phoenix** (Discord'un Rust/GPUI tabanlı yeni masaüstü istemcisi) için
-Windows üzerinde çalışan bir istemci değiştirme ve eklenti çalışma zamanıdır. Proje,
-[`sunbird-tools/sunbird`](https://github.com/sunbird-tools/sunbird) projesinin bir **fork**'udur.
+<p align="center">
+  <a href="https://github.com/onlyfourhundredthree/FourCord/releases/latest"><img alt="Son sürüm" src="https://img.shields.io/github/v/release/onlyfourhundredthree/FourCord?label=s%C3%BCr%C3%BCm&color=5865F2"></a>
+  <a href="https://github.com/onlyfourhundredthree/FourCord/actions/workflows/build-desktop.yml"><img alt="Derleme" src="https://img.shields.io/github/actions/workflow/status/onlyfourhundredthree/FourCord/build-desktop.yml?branch=main&label=derleme"></a>
+  <a href="LICENSE"><img alt="Lisans" src="https://img.shields.io/badge/lisans-EUPL--1.2-23A55A"></a>
+  <a href="https://4cord.com"><img alt="Site" src="https://img.shields.io/badge/site-4cord.com-F0B232"></a>
+</p>
 
-## sunbird'den farkları
+<p align="center">
+  <a href="https://4cord.com"><b>İndir</b></a> ·
+  <a href="https://4cord.com/eklentiler"><b>Eklentiler</b></a> ·
+  <a href="https://4cord.com/gelistirici"><b>Eklenti Yaz</b></a> ·
+  <a href="https://discord.gg/403"><b>Destek</b></a>
+</p>
 
-4Cord, sunbird'ün Phoenix enjeksiyon ve çalışma zamanı mimarisini temel alır; bunun
-üzerine şu değişiklikler eklenmiştir:
+---
 
-- **Yeniden markalama**: launcher, DLL, pencere başlıkları, günlükler ve tüm kullanıcı
-  arayüzü "4Cord" adı altında yeniden markalanmıştır.
-- **Tamamen Türkçe arayüz**: ayarlar sayfaları, bildirimler, kurulum/güncelleme
-  diyalogları ve geliştirici araçları (konsol, ağ, olaylar, öğe denetçisi) dahil
-  kullanıcıya görünen tüm metinler Türkçeye çevrilmiştir.
-- **Ayarlar sekmesi konumu**: "4Cord Ayarları" kategorisi, Discord'un Kullanıcı
-  Ayarları kenar çubuğunun **en üstünde** görünür, diğer tüm kategorilerin önünde.
-- **Sadece GitHub Actions ile derleme**: kullanıcı makinesine Rust, Python veya başka
-  bir derleme aracı kurulması gerekmez; tüm derleme ve testler CI üzerinde çalışır.
+## Nedir?
 
-Alttaki enjeksiyon, sinyal tarama (sigscan) ve çalışma zamanı mimarisi sunbird'den
-değiştirilmeden miras alınmıştır.
+4Cord, Discord'un Rust ile yazılmış yeni masaüstü uygulamasına (Discord Phoenix) bağlanıp
+ona eklenti, tema ve ayar desteği kazandırır. Discord'un kendi dosyalarına dokunmaz:
+kaldırdığında Discord eskisi gibi çalışmaya devam eder.
 
 ## Özellikler
 
-- **Eklenti sistemi**: Vencord'daki gibi sabit bir resmi eklenti listesi. Her eklenti
-  tek tıkla açılıp kapatılır ve ayarlanır; ilk açılışta GitHub'dan indirilir, sonra
-  otomatik güncellenir. 4Cord listede olmayan hiçbir eklentiyi yüklemez.
-- **Topluluk eklentileri**: herkes Eklentiler sekmesindeki **+ Yeni Eklenti Oluştur** ile
-  kendi eklentisini yazar, dener ve **Gönder** ile 4Cord sitesine incelemeye yollar.
-  4Cord ekibi kodu yönetim panelinde onaylar veya reddeder; onaylananlar "Topluluk
-  Eklentileri" altında görünür. Her dosya onaylanan SHA-256 ile doğrulanır, kullanıcı ilk
-  açılışta eklentinin izinlerini onaylar. Site: <https://4cord.com>.
-- **Temalar**: dosya tabanlı temalar, özelleştirilebilir parametreler ve canlı önizleme.
-- **Yerleşik geliştirici araçları**: konsol, Discord'un kendi API isteklerini izleyen bir
-  ağ sekmesi, gateway/HTTP/native olaylarını gösteren bir olaylar sekmesi ve arayüz
-  öğelerinin kimliklerini kaydeden bir öğe denetçisi.
-- **Güncelleyici**: hem 4Cord'un yükleyici/çalışma zamanı sürümü hem de eklentiler
-  için üzerinden geçen (over-the-air) güncelleme kontrolü.
-- **Discord Phoenix sürüm uyumluluğu**: yüklü Discord Phoenix sürümü test edilen
-  sürümden farklıysa uyarır ve destekleniyorsa doğru sürümü indirip kurabilir. Discord'un
-  daha yeni bir Phoenix sürümü yayınladığında bildirim gösterir; Phoenix kendini
-  güncelledikten sonra bazı 4Cord yamaları yeni sürüme uymuyorsa bunu söyler.
-- **Yedekle / Geri Yükle**: 4Cord ayarlarını, eklenti listesini ve ayarlarını, tema
-  seçimini ve özel temaları tek bir JSON dosyasına aktarır; geri yüklemeden önce dosyayı
-  doğrular ve mevcut ayarları otomatik yedekler.
-- **Phoenix izleme (geliştirici için)**: [`phoenix-watch`](.github/workflows/phoenix-watch.yml)
-  iş akışı 6 saatte bir Discord'un Phoenix sürümlerine bakar; yeni sürümde sigscan'i
-  çalıştırıp "Yeni Phoenix sürümü: vX - imzalar: uyumlu/uyumsuz" başlıklı bir issue açar.
+| | |
+|---|---|
+| 🧩 **Eklentiler** | 4Cord'un kendi eklentileri tek tıkla açılıp kapatılır ve ayarlanır. Bir eklenti ancak sen açtığında indirilir, sonra kendiliğinden güncel kalır. |
+| 🌍 **Topluluk eklentileri** | Ekibimizin tek tek incelediği eklentiler. Her dosya onaylanan sürümle birebir doğrulanır; açmadan önce eklentinin neye eriştiğini görür ve onaylarsın. |
+| ✍️ **Kendi eklentini yaz** | Eklentiler sekmesinde **+ Yeni Eklenti Oluştur**'a bas, kodunu yaz, kendi Discord'unda dene ve **Gönder** ile incelemeye yolla. |
+| 🎨 **Temalar** | Hazır temalar, renk ve yazı tipi ayarları, canlı önizleme. Kendi temanı dosyadan veya bağlantıdan içe aktar. |
+| 🔄 **Otomatik güncelleme** | 4Cord ve eklentileri arka planda güncellenir. Discord yeni bir sürüm çıkardığında uyumluluğu kontrol eder ve seni uyarır. |
+| 💾 **Yedekle ve geri yükle** | Tüm ayarlarını, eklentilerini ve temalarını tek bir dosyaya al, başka bir bilgisayara taşı. |
+| 🛠️ **Geliştirici araçları** | Konsol, Discord'un isteklerini izleyen ağ sekmesi, olay günlüğü ve arayüz denetçisi. |
 
 ## Kurulum
 
-1. [**GitHub Actions**](../../actions/workflows/build-desktop.yml) sayfasından en son
-   başarılı `build-desktop` çalışmasının `FourCord-windows-x86_64` artifact'ini indirin.
-2. `FourCord.exe` ve `FourCord.dll` dosyalarını aynı klasöre çıkarın.
-3. `FourCord.exe`'yi çalıştırın — yanındaki `FourCord.dll`'i bulup doğrudan Discord
-   Phoenix'e enjekte eder ve gerekirse Discord Phoenix'in kurulumunu kendisi yönetir.
+1. **[4cord.com](https://4cord.com)** adresinden veya
+   [son sürümden](https://github.com/onlyfourhundredthree/FourCord/releases/latest)
+   `FourCord.exe`'yi indir.
+2. Discord'u kapat ve `FourCord.exe`'yi çalıştır.
+3. Açılan pencerede **Kur**'a bas. Discord kurulu değilse 4Cord doğru sürümü kendisi indirir.
+4. Discord'u masaüstündeki **FourCord** kısayolundan aç. Ayarlarda en üstte
+   **4Cord Ayarları** bölümünü göreceksin.
 
-Kurulum ve derleme tamamen CI üzerinden yapılır: bilgisayarınıza Rust, Python ya da
-başka bir derleme aracı kurmanıza gerek yoktur.
+Kaldırmak için `FourCord.exe`'yi tekrar çalıştırıp **Kaldır**'a bas.
 
-## Derleme (GitHub Actions)
+> [!IMPORTANT]
+> **Türkiye'den kullanıyorsan:** Discord erişim engeli nedeniyle SplitWire, WireSock,
+> GoodbyeDPI veya benzeri bir araç kullanıyorsan, Discord'un yanında **`FourCord.exe`'yi de**
+> izin verilen uygulamalar listesine ekle. Yoksa 4Cord, Discord'u ve güncellemelerini
+> indiremez.
 
-Derleme ve birim testleri [`.github/workflows/build-desktop.yml`](.github/workflows/build-desktop.yml)
-üzerinden `windows-latest` çalıştırıcısında otomatik olarak çalışır:
+**Gereksinimler:** Windows 10 veya 11 (64 bit).
+
+## Eklenti yazmak
+
+4Cord eklentileri tek bir JavaScript dosyasıdır ve 4Cord'un içinden yazılır:
+
+1. **4Cord Ayarları → Eklentiler → + Yeni Eklenti Oluştur**
+2. Eklentine bir kimlik ver (`mesaj-sayaci` gibi), açılan düzenleyicide kodunu yaz.
+3. **Taslaklarım** bölümünde açıp kapatarak dene.
+4. Hazır olunca **Gönder**. Onaylanırsa herkesin listesinde görünür.
+
+```js
+// @name Merhaba
+// @description Açıldığında günlüğe selam yazar.
+// @version 1.0.0
+
+phoenix.log.info("Merhaba 4Cord!");
+```
+
+Tüm API ve kurallar için **[Eklenti Yazma Rehberi](https://4cord.com/gelistirici)**'ne bak.
+Tam tanımlar [`crates/runtime/phoenix.d.ts`](crates/runtime/phoenix.d.ts) dosyasında.
+
+## Geliştirme
+
+Her şey GitHub Actions'ta derlenir ve test edilir; kullanmak için bilgisayarına hiçbir
+geliştirme aracı kurman gerekmez. Kendin derlemek istersen:
 
 ```sh
 cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop
 cargo build --release -p phoenix-loader -p phoenix-inject -p sigscan
 ```
 
-Çıktılar:
-- `FourCord.exe` — Windows launcher ve enjektör
-- `FourCord.dll` — Enjekte edilen çalışma zamanı kütüphanesi
-- `sigscan.exe` — Discord Phoenix için ikili imza tarayıcı
+| Çıktı | Ne işe yarar |
+|---|---|
+| `FourCord.exe` | Kurulum ve başlatıcı |
+| `FourCord.dll` | Discord'a yüklenen 4Cord çalışma zamanı |
+| `sigscan.exe` | Yeni Discord sürümlerinde uyumluluğu kontrol eden araç |
 
-## Lisans ve atıf
+```
+crates/inject           Kurulum penceresi ve başlatıcı (FourCord.exe)
+crates/loader           Discord'a yüklenen kütüphane (FourCord.dll)
+crates/runtime          Eklenti çalışma zamanı, güncelleyici, topluluk eklentileri
+crates/runtime-desktop  4Cord Ayarları arayüzü ve masaüstü entegrasyonu
+official-plugins/       4Cord'un kendi eklentileri
+```
 
-Bu proje [`sunbird-tools/sunbird`](https://github.com/sunbird-tools/sunbird)'ün bir
-fork'udur; orijinal projenin emeğine ve mimarisine atıfta bulunur. [EUPL-1.2](LICENSE)
-lisansı altında dağıtılmaktadır. Discord ile bir bağlantısı veya ortaklığı yoktur.
+Site ve topluluk eklentilerinin yönetim paneli ayrı bir depoda (`FourCord-Web`) bulunur.
+
+## Sık sorulanlar
+
+<details>
+<summary><b>Hesabım kapatılır mı?</b></summary>
+
+İstemci değiştirmek Discord'un kullanım koşullarına aykırıdır. Bu tür araçlar yüzünden
+toplu hesap kapatma bilinmiyor, ama sorumluluk sana aittir.
+</details>
+
+<details>
+<summary><b>Discord güncellendi, bazı özellikler çalışmıyor.</b></summary>
+
+4Cord her Discord sürümüyle test edilir. Test edilmemiş bir sürüme geçildiyse 4Cord seni
+uyarır ve uymayan özellikleri güvenli şekilde kapatır. **4Cord Ayarları → Güncelleyici**
+bölümünden test edilmiş sürüme dönebilir veya 4Cord güncellemesini bekleyebilirsin.
+</details>
+
+<details>
+<summary><b>Discord açılmıyor, ne yapayım?</b></summary>
+
+Discord'u başlat menüsündeki kendi kısayolundan aç; o kısayol 4Cord olmadan açılır. Sorun
+devam ederse `FourCord.exe` ile **Kaldır**'a basıp tekrar kur ve
+[destek sunucumuza](https://discord.gg/403) yaz.
+</details>
+
+---
+
+<p align="center">
+  <img src="assets/icon-256.png" alt="" width="48" height="48"><br>
+  <sub>4Cord, Discord ile bağlantılı değildir. <a href="LICENSE">EUPL-1.2</a> lisansıyla dağıtılır.</sub>
+</p>
+
+> **Not:** 4Cord, [sunbird](https://github.com/sunbird-tools/sunbird) projesi temel alınarak geliştirilmiştir.

@@ -82,9 +82,9 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
       .filter(|plugin| crate::official::find(&plugin.name).is_some() && plugin.state.is_on())
       .count();
    let counts = if total == 0 {
-      format!("v{RELEASE} · Henüz eklenti yüklü değil")
+      phoenix_runtime::i18n::tf("v{} · Henüz eklenti yüklü değil", &[&RELEASE])
    } else {
-      format!("v{RELEASE} · {enabled} / {total} eklenti aktif")
+      phoenix_runtime::i18n::tf("v{} · {} / {} eklenti aktif", &[&RELEASE, &enabled, &total])
    };
 
    let mut hero = b.card(10.0, 18.0, 12.0, 0.24);
@@ -108,7 +108,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-header-reload",
-      "Tümünü Yenile",
+      phoenix_runtime::i18n::t("Tümünü Yenile"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::ReloadAll,
@@ -116,7 +116,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-header-devtools",
-      "Geliştirici Araçları",
+      phoenix_runtime::i18n::t("Geliştirici Araçları"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::OpenDevTools,

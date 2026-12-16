@@ -85,6 +85,15 @@ def main() -> int:
     )
     (args.out / "discord.json").write_text("{}\n", encoding="utf-8")
 
+    # There is no separate prerelease branch yet, so the prerelease channel
+    # serves the same build. Without this, an install switched to it in the
+    # Updater tab (or `--channel prerelease`) would find no version.json.
+    prerelease = args.out / "prerelease"
+    prerelease.mkdir()
+    shutil.copytree(plugins_out, prerelease / "plugins")
+    shutil.copy2(args.out / "version.json", prerelease / "version.json")
+    shutil.copy2(args.out / "discord.json", prerelease / "discord.json")
+
     print(f"Published 4Cord loader {loader_version} with {len(js_plugins)} official plugins.")
     return 0
 

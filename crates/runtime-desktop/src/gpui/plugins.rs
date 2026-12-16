@@ -1,7 +1,13 @@
 //! The Plugins tab: one toolbar for search, install and bulk actions, then an
 //! equal-height card grid.
 
-use phoenix_runtime::PluginInfo;
+use phoenix_runtime::{
+   PluginInfo,
+   i18n::{
+      t,
+      tf,
+   },
+};
 
 use super::{
    Action,
@@ -89,7 +95,7 @@ pub(super) fn render_tab(
       .collect();
    let root = b.push_div(
       root,
-      grid(b, "Eklentiler", cards, "Mevcut filtrelere uyan eklenti yok."),
+      grid(b, t("Eklentiler"), cards, t("Mevcut filtrelere uyan eklenti yok.")),
    );
 
    if phoenix_runtime::community::status() == phoenix_runtime::community::Status::Idle {
@@ -115,7 +121,7 @@ pub(super) fn render_tab(
                   .iter()
                   .map(|permission| phoenix_runtime::community::turkish(*permission))
                   .collect();
-               desc.push_str(" · İzinler: ");
+               desc.push_str(t(" · İzinler: "));
                desc.push_str(&names.join(", "));
             }
             plugin_card(
@@ -123,7 +129,7 @@ pub(super) fn render_tab(
                &entry.id,
                &entry.name,
                &desc,
-               &format!("Topluluk · {} · v{}", entry.author, entry.version),
+               &tf("Topluluk · {} · v{}", &[&entry.author, &entry.version]),
                COMMUNITY,
                info,
             )
@@ -132,17 +138,17 @@ pub(super) fn render_tab(
       .collect();
    let empty = match phoenix_runtime::community::status() {
       phoenix_runtime::community::Status::Failed(err) if entries.is_empty() => {
-         format!("Topluluk listesi alınamadı: {err}")
+         tf("Topluluk listesi alınamadı: {}", &[&err])
       },
       phoenix_runtime::community::Status::Loading | phoenix_runtime::community::Status::Idle
          if entries.is_empty() =>
       {
-         "Topluluk eklentileri yükleniyor...".to_owned()
+         t("Topluluk eklentileri yükleniyor...").to_owned()
       },
-      _ if entries.is_empty() => "Henüz onaylı topluluk eklentisi yok.".to_owned(),
-      _ => "Mevcut filtrelere uyan topluluk eklentisi yok.".to_owned(),
+      _ if entries.is_empty() => t("Henüz onaylı topluluk eklentisi yok.").to_owned(),
+      _ => t("Mevcut filtrelere uyan topluluk eklentisi yok.").to_owned(),
    };
-   let root = b.push_div(root, grid(b, "Topluluk Eklentileri", community, &empty));
+   let root = b.push_div(root, grid(b, t("Topluluk Eklentileri"), community, &empty));
 
    // The plugins the user writes here, tried on this machine and sent for
    // review from their cards.
@@ -162,9 +168,9 @@ pub(super) fn render_tab(
       root,
       grid(
          b,
-         "Taslaklarım",
+         t("Taslaklarım"),
          own_drafts,
-         "Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas.",
+         t("Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas."),
       ),
    );
 
@@ -188,7 +194,7 @@ pub(super) fn render_tab(
             &plugin.name,
             &plugin.name,
             plugin.header.description.as_deref().unwrap_or_default(),
-            "Geliştirici · onaylanmamış",
+            t("Geliştirici · onaylanmamış"),
             BROKEN,
             Some(plugin),
          )
@@ -198,9 +204,9 @@ pub(super) fn render_tab(
       root,
       grid(
          b,
-         "Geliştirici Eklentileri",
+         t("Geliştirici Eklentileri"),
          own,
-         "Denemek istediğin .js dosyasını eklentiler klasörüne koy ve Tümünü Yenile'ye bas.",
+         t("Denemek istediğin .js dosyasını eklentiler klasörüne koy ve Tümünü Yenile'ye bas."),
       ),
    )
 }
@@ -230,14 +236,14 @@ fn plugin_card(
       .and_then(|plugin| plugin.state.error())
       .and_then(|err| err.lines().next())
    {
-      desc.push_str(" · Hata: ");
+      desc.push_str(t(" · Hata: "));
       desc.push_str(err);
    }
    let broken = info.is_some_and(|plugin| {
       plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty()
    });
    let badge = if broken {
-      b.chip("Bu Discord sürümünde çalışmıyor", BROKEN, 0.14)
+      b.chip(t("Bu Discord sürümünde çalışmıyor"), BROKEN, 0.14)
    } else {
       b.chip(tag, tint, 0.12)
    };
@@ -277,7 +283,7 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
       .and_then(|plugin| plugin.state.error())
       .and_then(|err| err.lines().next())
    {
-      desc.push_str(" · Hata: ");
+      desc.push_str(t(" · Hata: "));
       desc.push_str(err);
    }
    let (review, rejected) = crate::drafts::review_line(id);
@@ -291,7 +297,7 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
    buttons = b.push_button(
       buttons,
       &format!("fourcord-draft-edit-{id}"),
-      "Kodu Düzenle",
+      t("Kodu Düzenle"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::EditPluginCode(id.to_owned()),
@@ -299,7 +305,7 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
    buttons = b.push_button(
       buttons,
       &format!("fourcord-draft-submit-{id}"),
-      "Gönder",
+      t("Gönder"),
       BtnVariant::Primary,
       BtnSize::Small,
       Action::SubmitDraft(id.to_owned()),
@@ -307,7 +313,7 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
    buttons = b.push_button(
       buttons,
       &format!("fourcord-draft-delete-{id}"),
-      "Sil",
+      t("Sil"),
       BtnVariant::Critical,
       BtnSize::Small,
       Action::DeleteDraft(id.to_owned()),
@@ -344,7 +350,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-draft-new",
-      "+ Yeni Eklenti Oluştur",
+      t("+ Yeni Eklenti Oluştur"),
       BtnVariant::Primary,
       BtnSize::Small,
       Action::NewDraft,
@@ -352,7 +358,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-community-refresh",
-      "Topluluk Listesini Yenile",
+      t("Topluluk Listesini Yenile"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::RefreshCommunity,
@@ -361,7 +367,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
       actions = b.push_button(
          actions,
          "fourcord-plugins-folder",
-         "Klasörü Aç",
+         t("Klasörü Aç"),
          BtnVariant::Secondary,
          BtnSize::Small,
          Action::OpenPluginsFolder,
@@ -370,7 +376,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-bulk-enable",
-      "Tümünü Aç",
+      t("Tümünü Aç"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(true),
@@ -378,7 +384,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "fourcord-bulk-disable",
-      "Tümünü Kapat",
+      t("Tümünü Kapat"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(false),
@@ -431,7 +437,7 @@ pub(super) fn grid(b: &Builder, title: &str, cards: Vec<RawDiv>, empty: &str) ->
    }
    if cards.is_empty() {
       let mut message = b.card(8.0, 16.0, 8.0, 0.18);
-      message = b.push_div(message, b.text_block("Burada bir şey yok", empty));
+      message = b.push_div(message, b.text_block(t("Burada bir şey yok"), empty));
       return b.push_div(body, message);
    }
    let mut rows = b.v_stack(12.0);

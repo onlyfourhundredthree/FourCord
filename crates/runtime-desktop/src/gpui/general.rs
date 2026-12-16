@@ -5,9 +5,15 @@ use std::sync::{
    OnceLock,
 };
 
-use phoenix_runtime::update::{
-   self,
-   Channel,
+use phoenix_runtime::{
+   i18n::{
+      t,
+      tf,
+   },
+   update::{
+      self,
+      Channel,
+   },
 };
 
 use super::{
@@ -38,11 +44,38 @@ const SUPPORT_LOGO: &str =
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, support_card(b));
-   root = heading(b, root, "Geliştirici");
+   root = heading(b, root, t("Dil"));
+   root = b.push_div(root, language_card(b));
+   root = heading(b, root, t("Geliştirici"));
    root = b.push_div(root, developer_card(b));
-   root = heading(b, root, "Başlangıç");
+   root = heading(b, root, t("Başlangıç"));
    root = b.push_div(root, startup_card(b));
    root
+}
+
+/// The interface language, switched with one button to the other language.
+fn language_card(b: &Builder) -> RawDiv {
+   use phoenix_runtime::i18n::Language;
+
+   let current = phoenix_runtime::i18n::current();
+   let other = match current {
+      Language::Turkish => Language::English,
+      Language::English => Language::Turkish,
+   };
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.action_row(
+         "fourcord-language",
+         &format!("{} · {}", t("Arayüz Dili"), current.label()),
+         t("4Cord ayarlarının dili. Henüz çevrilmemiş metinler Türkçe görünür."),
+         other.label(),
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::SetLanguage(other),
+      ),
+   );
+   card
 }
 
 /// A banner above every other card, pointing to FourCord's own Discord
@@ -50,10 +83,10 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
 fn support_card(b: &Builder) -> RawDiv {
    let row = b.action_row(
       "fourcord-support-project",
-      "Projeyi Destekle",
-      "4Cord'u discord.gg/403 sunucusunda destekleyebilir, geri bildirim ve öneride \
-       bulunabilirsin.",
-      "Sunucuya Katıl",
+      t("Projeyi Destekle"),
+      t("4Cord'u discord.gg/403 sunucusunda destekleyebilir, geri bildirim ve öneride \
+         bulunabilirsin."),
+      t("Sunucuya Katıl"),
       BtnVariant::Primary,
       BtnSize::Medium,
       Action::SupportProject,
@@ -85,8 +118,8 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "fourcord-staff-unlock",
-         "Yetkili Kilidini Aç (Staff Unlock)",
-         Some("Discord yetkili ayarlarını, deneysel özellikleri ve dahili geliştirici menülerini açar."),
+         t("Yetkili Kilidini Aç (Staff Unlock)"),
+         Some(t("Discord yetkili ayarlarını, deneysel özellikleri ve dahili geliştirici menülerini açar.")),
          phoenix_runtime::staff_enabled(),
          Action::ToggleStaff,
       ),
@@ -96,11 +129,11 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "fourcord-developer-mode",
-         "Geliştirici Modu",
-         Some(
+         t("Geliştirici Modu"),
+         Some(t(
             "Manifestlerden herhangi bir Windows Discord sürümü yükleme gibi desteklenmeyen \
              seçenekleri açar. Bu mod açıkken destek verilmez.",
-         ),
+         )),
          crate::config::load().developer_mode,
          Action::ToggleDeveloperMode,
       ),
@@ -110,12 +143,12 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "fourcord-open-devtools",
-         "Çalışma Zamanı Konsolu ve Geliştirici Araçları",
-         &format!(
+         t("Çalışma Zamanı Konsolu ve Geliştirici Araçları"),
+         &tf(
             "QuickJS içinde JavaScript çalıştır ve canlı çalışma zamanı kayıtlarını görüntüle ({}).",
-            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
+            &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
          ),
-         "Geliştirici Araçlarını Aç",
+         t("Geliştirici Araçlarını Aç"),
          BtnVariant::Secondary,
          BtnSize::Medium,
          Action::OpenDevTools,
@@ -124,15 +157,15 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(dev_card, b.divider());
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
-         "Bu başlatmada eklentiler kapalı. Tekrar yüklemek için yeniden başlat.",
-         "Normal Yeniden Başlat",
+         t("Bu başlatmada eklentiler kapalı. Tekrar yüklemek için yeniden başlat."),
+         t("Normal Yeniden Başlat"),
          Action::RestartFourCord,
       )
    } else {
       (
-         "Discord'u bir seferlik tüm eklentiler kapalı başlat; çökme veya donmaya yol açan \
-          eklentiyi bulmak için kullanılır. Eklenti seçimlerin korunur.",
-         "Eklentisiz Yeniden Başlat",
+         t("Discord'u bir seferlik tüm eklentiler kapalı başlat; çökme veya donmaya yol açan \
+            eklentiyi bulmak için kullanılır. Eklenti seçimlerin korunur."),
+         t("Eklentisiz Yeniden Başlat"),
          Action::RestartWithoutPlugins,
       )
    };
@@ -140,7 +173,7 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "fourcord-safe-mode",
-         "Güvenli Mod",
+         t("Güvenli Mod"),
          desc,
          button,
          BtnVariant::Secondary,
@@ -159,8 +192,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "fourcord-auto-start",
-         "Oturum açıldığında 4Cord'u başlat",
-         Some("Bilgisayarda oturum açtığında Discord'u 4Cord ile aç."),
+         t("Oturum açıldığında 4Cord'u başlat"),
+         Some(t("Bilgisayarda oturum açtığında Discord'u 4Cord ile aç.")),
          config.auto_start,
          Action::SetStartupSetting(|config, on| config.auto_start = on),
       ),
@@ -172,8 +205,8 @@ fn startup_card(b: &Builder) -> RawDiv {
          start_card,
          b.switch_row(
             "fourcord-start-minimized",
-            "Başlangıçta küçültülmüş aç",
-            Some("Windows oturum açılışında Discord'u sistem tepsisinde başlat."),
+            t("Başlangıçta küçültülmüş aç"),
+            Some(t("Windows oturum açılışında Discord'u sistem tepsisinde başlat.")),
             config.start_minimized,
             Action::SetStartupSetting(|config, on| config.start_minimized = on),
          ),
@@ -184,8 +217,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "fourcord-auto-update",
-         "Başlangıçta 4Cord'u otomatik güncelle",
-         Some("Başlatıcı Discord'u her açtığında en güncel 4Cord yükleyicisini indir."),
+         t("Başlangıçta 4Cord'u otomatik güncelle"),
+         Some(t("Başlatıcı Discord'u her açtığında en güncel 4Cord yükleyicisini indir.")),
          config.auto_update,
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
@@ -201,10 +234,11 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card = b.push_div(
          start_card,
          b.text_block(
-            "Yama Sağlığı",
-            &format!(
-               "Bu Discord sürümünde bazı özellikler bağlanamadı ve kapatıldı: {names}. 4Cord'un \
-                geri kalanı çalışıyor."
+            t("Yama Sağlığı"),
+            &tf(
+               "Bu Discord sürümünde bazı özellikler bağlanamadı ve kapatıldı: {}. 4Cord'un \
+                geri kalanı çalışıyor.",
+               &[&names],
             ),
          ),
       );

@@ -538,14 +538,14 @@ impl Tab {
       self
    }
 
-   pub(crate) const fn title(self) -> &'static str {
-      match self {
+   pub(crate) fn title(self) -> &'static str {
+      phoenix_runtime::i18n::t(match self {
          Self::General => "Genel",
          Self::Plugins => "Eklentiler",
          Self::Themes => "Temalar",
          Self::Updater => "Güncelleyici",
          Self::Backup => "Yedekle / Geri Yükle",
-      }
+      })
    }
 
    /// Whether the tab is listed: Themes only while a theme plugin is on.
@@ -660,6 +660,8 @@ enum Action {
    /// Sends a draft to the site's review queue.
    SubmitDraft(String),
    DeleteDraft(String),
+   /// The General tab's language button.
+   SetLanguage(phoenix_runtime::i18n::Language),
    TogglePlugin(String),
    EditPluginCode(String),
    UninstallPlugin(String),
@@ -842,6 +844,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::NewDraft => crate::drafts::create(),
          Action::SubmitDraft(id) => crate::drafts::submit(id),
          Action::DeleteDraft(id) => crate::drafts::delete(id),
+         Action::SetLanguage(language) => {
+            phoenix_runtime::i18n::set(language);
+            crate::config::update(|config| config.language = language);
+            std::thread::spawn(crate::config::save_or_report);
+            crate::settings::refresh();
+         },
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
@@ -2741,12 +2749,12 @@ pub fn render_fourcord_page(
 }
 
 impl PluginFilter {
-   const fn label(self) -> &'static str {
-      match self {
+   fn label(self) -> &'static str {
+      phoenix_runtime::i18n::t(match self {
          Self::All => "Tümü",
          Self::Enabled => "Etkin Olanlar",
          Self::Disabled => "Devre Dışı Olanlar",
-      }
+      })
    }
 
    /// Whether a plugin that is on or off shows under this filter.

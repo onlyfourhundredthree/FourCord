@@ -196,11 +196,12 @@ struct Answer {
 fn answer(status: i32, body: &[u8]) -> Result<String, String> {
    match serde_json::from_slice::<Answer>(body) {
       Ok(answer) if answer.ok => {
-         Ok(if answer.replaced {
-            "İncelemeyi bekleyen gönderin yeni kodla güncellendi".to_owned()
+         Ok(crate::i18n::t(if answer.replaced {
+            "İncelemeyi bekleyen gönderin yeni kodla güncellendi"
          } else {
-            "İncelemeye gönderildi. Sonucu taslağın kartında göreceksin".to_owned()
+            "İncelemeye gönderildi. Sonucu taslağın kartında göreceksin"
          })
+         .to_owned())
       },
       Ok(answer) if !answer.errors.is_empty() => Err(answer.errors.join("\n")),
       _ => Err(format!("Site beklenmeyen bir cevap verdi (HTTP {status})")),
