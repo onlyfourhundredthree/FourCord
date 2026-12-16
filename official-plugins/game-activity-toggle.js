@@ -1,0 +1,350 @@
+// @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.
+// @version 1.0.0
+// @author 1078973188718993418
+// @platform desktop
+// @permissions discord
+
+"use strict";
+
+// Every text the user sees goes through L, so the plugin follows the interface
+// language. The runtime reloads it when that language changes.
+const EN = phoenix.language?.() === "en";
+const L = (tr, en) => (EN ? en : tr);
+
+// Vencord opens a Spotify menu on right click and can live in its Toolbox. FourCord's account
+// buttons only report a press, and it has no toolbox, so this port moves the Spotify switch to a
+// `/spotifyactivity` command and offers the message box as the other place for the button.
+
+const settings = phoenix.settings.define({
+  oldIcon: {
+    type: "switch",
+    title: L("Eski Simge", "Old Icon"),
+    description: L(
+      "Discord simge yenilemesinden önceki simge stilini kullan",
+      "Use the old icon style before Discord icon redesign",
+    ),
+    default: false,
+    onChange: () => render(),
+  },
+  location: {
+    type: "select",
+    title: L("Konum", "Location"),
+    description: L(
+      "Oyun etkinliği butonunun gösterileceği yer",
+      "Where to show the game activity toggle button",
+    ),
+    options: [
+      { value: "PANEL", label: L("Mikrofon/Sağır Butonunun Yanında", "Next to Mute/Deafen") },
+      { value: "COMPOSER", label: L("Mesaj Kutusunda", "In the message box") },
+    ],
+    default: "PANEL",
+    onChange: () => mountButton(),
+  },
+});
+
+// Discord's danger color (status-danger) as 32-bit ARGB.
+const DANGER = 0xfff23f42;
+
+const GAMEPAD_PATH =
+  "M3.06 20.4q-1.53 0-2.37-1.065T.06 16.74l1.26-9q.27-1.8 1.605-2.97T6.06 3.6h11.88q1.8 0 3.135 1.17t1.605 2.97l1.26 9q.21 1.53-.63 2.595T20.94 20.4q-.63 0-1.17-.225T18.78 19.5l-2.7-2.7H7.92l-2.7 2.7q-.45.45-.99.675t-1.17.225Zm14.94-7.2q.51 0 .855-.345T19.2 12q0-.51-.345-.855T18 10.8q-.51 0-.855.345T16.8 12q0 .51.345 .855T18 13.2Zm-2.4-3.6q.51 0 .855-.345T16.8 8.4q0-.51-.345-.855T15.6 7.2q-.51 0-.855.345T14.4 8.4q0 .51.345 .855T15.6 9.6ZM6.9 13.2h1.8v-2.1h2.1v-1.8h-2.1v-2.1h-1.8v2.1h-2.1v1.8h2.1v2.1Z";
+
+// The icon, with Vencord's strike-through line when the game activity is off. The row draws the
+// SVG in one color, so the line is cut out of the gamepad by a mask and the button is tinted red.
+function iconSvg(showCurrentGame, oldIcon) {
+  const redLine = oldIcon
+    ? "M23 2.27 21.73 1 1 21.73 2.27 23 23 2.27Z"
+    : "M22.7 2.7a1 1 0 0 0-1.4-1.4l-20 20a1 1 0 1 0 1.4 1.4Z";
+  const maskBlack = oldIcon
+    ? "M23.27 4.54 19.46.73 .73 19.46 4.54 23.27 23.27 4.54Z"
+    : "M23.27 4.73 19.27 .73 -.27 20.27 3.73 24.27Z";
+  const body = showCurrentGame
+    ? `<path fill="currentColor" d="${GAMEPAD_PATH}"/>`
+    : `<mask id="gameActivityMask"><rect fill="white" x="0" y="0" width="24" height="24"/>` +
+      `<path fill="black" d="${maskBlack}"/></mask>` +
+      `<path fill="currentColor" mask="url(#gameActivityMask)" d="${GAMEPAD_PATH}"/>` +
+      `<path fill="currentColor" d="${redLine}"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24">${body}</svg>`;
+}
+
+function labelFor(showCurrentGame) {
+  return showCurrentGame
+    ? L("Oyun Etkinliğini Kapat", "Disable Game Activity")
+    : L("Oyun Etkinliğini Aç", "Enable Game Activity");
+}
+
+// ---- Discord's settings protobuf (PreloadedUserSettings) --------------------------------
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64Decode(text) {
+  const out = [];
+  let bits = 0;
+  let value = 0;
+  for (const char of text) {
+    if (char === "=") break;
+    const at = B64.indexOf(char);
+    if (at < 0) continue;
+    value = (value << 6) | at;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+function base64Encode(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = bytes[i + 1];
+    const c = bytes[i + 2];
+    out += B64[a >> 2];
+    out += B64[((a & 3) << 4) | ((b ?? 0) >> 4)];
+    out += b === undefined ? "=" : B64[((b & 15) << 2) | ((c ?? 0) >> 6)];
+    out += c === undefined ? "=" : B64[c & 63];
+  }
+  return out;
+}
+
+// Calls `visit(fieldNumber, wireType, value)` for each field of `bytes`: a number for a varint,
+// a byte array for a length-delimited field.
+function eachField(bytes, visit) {
+  let at = 0;
+  const varint = () => {
+    let result = 0;
+    let shift = 0;
+    while (at < bytes.length) {
+      const byte = bytes[at++];
+      result += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return result;
+      shift += 7;
+    }
+    return null;
+  };
+  while (at < bytes.length) {
+    const key = varint();
+    if (key === null) return;
+    const number = Math.floor(key / 8);
+    const wire = key % 8;
+    if (wire === 0) {
+      const value = varint();
+      if (value === null) return;
+      visit(number, wire, value);
+    } else if (wire === 2) {
+      const length = varint();
+      if (length === null || at + length > bytes.length) return;
+      visit(number, wire, bytes.slice(at, at + length));
+      at += length;
+    } else if (wire === 1) {
+      at += 8;
+    } else if (wire === 5) {
+      at += 4;
+    } else {
+      return;
+    }
+  }
+}
+
+function messageField(bytes, wanted) {
+  let found = null;
+  eachField(bytes, (number, wire, value) => {
+    if (number === wanted && wire === 2) found = value;
+  });
+  return found;
+}
+
+// `status.show_current_game`, which Discord takes as on while it is unset.
+function showsCurrentGame(proto) {
+  const status = messageField(proto, 11);
+  const flag = status && messageField(status, 3);
+  if (!flag) return true;
+  let on = false;
+  eachField(flag, (number, wire, value) => {
+    if (number === 1 && wire === 0) on = value !== 0;
+  });
+  return on;
+}
+
+// A partial PreloadedUserSettings holding only status.show_current_game, which Discord merges
+// into the account's settings.
+function gameActivityPatch(shown) {
+  const flag = shown ? [0x08, 0x01] : [];
+  const status = [0x1a, flag.length, ...flag];
+  return base64Encode([0x5a, status.length, ...status]);
+}
+
+// ---- State ------------------------------------------------------------------------------
+
+let unloaded = false;
+let showCurrentGame = true;
+// The settings reach the cache a moment after the request, so a read right after a press
+// would bring the old value back.
+let trustLocalUntil = 0;
+let refreshing = false;
+
+// Reads the account's real setting, and returns whether it could.
+async function refresh() {
+  if (refreshing || unloaded) return false;
+  refreshing = true;
+  try {
+    const response = await phoenix.discord.get("/users/@me/settings-proto/1");
+    if (!response.ok) return false;
+    const settingsText = response.json()?.settings;
+    if (typeof settingsText !== "string") return false;
+    if (unloaded || Date.now() < trustLocalUntil) return true;
+    const shown = showsCurrentGame(base64Decode(settingsText));
+    if (shown !== showCurrentGame) {
+      showCurrentGame = shown;
+      render();
+    }
+    return true;
+  } catch (e) {
+    // The app has not made a request of its own yet; a press or the next switch retries.
+    phoenix.log.warn("game-activity-toggle: ayar okunamadı", e);
+    return false;
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function toggle() {
+  await refresh();
+  const next = !showCurrentGame;
+  showCurrentGame = next;
+  trustLocalUntil = Date.now() + 8000;
+  render();
+  try {
+    const response = await phoenix.discord.patch("/users/@me/settings-proto/1", {
+      settings: gameActivityPatch(next),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } catch (e) {
+    phoenix.log.warn("game-activity-toggle: ayar değiştirilemedi", e);
+    if (unloaded) return;
+    showCurrentGame = !next;
+    trustLocalUntil = 0;
+    render();
+    phoenix.ui.toast(
+      L("Oyun etkinliği değiştirilemedi", "Couldn't change the game activity"),
+    );
+  }
+}
+
+// ---- Button -----------------------------------------------------------------------------
+
+let button = null;
+
+function look() {
+  return {
+    icon: iconSvg(showCurrentGame, settings.oldIcon),
+    label: labelFor(showCurrentGame),
+    tint: showCurrentGame ? null : DANGER,
+  };
+}
+
+function render() {
+  if (unloaded || !button) return;
+  try {
+    button.update(look());
+  } catch (e) {
+    phoenix.log.warn("game-activity-toggle: buton güncellenemedi", e);
+  }
+}
+
+function unmountButton() {
+  try {
+    button?.();
+  } catch (e) {
+    phoenix.log.warn("game-activity-toggle: buton kaldırılamadı", e);
+  }
+  button = null;
+}
+
+function mountButton() {
+  if (unloaded) return;
+  unmountButton();
+  const add = settings.location === "COMPOSER" ? phoenix.ui.addComposerButton : phoenix.ui.addAccountButton;
+  if (typeof add !== "function") {
+    phoenix.log.warn("game-activity-toggle: bu sürümde buton eklenemiyor");
+    return;
+  }
+  const first = look();
+  button = add({
+    icon: first.icon,
+    label: first.label,
+    tint: first.tint ?? undefined,
+    onPress: () => {
+      toggle();
+    },
+  });
+}
+
+// ---- Spotify ----------------------------------------------------------------------------
+
+// Vencord's right-click menu, as a command: it changes whether the one connected Spotify
+// account shares its activity, and with several accounts it would only confuse, so it refuses.
+async function toggleSpotify() {
+  const response = await phoenix.discord.get("/users/@me/connections");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const accounts = (response.json() ?? []).filter(
+    (account) => account.type === "spotify" && !account.revoked,
+  );
+  if (accounts.length === 0) {
+    return L("Bağlı bir Spotify hesabı yok.", "No Spotify account is connected.");
+  }
+  if (accounts.length > 1) {
+    return L(
+      "Birden fazla Spotify hesabı bağlı, karışıklık olmaması için değiştirilmedi.",
+      "More than one Spotify account is connected, so nothing was changed to avoid confusion.",
+    );
+  }
+  const [account] = accounts;
+  const share = !(account.show_activity ?? false);
+  const result = await phoenix.discord.patch(
+    `/users/@me/connections/${account.type}/${encodeURIComponent(account.id)}`,
+    { show_activity: share },
+  );
+  if (!result.ok) throw new Error(`HTTP ${result.status}`);
+  return share
+    ? L("Spotify etkinliği paylaşılıyor.", "Sharing Spotify activity.")
+    : L("Spotify etkinliği paylaşılmıyor.", "Not sharing Spotify activity.");
+}
+
+const removeCommand = phoenix.commands.register({
+  name: "spotifyactivity",
+  description: L(
+    "Spotify etkinliğinin paylaşılmasını açıp kapatır",
+    "Toggles sharing your Spotify activity",
+  ),
+  async execute(_args, ctx) {
+    try {
+      ctx?.reply?.(await toggleSpotify());
+    } catch (e) {
+      phoenix.log.warn("game-activity-toggle: Spotify ayarı değiştirilemedi", e);
+      ctx?.reply?.(L("Spotify etkinliği değiştirilemedi.", "Couldn't change the Spotify activity."));
+    }
+  },
+});
+
+phoenix.onAccountSwitch(() => {
+  trustLocalUntil = 0;
+  refresh();
+});
+
+mountButton();
+
+// The first request waits for the app to make one of its own, so try again for a while.
+(async () => {
+  for (let attempt = 0; attempt < 8 && !unloaded; attempt++) {
+    if (await refresh()) return;
+    await phoenix.sleep(5000);
+  }
+})();
+
+phoenix.onUnload(() => {
+  unloaded = true;
+  unmountButton();
+  removeCommand?.();
+});

@@ -14,5 +14,61 @@
     "tags": ["Sosyal", "Bildirim"],
     "version": "1.0.1",
     "sha256": "a7286d29ee5079a3f80d3e1d6d1497a04c3785b51eb576e7588c3b9aa1c5c0a8"
+  },
+  {
+    "id": "platform-indicators",
+    "name": "Platform Göstergeleri",
+    "description": "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
+    "tags": ["Sosyal", "Görünüm"],
+    "version": "1.0.0",
+    "sha256": "9423faa548788a1bb3f08c9b5f3764a7d9234b0ad3bf41bf7eb552bd1838800d"
+  },
+  {
+    "id": "always-expand-roles",
+    "name": "Rolleri Her Zaman Genişlet",
+    "description": "Profil açılır penceresindeki rol listesini her zaman tamamen açık tutar.",
+    "tags": ["Görünüm", "Sosyal"],
+    "version": "1.0.0",
+    "sha256": "bdc76cc7d70c3e0481b9278b4341b844f19cf1f466513965633ba31460e4cece"
+  },
+  {
+    "id": "character-counter",
+    "name": "Karakter Sayacı",
+    "description": "Mesajın karakter sayısını sınırla karşılaştırır: gönderirken sınırı aşan mesajı uyarıyla durdurur, /charcount ile metni önceden sayar.",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.0.0",
+    "sha256": "31d422d3992a2aadbce337f112a14a34207f0bff15e5953228fab06fb9063f43"
+  },
+  {
+    "id": "copy-file-contents",
+    "name": "Dosya İçeriğini Kopyala",
+    "description": "Metin dosyası eklerinin mesaj menüsüne, dosyanın içeriğini panoya kopyalayan bir satır ekler.",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.0.0",
+    "sha256": "c13a0c1e77a84836db66ed2d3038af45fcd7290f659eac83181c6942e1b0f7cc"
+  },
+  {
+    "id": "disable-call-idle",
+    "name": "Arama Boşta Kalmayı Kapat",
+    "description": "Birebir aramada 3 dakika sonra otomatik atılmayı ve AFK sesli kanalına taşınmayı kapatır.",
+    "tags": ["Ses", "Araç"],
+    "version": "1.0.0",
+    "sha256": "abe1e42c3ce712bf3e3da55d054967c430cb4a8cd0c9440c9b7f665c831c8452"
+  },
+  {
+    "id": "fix-images-quality",
+    "name": "Görsel Kalitesini Düzelt",
+    "description": "Görselleri sohbette daha yüksek çözünürlükte yükler; isteğe bağlı olarak orijinal dosyayı getirir.",
+    "tags": ["Medya", "Görünüm"],
+    "version": "1.0.0",
+    "sha256": "455e37a38212d803bf42550820a593d1cde1d82b3dbc992a70237c5b10c2a6b1"
+  },
+  {
+    "id": "game-activity-toggle",
+    "name": "Oyun Etkinliği Düğmesi",
+    "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
+    "tags": ["Sosyal", "Araç"],
+    "version": "1.0.0",
+    "sha256": "1d5f5acce39979ceec3eb26de8eb5fc435904a04571299dd4eea9aa1c1220c03"
   }
 ]

@@ -24,6 +24,10 @@ use crate::{
       Count,
    },
    forward,
+   image_quality::{
+      self,
+      Mode,
+   },
    reactions,
    roles,
    sidebar,
@@ -61,6 +65,8 @@ pub enum Hold {
    NoMessageFade,
    CtrlEnterSend,
    GifPaste,
+   /// Attachment images load larger, and with 	rue as uploaded.
+   ImageQuality(bool),
 }
 
 struct Held {
@@ -95,6 +101,7 @@ impl Hold {
          Self::NoMessageFade => "message fade",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::ImageQuality(_) => "image loading",
       }
    }
 }
@@ -167,6 +174,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(x86_desktop))]
       Hold::FavoriteMedia => false,
       Hold::StreamQuality => stream::ready(),
+      Hold::ImageQuality(_) => image_quality::ready(),
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
@@ -233,6 +241,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::ImageQuality(_)
          | Hold::StreamQuality
          | Hold::SuperReactions
          | Hold::HiddenCalls
@@ -279,6 +288,10 @@ fn apply(held: &[Held]) {
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
+   image_quality::set(held.iter().fold(Mode::Off, |mode, entry| match entry.hold {
+      Hold::ImageQuality(original) => mode.max(if original { Mode::Original } else { Mode::Full }),
+      _ => mode,
+   }));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    super_reactions::enable(held.iter().any(|entry| entry.hold == Hold::SuperReactions));
    call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));

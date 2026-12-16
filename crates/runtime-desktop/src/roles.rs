@@ -28,6 +28,11 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+/// Whether this build's role list builder was found, so a hold can work.
+pub fn ready() -> bool {
+   PATCHES.get().is_some()
+}
+
 /// Takes a hold, patching on the first one. False when this build's builder
 /// was not found or not writable.
 pub fn acquire() -> bool {
@@ -67,4 +72,13 @@ fn write(patches: &[CodePatch], on: bool) -> bool {
    unsafe { apply_all(&state.image, patches, on) }
       .inspect_err(|err| log::error!("profile roles: {err}"))
       .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+   #[test]
+   fn not_ready_and_not_acquirable_before_the_builder_is_found() {
+      assert!(!super::ready());
+      assert!(!super::acquire());
+   }
 }

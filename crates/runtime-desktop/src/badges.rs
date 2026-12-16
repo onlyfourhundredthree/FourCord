@@ -25,7 +25,10 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate;
 
-use crate::gpui;
+use crate::{
+   gpui,
+   image_quality,
+};
 
 const MARKER: &str = "/badge-icons/phx_u_";
 
@@ -47,6 +50,11 @@ type MediaFetchFn =
    unsafe fn(*const c_void, *const u8, usize, usize, usize, usize, usize) -> RawPinnedFuture;
 
 static ORIG_MEDIA_FETCH: OnceLock<MediaFetchFn> = OnceLock::new();
+
+/// Whether `libdiscord_media::fetch` is hooked, for what rewrites its URLs.
+pub fn hooked() -> bool {
+   ORIG_MEDIA_FETCH.get().is_some()
+}
 
 /// Locates and inline-hooks `libdiscord_media::fetch` during
 /// [`crate::prepare`].
@@ -119,9 +127,12 @@ unsafe fn media_fetch_detour(
          // `libdiscord_media`.
          let bytes = unsafe { slice::from_raw_parts(url_ptr, url_len) };
          let url = str::from_utf8(bytes).ok()?;
-         let decoded = unwrap_badge_url(url)?;
+         // A badge URL unwraps; an attachment image's may be asked at another
+         // size while a plugin holds `fixImageQuality`.
+         let decoded = unwrap_badge_url(url).or_else(|| image_quality::rewrite(url))?;
          // The returned future borrows `&str` across `.await` points, so intern
-         // it to `'static` lifetime (bounded by distinct badge URLs seen).
+         // it to `'static` lifetime (bounded by distinct badge and attachment
+         // URLs seen).
          Some(gpui::intern_str(&decoded))
       }))
       .ok()

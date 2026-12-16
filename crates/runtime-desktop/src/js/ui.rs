@@ -96,6 +96,7 @@ use crate::{
       self,
       Notice,
    },
+   roles,
    server_list,
    server_tooltip,
    shortcuts,
@@ -2602,6 +2603,18 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
 
    let owner = plugin.to_owned();
    ui.set(
+      "fixImageQuality",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Opt<Object<'js>>| {
+         let original = match options.0 {
+            Some(options) => options.get::<_, Option<bool>>("original")?.unwrap_or(false),
+            None => false,
+         };
+         hold_handle(&ctx, &owner, Hold::ImageQuality(original))
+      })?,
+   )?;
+
+   let owner = plugin.to_owned();
+   ui.set(
       "addMessageAccessory",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_message_accessory(&ctx, &owner, &options)
@@ -2689,6 +2702,15 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          "stayAfterForward",
          Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             stay_after_forward(&ctx, &stay_owner)
+         })?,
+      )?;
+   }
+   if roles::ready() {
+      let roles_owner = plugin.to_owned();
+      ui.set(
+         "expandProfileRoles",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            hold_handle(&ctx, &roles_owner, Hold::ExpandRoles)
          })?,
       )?;
    }

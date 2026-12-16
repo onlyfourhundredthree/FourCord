@@ -179,6 +179,13 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    // Official plugins' names, which the index lists in Turkish.
    ("Mesaj Kaydedici", "MessageLogger"),
    ("İlişki Bildirici", "RelationshipNotifier"),
+   ("Platform Göstergeleri", "PlatformIndicators"),
+   ("Rolleri Her Zaman Genişlet", "AlwaysExpandRoles"),
+   ("Karakter Sayacı", "CharacterCounter"),
+   ("Dosya İçeriğini Kopyala", "CopyFileContents"),
+   ("Arama Boşta Kalmayı Kapat", "DisableCallIdle"),
+   ("Görsel Kalitesini Düzelt", "FixImagesQuality"),
+   ("Oyun Etkinliği Düğmesi", "GameActivityToggle"),
    ("Henüz yüklenmedi, açınca indirilir", "Not installed yet, downloaded when switched on"),
    ("Gönder", "Submit"),
    ("Sil", "Delete"),
@@ -965,6 +972,34 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    (
       "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
       "Notifies you when a friend, group chat, or server removes you.",
+   ),
+   (
+      "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
+      "Shows which platform (desktop, mobile, web...) users are connected from.",
+   ),
+   (
+      "Profil açılır penceresindeki rol listesini her zaman tamamen açık tutar.",
+      "Always keeps the role list in profile popouts fully expanded.",
+   ),
+   (
+      "Mesajın karakter sayısını sınırla karşılaştırır: gönderirken sınırı aşan mesajı uyarıyla durdurur, /charcount ile metni önceden sayar.",
+      "Compares a message's character count against the limit: blocks over-limit messages on send with a notice, and /charcount counts a text in advance.",
+   ),
+   (
+      "Metin dosyası eklerinin mesaj menüsüne, dosyanın içeriğini panoya kopyalayan bir satır ekler.",
+      "Adds a message-menu row to text file attachments that copies the file's contents to the clipboard.",
+   ),
+   (
+      "Birebir aramada 3 dakika sonra otomatik atılmayı ve AFK sesli kanalına taşınmayı kapatır.",
+      "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.",
+   ),
+   (
+      "Görselleri sohbette daha yüksek çözünürlükte yükler; isteğe bağlı olarak orijinal dosyayı getirir.",
+      "Loads images in chat at a higher resolution, optionally fetching the original file.",
+   ),
+   (
+      "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
+      "Adds a button next to the mic and deafen buttons to toggle game activity. Use /spotifyactivity to toggle Spotify activity.",
    ),
 ];
 

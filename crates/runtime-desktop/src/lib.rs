@@ -58,6 +58,7 @@ mod headers;
 mod health;
 mod holds;
 mod icons;
+mod image_quality;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
