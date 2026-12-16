@@ -545,6 +545,40 @@ mod tests {
    }
 
    #[test]
+   fn follows_an_update_to_the_highest_ready_build() {
+      let local = std::env::temp_dir().join(format!("fourcord-update-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&local);
+      let root = local.join("Discord");
+      fs::create_dir_all(&root).unwrap();
+      fs::write(root.join("Update.exe"), "").unwrap();
+      let build = |name: &str, ready: bool| {
+         let dir = root.join(name);
+         fs::create_dir_all(&dir).unwrap();
+         if ready {
+            fs::write(dir.join("Discord.exe"), "").unwrap();
+            fs::write(dir.join("discord_media.exe"), "").unwrap();
+         }
+         dir
+      };
+      let old = build("phoenix-2.0.99999", true);
+      assert_eq!(app_in(&root), Some(old.clone()));
+      // Versions compare per number, not as text: 101652 is above 99999.
+      let new = build("phoenix-2.0.101652", true);
+      assert_eq!(app_in(&root), Some(new.clone()));
+      // A pending update still unpacking has no executable yet, so the launch
+      // keeps starting the build that runs.
+      build("phoenix-2.0.101700", false);
+      assert_eq!(app_in(&root), Some(new.clone()));
+      // The saved install is the channel's root, so it follows each update.
+      assert_eq!(saved_path(&new), root);
+      assert_eq!(app_in(saved_path(&new)), Some(new));
+      // Discord's updater removes the old build after the switch.
+      fs::remove_dir_all(&old).unwrap();
+      assert!(app_in(&root).is_some());
+      fs::remove_dir_all(local).unwrap();
+   }
+
+   #[test]
    fn swaps_in_a_staged_build() {
       let root = std::env::temp_dir().join(format!("fourcord-swap-{}", std::process::id()));
       let (staged, app) = (root.join("staged"), root.join("app"));

@@ -140,7 +140,6 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Eklentiler", "Plugins"),
    ("Temalar", "Themes"),
    ("Güncelleyici", "Updater"),
-   ("Yedekle / Geri Yükle", "Backup / Restore"),
    ("v{} · Henüz eklenti yüklü değil", "v{} · No plugins installed yet"),
    ("v{} · {} / {} eklenti aktif", "v{} · {} / {} plugins enabled"),
    ("Tümünü Yenile", "Reload All"),
@@ -186,8 +185,6 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("+ Yeni Eklenti Oluştur", "+ Create New Plugin"),
    ("Topluluk Listesini Yenile", "Refresh Community List"),
    ("Klasörü Aç", "Open Folder"),
-   ("Tümünü Aç", "Enable All"),
-   ("Tümünü Kapat", "Disable All"),
    // Drafts.
    ("Taslak · henüz gönderilmedi", "Draft · not submitted yet"),
    ("Taslak · v{} incelemede", "Draft · v{} in review"),
@@ -494,7 +491,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ),
    ("{}. Temanın renkleri yine de uygulanır.", "{}. The theme's colors still apply."),
    // Backup / Restore tab.
-   ("Ayarları Yedekle", "Back Up Settings"),
+   ("Dosyaya Aktar", "Export to File"),
    (
       "4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini ve \
        özel temaları tek bir JSON dosyasına kaydeder.",
@@ -502,15 +499,161 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
        custom themes to one JSON file.",
    ),
    ("Yedekle", "Back Up"),
-   ("Yedekten Geri Yükle", "Restore from Backup"),
+   ("Dosyadan İçe Aktar", "Import from File"),
    (
-      "Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; bozuksa mevcut \
-       ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce otomatik olarak yedeklenir.",
-      "Restores a 4Cord backup you made before. The file is checked first; if it is broken \
+      "Daha önce aldığın bir 4Cord yedek dosyasını geri yükler. Önce dosya doğrulanır; bozuksa \
+       mevcut ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce otomatik olarak \
+       yedeklenir.",
+      "Restores a 4Cord backup file you saved before. The file is checked first; if it is broken \
        your current settings are left alone. Your current settings are backed up \
        automatically before the restore.",
    ),
+   ("İçe Aktar", "Import"),
    ("Geri Yükle", "Restore"),
+   // Cloud backup.
+   ("Gelişmiş", "Advanced"),
+   ("Bulut Yedekleme", "Cloud Backup"),
+   (
+      "Ayarlarını Discord hesabına bağlı olarak 4Cord sitesinde sakla, başka bir bilgisayarda ya \
+       da yeniden kurulumdan sonra geri yükle. Bağlanırken Discord'un kendi izin penceresi \
+       açılır; yalnızca kimliğin okunur, Discord oturum anahtarın siteye gitmez.",
+      "Keep your settings on the 4Cord site, tied to your Discord account, and restore them on \
+       another computer or after a reinstall. Linking opens Discord's own permission window; \
+       only your identity is read, and your Discord session key never goes to the site.",
+   ),
+   ("Bağlan", "Connect"),
+   ("Bağlı: {}", "Connected: {}"),
+   ("Şimdi Yedekle", "Back Up Now"),
+   (
+      "Ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini ve özel \
+       temaları buluta yükler. Silinen/düzenlenen mesaj günlüğü hiçbir zaman yüklenmez.",
+      "Uploads your settings, which plugins are on, plugin settings, the theme choice and custom \
+       themes to the cloud. The deleted/edited message log is never uploaded.",
+   ),
+   ("Buluttan Geri Yükle", "Restore from Cloud"),
+   (
+      "Buluttaki yedeği bu bilgisayara uygular. Önce sorulur; mevcut ayarların geri yüklemeden \
+       önce bilgisayarında saklanır. Geçerli olması için Discord'u yeniden başlatman gerekir.",
+      "Applies the cloud backup to this computer. You are asked first; your current settings \
+       are kept on your computer before the restore. You need to restart Discord for it to \
+       take effect.",
+   ),
+   ("Otomatik yedekle", "Back up automatically"),
+   (
+      "Ayarların değiştikten kısa süre sonra buluta yüklenir. Bu bilgisayarın ayarları \
+       buluttaki yedeğin yerine geçer.",
+      "Your settings are uploaded a short while after they change. This computer's settings \
+       replace the backup in the cloud.",
+   ),
+   ("Eklenti verilerini dahil et", "Include plugin data"),
+   (
+      "Eklentilerin kendi depoladığı verileri de yedeğe katar. Varsayılan olarak kapalıdır; \
+       mesaj günlüğü açık olsa da yüklenmez.",
+      "Also adds the data plugins store themselves to the backup. Off by default; the message \
+       log is never uploaded, even when this is on.",
+   ),
+   ("Buluttaki Yedeği Sil", "Delete Cloud Backup"),
+   (
+      "Buluttaki yedeği siler. Bağlantın ve bilgisayarındaki ayarlar kalır.",
+      "Deletes the backup in the cloud. Your link and the settings on this computer stay.",
+   ),
+   ("Yedeği Sil", "Delete Backup"),
+   ("Bağlantıyı Kes", "Disconnect"),
+   (
+      "Bu bilgisayarın Bulut Yedekleme bağlantısını kaldırır. İstersen buluttaki tüm verilerin \
+       de silinir.",
+      "Removes this computer's Cloud Backup link. If you want, everything in the cloud is \
+       deleted too.",
+   ),
+   ("Bağlantı bilgisi kaydedilemedi: {}", "Couldn't save the link: {}"),
+   ("Bulut durumu okunuyor…", "Reading the cloud's state…"),
+   ("Bulutta henüz yedek yok.", "There is no backup in the cloud yet."),
+   ("Son yedek: {} ({})", "Last backup: {} ({})"),
+   ("Bağlanılıyor…", "Connecting…"),
+   ("Yedekleniyor…", "Backing up…"),
+   ("Geri yükleniyor…", "Restoring…"),
+   ("Siliniyor…", "Deleting…"),
+   ("Bağlantı kesiliyor…", "Disconnecting…"),
+   (
+      "Başka bir bulut işlemi sürüyor, bitmesini bekle.",
+      "Another cloud operation is running, wait for it to finish.",
+   ),
+   ("Önce Bulut Yedekleme'ye bağlan.", "Connect to Cloud Backup first."),
+   ("Bulut bağlantısı bulunamadı.", "No cloud link found."),
+   ("Bulut Yedekleme'ye bağlandı: {}", "Connected to Cloud Backup: {}"),
+   (
+      "Site bulut bağlantısını açamadı, daha sonra tekrar dene.",
+      "The site couldn't start the cloud link, try again later.",
+   ),
+   ("Bağlanma iptal edildi.", "Linking was canceled."),
+   (
+      "Discord'da izin verilmedi, bağlanma iptal edildi.",
+      "Permission wasn't given in Discord, linking was canceled.",
+   ),
+   (
+      "Discord'un yetkilendirme penceresi açılamadı: {}",
+      "Couldn't open Discord's authorize window: {}",
+   ),
+   (
+      "Discord beklenmeyen bir cevap verdi, bağlanma iptal edildi.",
+      "Discord gave an unexpected answer, linking was canceled.",
+   ),
+   (
+      "Bağlanan Discord hesabı, önündeki hesapla uyuşmuyor.",
+      "The linked Discord account doesn't match the account in front.",
+   ),
+   ("Ayarların buluta yedeklendi.", "Your settings were backed up to the cloud."),
+   (
+      "Yedek 4 MB sınırını aşıyor. Eklenti verilerini dahil etmeyi kapat ya da temaları azalt.",
+      "The backup is over the 4 MB limit. Turn off including plugin data or reduce your themes.",
+   ),
+   ("Buluttan geri yüklensin mi?", "Restore from the cloud?"),
+   ("Bulutta geri yüklenecek bir yedek yok.", "There is no backup in the cloud to restore."),
+   (
+      "Bulutta {} tarihli bir yedek var. Geri yüklenirse bu bilgisayarın eklenti, tema ve ayar \
+       seçimlerinin yerine geçer. Önceki ayarların bilgisayarında ayrıca saklanır.",
+      "There is a backup in the cloud from {}. If restored, it replaces this computer's plugin, \
+       theme and setting choices. Your previous settings are kept on your computer.",
+   ),
+   (
+      "Buluttan inen yedek bozuk, geri yükleme iptal edildi.",
+      "The backup downloaded from the cloud is broken, so the restore was canceled.",
+   ),
+   ("Buluttaki yedek silinsin mi?", "Delete the cloud backup?"),
+   (
+      "Buluttaki yedek silinir. Bu işlem geri alınamaz; bilgisayarındaki ayarlara dokunulmaz.",
+      "The backup in the cloud is deleted. This can't be undone; the settings on your computer \
+       are left alone.",
+   ),
+   ("Buluttaki yedek silindi.", "The cloud backup was deleted."),
+   ("Bağlantı kesilsin mi?", "Disconnect?"),
+   (
+      "Bağlantıyı Kes ve Verilerimi Sil: bağlantı kesilir, bu hesaba bağlı tüm cihazlar çıkarılır \
+       ve buluttaki yedek dahil her kayıt silinir; geri alınamaz. Yalnızca Bu Bilgisayarda Kes: \
+       bağlantı yalnızca bu bilgisayardan kalkar, bulut verisi yerinde kalır.",
+      "Disconnect and Delete My Data: the link is cut, every device linked to this account is \
+       removed and everything is deleted, the cloud backup included; this can't be undone. Only \
+       on This Computer: the link is removed from this computer only and the cloud data stays.",
+   ),
+   ("Bağlantıyı Kes ve Verilerimi Sil", "Disconnect and Delete My Data"),
+   ("Yalnızca Bu Bilgisayarda Kes", "Disconnect Only on This Computer"),
+   (
+      "Bağlantı kesildi ve buluttaki verilerin silindi.",
+      "Disconnected, and your data in the cloud was deleted.",
+   ),
+   ("Bağlantı bu bilgisayardan kaldırıldı.", "The link was removed from this computer."),
+   (
+      "Bulutta {} tarihli bir yedek var. Otomatik yedekleme açılırsa bu bilgisayarın ayarları \
+       onun yerine geçer. İstersen önce Buluttan Geri Yükle ile o yedeği al.",
+      "There is a backup in the cloud from {}. If automatic backup is turned on, this computer's \
+       settings replace it. If you like, restore that backup first with Restore from Cloud.",
+   ),
+   ("Buluttaki yedeğin üzerine yazılsın mı?", "Overwrite the backup in the cloud?"),
+   ("Üzerine Yaz", "Overwrite"),
+   (
+      "Eklenti verileri bir sonraki yedeğe girer. Mesaj günlüğü hiçbir zaman yüklenmez.",
+      "Plugin data goes into the next backup. The message log is never uploaded.",
+   ),
    ("4Cord henüz hazır değil, biraz sonra tekrar dene.", "4Cord isn't ready yet, try again in a moment."),
    ("Yedek kaydedildi: {}", "Backup saved: {}"),
    ("Yedek kaydedilemedi: {}", "Couldn't save the backup: {}"),

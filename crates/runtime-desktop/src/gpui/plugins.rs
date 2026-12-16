@@ -435,22 +435,6 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
          Action::OpenPluginsFolder,
       );
    }
-   actions = b.push_button(
-      actions,
-      "fourcord-bulk-enable",
-      t("Tümünü Aç"),
-      BtnVariant::Secondary,
-      BtnSize::Small,
-      Action::SetAllPlugins(true),
-   );
-   actions = b.push_button(
-      actions,
-      "fourcord-bulk-disable",
-      t("Tümünü Kapat"),
-      BtnVariant::Secondary,
-      BtnSize::Small,
-      Action::SetAllPlugins(false),
-   );
    actions
 }
 

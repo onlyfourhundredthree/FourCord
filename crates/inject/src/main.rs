@@ -58,6 +58,7 @@ macro_rules! trf {
 #[cfg(windows)] mod http;
 #[cfg(windows)] mod install;
 #[cfg(any(windows, test))] mod loaders;
+#[cfg(any(windows, test))] mod mirror;
 #[cfg(windows)] mod shortcuts;
 #[cfg(windows)] mod startup;
 #[cfg(any(windows, test))] mod version_info;
@@ -909,17 +910,29 @@ mod windows {
       }
    }
 
+   /// The `version.json` of the channel at `base`, from the first source that
+   /// answers within [`crate::mirror::PER_HOST`], and whether it came from a
+   /// mirror rather than `base` itself.
+   fn manifest_text(base: &str) -> misstep::Result<(bool, String)> {
+      let bases = crate::mirror::manifest_bases(base);
+      let (index, manifest) = crate::mirror::first(&bases, crate::mirror::PER_HOST, |base, limit| {
+         crate::http::text(&format!("{base}/version.json"), limit)
+      })?;
+      Ok((index > 0, manifest))
+   }
+
    /// FourCord's newest loader the site lists, which blocks on the network.
    fn latest_fourcord(wanted: Option<Channel>) -> misstep::Result<String> {
       let root = site()?;
       let base = wanted.unwrap_or_default().base(&root);
-      let manifest = crate::http::text(&format!("{base}/version.json"), Duration::from_secs(10))
-         .map_err(|err| {
-            err.context(tr(
-               "4Cord'un sitesine (GitHub) bağlanılamadı.",
-               "Couldn't reach 4Cord's site (GitHub).",
-            ))
-         })?;
+      let (_, manifest) = manifest_text(&base).map_err(|err| {
+         err.context(tr(
+            "4Cord'un güncelleme sunucularına (GitHub, jsDelivr) bağlanılamadı. SplitWire gibi \
+             bir araç kullanıyorsanız FourCord.exe'yi de izin verilen uygulamalara ekleyin.",
+            "Couldn't reach 4Cord's update servers (GitHub, jsDelivr). If you use a tool like \
+             SplitWire, add FourCord.exe to its allowed apps too.",
+         ))
+      })?;
       loader_version(&manifest).map(str::to_owned).ok_or_else(|| {
          misstep::report!(
             "{}",
@@ -957,9 +970,17 @@ mod windows {
          let last = crate::install::latest_package(&phoenix_manifest(), phoenix_channel(app))
             .map(|package| package.version);
          lines.push(match (have, last) {
+            // Only a notice: the update installs by itself (Discord's updater,
+            // or FourCord's for an install Discord doesn't manage), and the
+            // launcher always starts the newest build folder.
             (Some(have), Ok(last)) if crate::loaders::older(&have, &last) => format!(
-               "{}: v{have} -> v{last}.",
-               tr("Discord Phoenix güncellemesi var", "Discord Phoenix update available")
+               "{}: v{have} -> v{last}.\n{}",
+               tr("Discord Phoenix güncellemesi var", "Discord Phoenix update available"),
+               tr(
+                  "Discord'un güncelleyicisi bunu kendiliğinden kurar; yapmanız gereken bir şey \
+                   yok.",
+                  "Discord's updater installs it by itself; there is nothing you need to do.",
+               )
             ),
             (Some(have), Ok(_)) => {
                format!("{} (v{have}).", tr("Discord Phoenix güncel", "Discord Phoenix is up to date"))
@@ -2260,8 +2281,13 @@ mod windows {
       }
       let updated = site().and_then(|root| {
          let site = channel.base(&root);
-         let manifest =
-            crate::http::text(&format!("{site}/version.json"), Duration::from_secs(10))?;
+         let (mirrored, manifest) = manifest_text(&site)?;
+         // A mirror only carries the manifest: its copy can lag the site's,
+         // and the files it lists come from the site, which didn't answer.
+         // With a loader to run, keep it and try the site again next start.
+         if mirrored && dll.is_file() {
+            return Ok(true);
+         }
          // A failed self-update never stops Discord from starting with this
          // launcher.
          if auto
@@ -2339,7 +2365,8 @@ mod windows {
    /// which takes the newest loader as before.
    fn waiting_for(site: &str, build: Option<&str>) -> Option<String> {
       let build = build?;
-      let pins = crate::http::text(&format!("{site}/discord.json"), Duration::from_secs(10)).ok()?;
+      let pins =
+         crate::http::text(&format!("{site}/discord.json"), crate::mirror::PER_HOST).ok()?;
       let pin = crate::loaders::pinned(&pins, PLATFORM)?;
       crate::loaders::older(build, pin).then(|| pin.to_owned())
    }

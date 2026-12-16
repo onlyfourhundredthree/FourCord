@@ -1,4 +1,5 @@
-//! The Backup / Restore tab: FourCord's settings to one JSON file and back.
+//! The Bulut Yedekleme tab: the settings backup on the FourCord site, tied to
+//! the Discord account, and under "Gelişmiş" the old backup file.
 
 use phoenix_runtime::i18n::{
    t,
@@ -13,38 +14,155 @@ use super::{
    Builder,
    RawDiv,
 };
+use crate::cloud;
 
-pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
+pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
+   let view = cloud::view();
+   root = b.push_div(root, cloud_card(b, &view));
+   if let Some(label) = b.text_line_weighted(t("Gelişmiş"), b.theme.muted, 13.0, Some(600.0)) {
+      root = b.push_div(root, label);
+   }
+   b.push_div(root, file_card(b))
+}
+
+fn cloud_card(b: &Builder, view: &cloud::View) -> RawDiv {
    let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   if !view.connected {
+      let row = b.action_row(
+         "fourcord-cloud-connect",
+         t("Bulut Yedekleme"),
+         t("Ayarlarını Discord hesabına bağlı olarak 4Cord sitesinde sakla, başka bir bilgisayarda \
+          ya da yeniden kurulumdan sonra geri yükle. Bağlanırken Discord'un kendi izin penceresi \
+          açılır; yalnızca kimliğin okunur, Discord oturum anahtarın siteye gitmez."),
+         t(if view.busy.is_some() { "Bağlanılıyor…" } else { "Bağlan" }),
+         BtnVariant::Primary,
+         BtnSize::Medium,
+         Action::CloudConnect,
+      );
+      return b.push_div(card, row);
+   }
+
+   // The account, its avatar at the left, and what the cloud holds.
+   let mut head = b.h_row(12.0, false);
+   if let Some(url) = &view.avatar
+      && let Some(mut avatar) = super::image_any(url, 44.0, 44.0, 22.0)
+   {
+      b.push_any(&mut head, &mut avatar);
+   }
+   let status = view.busy.map_or_else(|| view.remote.clone(), str::to_owned);
+   head = b.push_div(head, b.text_block(&tf("Bağlı: {}", &[&view.name]), &status));
+   card = b.push_div(card, head);
+   card = b.push_div(card, b.divider());
+
+   let backup = b.action_row(
+      "fourcord-cloud-backup",
+      t("Şimdi Yedekle"),
+      t("Ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini ve özel \
+       temaları buluta yükler. Silinen/düzenlenen mesaj günlüğü hiçbir zaman yüklenmez."),
+      t("Yedekle"),
+      BtnVariant::Primary,
+      BtnSize::Medium,
+      Action::CloudBackup,
+   );
+   card = b.push_div(card, backup);
+   card = b.push_div(card, b.divider());
    card = b.push_div(
       card,
       b.action_row(
-         "fourcord-backup-export",
-         t("Ayarları Yedekle"),
-         t("4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
-          ve özel temaları tek bir JSON dosyasına kaydeder."),
-         t("Yedekle"),
-         BtnVariant::Primary,
+         "fourcord-cloud-restore",
+         t("Buluttan Geri Yükle"),
+         t("Buluttaki yedeği bu bilgisayara uygular. Önce sorulur; mevcut ayarların geri yüklemeden \
+          önce bilgisayarında saklanır. Geçerli olması için Discord'u yeniden başlatman gerekir."),
+         t("Geri Yükle"),
+         BtnVariant::Secondary,
          BtnSize::Medium,
-         Action::ExportBackup,
+         Action::CloudRestore,
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "fourcord-cloud-auto",
+         t("Otomatik yedekle"),
+         Some(t("Ayarların değiştikten kısa süre sonra buluta yüklenir. Bu bilgisayarın ayarları \
+               buluttaki yedeğin yerine geçer.")),
+         view.auto,
+         Action::CloudAuto,
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "fourcord-cloud-plugin-data",
+         t("Eklenti verilerini dahil et"),
+         Some(t("Eklentilerin kendi depoladığı verileri de yedeğe katar. Varsayılan olarak kapalıdır; \
+               mesaj günlüğü açık olsa da yüklenmez.")),
+         view.plugin_data,
+         Action::CloudPluginData,
       ),
    );
    card = b.push_div(card, b.divider());
    card = b.push_div(
       card,
       b.action_row(
+         "fourcord-cloud-delete",
+         t("Buluttaki Yedeği Sil"),
+         t("Buluttaki yedeği siler. Bağlantın ve bilgisayarındaki ayarlar kalır."),
+         t("Yedeği Sil"),
+         BtnVariant::Critical,
+         BtnSize::Medium,
+         Action::CloudDeleteBackup,
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   b.push_div(
+      card,
+      b.action_row(
+         "fourcord-cloud-disconnect",
+         t("Bağlantıyı Kes"),
+         t("Bu bilgisayarın Bulut Yedekleme bağlantısını kaldırır. İstersen buluttaki tüm verilerin \
+          de silinir."),
+         t("Bağlantıyı Kes"),
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::CloudDisconnect,
+      ),
+   )
+}
+
+/// The old local backup: one JSON file the user saves and loads by hand.
+fn file_card(b: &Builder) -> RawDiv {
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.action_row(
+         "fourcord-backup-export",
+         t("Dosyaya Aktar"),
+         t("4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
+          ve özel temaları tek bir JSON dosyasına kaydeder."),
+         t("Dosyaya Aktar"),
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ExportBackup,
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   b.push_div(
+      card,
+      b.action_row(
          "fourcord-backup-import",
-         t("Yedekten Geri Yükle"),
-         t("Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; \
+         t("Dosyadan İçe Aktar"),
+         t("Daha önce aldığın bir 4Cord yedek dosyasını geri yükler. Önce dosya doğrulanır; \
           bozuksa mevcut ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce \
           otomatik olarak yedeklenir."),
-         t("Geri Yükle"),
+         t("İçe Aktar"),
          BtnVariant::Secondary,
          BtnSize::Medium,
          Action::ImportBackup,
       ),
-   );
-   b.push_div(root, card)
+   )
 }
 
 fn home() -> Option<std::path::PathBuf> {

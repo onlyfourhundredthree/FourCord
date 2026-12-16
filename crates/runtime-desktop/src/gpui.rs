@@ -544,7 +544,7 @@ impl Tab {
          Self::Plugins => "Eklentiler",
          Self::Themes => "Temalar",
          Self::Updater => "Güncelleyici",
-         Self::Backup => "Yedekle / Geri Yükle",
+         Self::Backup => "Bulut Yedekleme",
       })
    }
 
@@ -615,19 +615,6 @@ impl Default for UiState {
 
 static UI_STATE: LazyLock<Mutex<UiState>> = LazyLock::new(|| Mutex::new(UiState::default()));
 
-/// Turns every plugin this platform can run on or off.
-fn set_all_plugins(on: bool) {
-   for plugin in phoenix_runtime::plugins() {
-      if crate::official::find(&plugin.name).is_some()
-         && plugin.state.supported()
-         && plugin.state.is_on() != on
-      {
-         phoenix_runtime::set_enabled(&plugin.name, on);
-      }
-   }
-   crate::modal::force_redraw();
-}
-
 #[derive(Clone)]
 enum Action {
    SetTab(Tab),
@@ -637,7 +624,6 @@ enum Action {
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    ReloadAll,
-   SetAllPlugins(bool),
    OpenDevTools,
    JoinServer,
    SupportProject,
@@ -672,6 +658,16 @@ enum Action {
    OpenThemesFolder,
    ExportBackup,
    ImportBackup,
+   /// Bulut Yedekleme: links this computer through Discord's authorize screen.
+   CloudConnect,
+   CloudBackup,
+   CloudRestore,
+   CloudDeleteBackup,
+   CloudDisconnect,
+   /// The Otomatik yedekle switch.
+   CloudAuto,
+   /// The `Eklenti verilerini dahil et` switch.
+   CloudPluginData,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
 }
@@ -747,6 +743,8 @@ unsafe fn switch_callback(
          },
          Action::TogglePlugin(name) => crate::official::set_enabled(&name, on),
          Action::ToggleTheme(file) => themes::toggle(file, on),
+         Action::CloudAuto => crate::cloud::set_auto(on),
+         Action::CloudPluginData => crate::cloud::set_plugin_data(on),
          _ => {},
       }
    });
@@ -816,7 +814,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
-         Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::RefreshCommunity => {
             phoenix_runtime::community::refresh();
             phoenix_runtime::drafts::refresh_reviews();
@@ -877,6 +874,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::OpenThemesFolder => themes::open_folder(),
          Action::ExportBackup => backup_tab::export(),
          Action::ImportBackup => backup_tab::import(),
+         Action::CloudConnect => crate::cloud::connect(),
+         Action::CloudBackup => crate::cloud::backup_now(),
+         Action::CloudRestore => crate::cloud::restore(),
+         Action::CloudDeleteBackup => crate::cloud::delete_backup(),
+         Action::CloudDisconnect => crate::cloud::disconnect(),
          _ => {},
       }
    });
