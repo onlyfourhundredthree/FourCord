@@ -18,6 +18,18 @@
 !.cargo/
 !.cargo/config.toml
 
+!assets/
+!assets/icon.ico
+!assets/icon-256.png
+!assets/icon-256.rgba
+!assets/logo-header.rgba
+!assets/logo-readme.png
+!assets/fonts/
+!assets/fonts/*
+
+!official-plugins/
+!official-plugins/*.js
+
 !.github/
 !.github/ISSUE_TEMPLATE/
 !.github/ISSUE_TEMPLATE/*.md
