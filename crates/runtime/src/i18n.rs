@@ -177,6 +177,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Bu Discord sürümünde çalışmıyor", "Doesn't work on this Discord version"),
    ("Burada bir şey yok", "Nothing here"),
    ("Kodu Düzenle", "Edit Code"),
+   // Official plugins' names, which the index lists in Turkish.
+   ("Mesaj Kaydedici", "MessageLogger"),
+   ("İlişki Bildirici", "RelationshipNotifier"),
+   ("Henüz yüklenmedi, açınca indirilir", "Not installed yet, downloaded when switched on"),
    ("Gönder", "Submit"),
    ("Sil", "Delete"),
    ("+ Yeni Eklenti Oluştur", "+ Create New Plugin"),

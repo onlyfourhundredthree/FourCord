@@ -839,6 +839,17 @@ pub fn matching_request_hooks(method: &str, path: &str) -> Vec<u64> {
       .collect()
 }
 
+/// Whether the plugin behind `onResponse` hook `id` may change replies, which
+/// takes `DiscordWrite`. With `DiscordRead` alone a hook only watches them.
+#[must_use]
+pub fn response_hook_rewrites(id: u64) -> bool {
+   RESPONSE_HOOKS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .any(|hook| hook.id == id && hook.permissions.allows(Permission::DiscordWrite))
+}
+
 /// Returns the registered `onResponse` hook ids matching `(method, path)`.
 #[must_use]
 pub fn matching_response_hooks(method: &str, path: &str) -> Vec<u64> {

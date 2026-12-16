@@ -582,7 +582,12 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          );
       }
       if !found.plugins.is_empty() {
-         let plugins = found.plugins.join(", ");
+         let plugins = found
+            .plugins
+            .iter()
+            .map(|name| phoenix_runtime::official::display_name(name))
+            .collect::<Vec<_>>()
+            .join(", ");
          let desc = found.loader.as_ref().map_or_else(
             || {
                development_note().map_or_else(

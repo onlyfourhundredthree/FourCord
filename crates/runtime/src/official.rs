@@ -183,10 +183,84 @@ pub fn find(id: &str) -> Option<Official> {
    list().into_iter().find(|plugin| plugin.id == id)
 }
 
+/// The name to show for plugin `id`: an official plugin's listed name (Turkish
+/// in the index) in the interface language, any other plugin's own id.
+#[must_use]
+pub fn display_name(id: &str) -> String {
+   find(id).map_or_else(|| id.to_owned(), |plugin| translated_name(&plugin))
+}
+
+/// `plugin`'s listed name in the interface language.
+#[must_use]
+pub fn translated_name(plugin: &Official) -> String {
+   crate::i18n::t(&plugin.name).to_owned()
+}
+
 /// Whether FourCord loads and installs a plugin named `name`.
 #[must_use]
 pub fn allowed(name: &str) -> bool {
    find(name).is_some()
+}
+
+/// What loading an installed official plugin's file should do.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+   /// The file is the one the index lists.
+   Run,
+   /// The file differs, but the copy built into this loader is the listed one.
+   Restore(&'static str),
+   /// The file differs and no built-in copy matches: skip it and download it.
+   Reinstall,
+}
+
+fn judge(entry: &Official, bytes: &[u8], bundled: Option<&'static str>) -> Verdict {
+   if crate::sha256(bytes) == entry.sha256 {
+      return Verdict::Run;
+   }
+   match bundled {
+      Some(source) if crate::sha256(source.as_bytes()) == entry.sha256 => Verdict::Restore(source),
+      _ => Verdict::Reinstall,
+   }
+}
+
+/// Compares an installed copy of official plugin `id` with the index: the
+/// loader only runs the exact file the index lists. `None` when `id` is not
+/// official.
+pub(crate) fn verify(id: &str, bytes: &[u8]) -> Option<Verdict> {
+   let entry = find(id)?;
+   let verdict = judge(&entry, bytes, compiled(id));
+   match verdict {
+      Verdict::Run => {},
+      Verdict::Restore(_) => {
+         log::warn!("{id}: the file is not the one the official index lists, restoring the built-in copy");
+      },
+      Verdict::Reinstall => {
+         log::warn!("{id}: the file is not the one the official index lists, not loading it; downloading it again");
+         lock(&MARKED).push(id.to_owned());
+      },
+   }
+   Some(verdict)
+}
+
+/// Official plugins whose file did not match the index at load.
+static MARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Downloads again, in the background, every plugin [`verify`] rejected. The
+/// download is checked against the index before it is saved and loaded.
+pub(crate) fn reinstall_marked() {
+   let ids = std::mem::take(&mut *lock(&MARKED));
+   if ids.is_empty() {
+      return;
+   }
+   std::thread::spawn(move || {
+      for id in ids {
+         match install(&id) {
+            Ok(installed) => log::info!("official: reinstalled {installed}"),
+            Err(err) => log::warn!("official: reinstalling {id}: {err}"),
+         }
+      }
+      crate::refresh_settings();
+   });
 }
 
 /// Downloads official plugin `id` and installs it, once its SHA-256 is the
@@ -404,6 +478,78 @@ mod tests {
       assert!(parse(b"{}").is_err());
       assert!(parse(b"[]").is_err(), "the bare list is not the site's shape");
       assert!(parse(br#"{"schema":2,"plugins":[]}"#).is_err(), "an unknown schema");
+   }
+
+   /// Every compiled plugin's listed (Turkish) name has an English text.
+   #[test]
+   fn listed_names_are_translated() {
+      for plugin in parse_compiled(COMPILED_INDEX.as_bytes()).unwrap() {
+         assert!(
+            crate::i18n::has_english(&plugin.name),
+            "{:?} (the name of {}) has no English text",
+            plugin.name,
+            plugin.id
+         );
+      }
+   }
+
+   fn listed_as(source: &str) -> Official {
+      Official {
+         sha256: crate::sha256(source.as_bytes()),
+         ..entry("message-logger")
+      }
+   }
+
+   #[test]
+   fn the_listed_file_runs() {
+      let listed = listed_as("const a = 1;");
+      assert_eq!(judge(&listed, b"const a = 1;", None), Verdict::Run);
+   }
+
+   #[test]
+   fn a_cached_index_newer_than_the_built_in_copy_runs_the_updated_file() {
+      let listed = listed_as("const newer = 1;");
+      assert_eq!(judge(&listed, b"const newer = 1;", Some("const older = 1;")), Verdict::Run);
+   }
+
+   #[test]
+   fn a_tampered_file_is_restored_when_the_built_in_copy_is_listed() {
+      let listed = listed_as("const a = 1;");
+      assert_eq!(
+         judge(&listed, b"const evil = 1;", Some("const a = 1;")),
+         Verdict::Restore("const a = 1;")
+      );
+   }
+
+   #[test]
+   fn a_tampered_file_is_downloaded_again_when_no_built_in_copy_is_listed() {
+      let listed = listed_as("const newer = 1;");
+      assert_eq!(judge(&listed, b"const evil = 1;", Some("const older = 1;")), Verdict::Reinstall);
+      assert_eq!(judge(&listed, b"const evil = 1;", None), Verdict::Reinstall);
+   }
+
+   #[test]
+   fn the_built_in_plugins_verify_and_a_changed_one_is_marked() {
+      let source = compiled("message-logger").unwrap();
+      assert_eq!(verify("message-logger", source.as_bytes()), Some(Verdict::Run));
+      assert_eq!(verify("stranger", b"x"), None);
+      assert_eq!(
+         verify("message-logger", b"const evil = 1;"),
+         Some(Verdict::Restore(source))
+      );
+   }
+
+   #[test]
+   fn official_ids_cannot_be_saved_by_hand() {
+      assert!(matches!(
+         crate::save_source("message-logger", "const evil = 1;".to_owned()),
+         Err(crate::Error::OfficialReadOnly { .. })
+      ));
+   }
+
+   #[test]
+   fn unlisted_plugins_keep_their_id() {
+      assert_eq!(display_name("not-an-official-plugin"), "not-an-official-plugin");
    }
 
    #[test]

@@ -1293,6 +1293,8 @@ declare namespace Phoenix {
     /// change the status too (desktop only: mobile keeps the reply's status), synchronously or as
     /// a Promise; runs off Phoenix's UI thread with a 4s fallback to the original reply. Like
     /// `onRequest`, never sees replies that carry login tokens.
+    /// `discord-read` is enough to watch replies; a returned `{ body }` or `{ status }` only takes
+    /// effect with `discord-write`.
     onResponse(
       filter: RequestFilter,
       handler: (res: InterceptedResponse) => ResponseHookResult | Promise<ResponseHookResult>
@@ -2003,6 +2005,10 @@ declare namespace Phoenix {
 
   interface Stores {
     sql<Row = Record<string, unknown>>(query: string, ...args: unknown[]): Promise<Row[]>;
+    /// Message `id` as Phoenix stores it, now and synchronously, or null: the live row the client last
+    /// drew (about the last 500 messages shown), else its cache on disk. Unlike `sql` it can run in a
+    /// hook that can't wait, like a delete's `before`. `channelId` may be null when it isn't known.
+    message<Message = Record<string, unknown>>(channelId: string | null, id: string): Message | null;
   }
 
   interface FetchInit {

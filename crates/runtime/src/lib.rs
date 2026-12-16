@@ -198,6 +198,8 @@ pub enum Error {
    LoaderOutdated { version: String },
    #[error("{name}: FourCord yalnızca kendi eklentilerini ve onaylı topluluk eklentilerini kurar")]
    NotOfficial { name: String },
+   #[error("{name}: 4Cord'un kendi eklentisi, yalnızca resmi dizinden kurulabilir ve elle değiştirilemez")]
+   OfficialReadOnly { name: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
       url:      String,
@@ -1027,7 +1029,7 @@ fn add(
    })?;
    installer::check(&name, &source)?;
    let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
-   save_source(&name, source)?;
+   save_source_trusted(&name, source)?;
    needs_restart(&name);
    Ok(installer::Installed { name, replaced })
 }
@@ -1077,8 +1079,18 @@ fn save_wasm_locked(name: &str, bytes: &[u8]) -> Result<(), Error> {
 
 /// Loads `source` as the plugin's code, bundled or not, and writes it to
 /// `home/plugins/<name>.js` once it started. Code that throws while starting
-/// is not saved, and the version that ran before runs on.
+/// is not saved, and the version that ran before runs on. An official
+/// plugin's id is refused: its file only ever comes from [`official::install`],
+/// verified against the official index.
 pub fn save_source(name: &str, source: String) -> Result<(), Error> {
+   if official::allowed(name) {
+      return Err(Error::OfficialReadOnly { name: name.to_owned() });
+   }
+   save_source_trusted(name, source)
+}
+
+/// [`save_source`] for callers that already checked where `source` came from.
+fn save_source_trusted(name: &str, source: String) -> Result<(), Error> {
    let _guard = initial_plugins::file_lock();
    save_source_locked(name, source, true)
 }
@@ -1318,6 +1330,8 @@ pub fn start_hooked(
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
    platform.started(first_run, &plugins);
+   // Re-downloads official plugins whose file did not match the index.
+   official::reinstall_marked();
    // Brings community plugins in line with the maintainers' approved list.
    community::refresh();
    // Brings installed official plugins in line with the list on GitHub.

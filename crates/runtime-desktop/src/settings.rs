@@ -7,8 +7,8 @@
 //!    is lowered by one, so the last page (`Other -> Phoenix`) falls through to
 //!    `return true` and shows with Discord's own label and content.
 //! 2. The sidebar's entry push gets a **FourCord Ayarları** category with native
-//!    rows built by Log Out's constructor, inserted at the top before the
-//!    first category, and
+//!    rows built by Log Out's constructor, inserted before the second category,
+//!    directly under the account group (counted, not matched by text), and
 //!    `host::section` (the one loader of the Privacy and Notifications pages'
 //!    loading ids) draws [`gpui::render_fourcord_page`] instead of the active
 //!    page while FourCord is open.
@@ -258,8 +258,9 @@ type HeadingFn = unsafe extern "C" fn(*mut u8, *const Heading) -> *mut u8;
 static ORIG_HEADING: OnceLock<HeadingFn> = OnceLock::new();
 
 thread_local! {
-   // Set when the sidebar starts rendering so FourCord is inserted before the first category.
-   static INSERT_TOP: Cell<bool> = const { Cell::new(false) };
+   // Set when the sidebar starts rendering: how many categories still pass before FourCord's
+   // slot (`None` once taken), see [`take_slot`].
+   static INSERT_SLOT: Cell<Option<u8>> = const { Cell::new(None) };
    static NEXT_CATEGORY: Cell<*mut u8> = const { Cell::new(ptr::null_mut()) };
    // Set while FourCord runs the page setter, whose page change keeps it open.
    static SELECTING: Cell<bool> = const { Cell::new(false) };
@@ -920,7 +921,7 @@ unsafe extern "C" fn sidebar_detour(
    let Some(orig) = ORIG_SIDEBAR.get().copied() else {
       return sret;
    };
-   INSERT_TOP.set(true);
+   INSERT_SLOT.set(Some(SKIPPED_CATEGORIES));
    NEXT_CATEGORY.set(ptr::null_mut());
    if PENDING.swap(false, Ordering::AcqRel) {
       select_phoenix(host_state, cx);
@@ -1011,7 +1012,7 @@ unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Heading) -> *m
    let result = unsafe { orig(out, heading) };
    if let Some(rows) = ROWS.get()
       && let Some(group) = &rows.group
-      && INSERT_TOP.replace(false)
+      && take_slot(&INSERT_SLOT)
    {
       match group.inline {
          Some((push, list)) => {
@@ -1024,7 +1025,31 @@ unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Heading) -> *m
    result
 }
 
-/// Inserts FourCord at the top before the first sidebar category. Without
+/// Categories FourCord's own passes before it sits: Discord's first one is the
+/// account group (User Settings: My Account and its pages), so FourCord goes
+/// right before the second, directly under the account section. The position is
+/// counted, not matched by localized text.
+const SKIPPED_CATEGORIES: u8 = 1;
+
+/// Counts one category construction down and tells whether it is the one
+/// FourCord goes before. Spent after that, so later categories pass. A sidebar
+/// with fewer categories than [`SKIPPED_CATEGORIES`] + 1 never reaches the slot.
+fn take_slot(slot: &'static std::thread::LocalKey<Cell<Option<u8>>>) -> bool {
+   slot.with(|slot| match slot.get() {
+      Some(0) => {
+         slot.set(None);
+         true
+      },
+      Some(left) => {
+         slot.set(Some(left - 1));
+         false
+      },
+      None => false,
+   })
+}
+
+/// Inserts FourCord before the sidebar's second category, under the account
+/// group. Without
 /// category support, the single-row fallback remains before Log Out.
 unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
    let Some(orig) = ORIG_PUSH.get().copied() else {
@@ -1250,4 +1275,30 @@ unsafe fn render_section(
       }
    }
    false
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   thread_local! {
+      static SLOT: Cell<Option<u8>> = const { Cell::new(None) };
+   }
+
+   #[test]
+   fn fourcord_goes_before_the_second_category_once() {
+      SLOT.set(Some(SKIPPED_CATEGORIES));
+      assert!(!take_slot(&SLOT), "the account group's own category passes");
+      assert!(take_slot(&SLOT), "FourCord goes before the second");
+      assert!(!take_slot(&SLOT), "and only there");
+      assert!(!take_slot(&SLOT));
+   }
+
+   #[test]
+   fn a_sidebar_with_one_category_never_reaches_the_slot() {
+      SLOT.set(Some(SKIPPED_CATEGORIES));
+      assert!(!take_slot(&SLOT));
+      SLOT.set(None);
+      assert!(!take_slot(&SLOT));
+   }
 }

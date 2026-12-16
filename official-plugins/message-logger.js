@@ -1,5 +1,5 @@
 // @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
-// @version 1.0.1
+// @version 1.0.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -192,7 +192,7 @@ function entryFor(id, channel, guild) {
 
 /// Decides what a delete of `id` does. True when the message is kept on screen.
 function keepDeleted(id, channel, guild) {
-  const message = cache.get(id);
+  const message = recall(id, channel);
   // Only messages seen here can be shown again, anything else goes through.
   if (!message) return false;
   if (message.flags & EPHEMERAL || shouldIgnore(message, false, guild)) {
@@ -267,28 +267,34 @@ try {
   phoenix.log.warn("message-logger: geçmiş yanıtları izlenemedi", e);
 }
 
-/// Message ids already looked up in Phoenix's cache, found or not.
-const looked = new Set();
-
-/// Reads a message Phoenix cached on disk into the cache. Hooks can't wait, so this runs ahead
-/// of time, when Discord draws the message.
-function lookup(id) {
-  const sql = phoenix.stores?.sql;
-  if (!sql || cache.has(id) || looked.has(id)) return;
-  looked.add(id);
-  if (looked.size > CACHE_LIMIT) looked.delete(looked.values().next().value);
-  sql("SELECT v FROM messages WHERE k LIKE ? LIMIT 1", "%:" + String(id).padStart(20, "0"))
-    .then((rows) => {
-      let v = rows?.[0]?.v;
-      if (typeof v === "string") v = JSON.parse(v);
-      if (v?.id === id && !cache.has(id)) remember(v);
-    })
-    .catch(() => {});
+/// Ids as strings, whichever way Phoenix's own copy of a message writes them.
+function normalize(m) {
+  for (const key of ["id", "channel_id", "guild_id"]) if (m[key] != null) m[key] = String(m[key]);
+  if (m.author?.id != null) m.author.id = String(m.author.id);
+  return m;
 }
 
+/// The message as last seen, asking Phoenix for it when this plugin never saw it: one sent while
+/// Discord was closed, or loaded as history without a gateway event. `stores.message` answers at
+/// once, from the live chat row or Phoenix's cache, because a delete hook can't wait.
+function recall(id, channel) {
+  const seen = cache.get(id);
+  if (seen) return seen;
+  try {
+    const found = phoenix.stores?.message?.(channel ?? null, id);
+    if (found && String(found.id) === id) {
+      const message = normalize(found);
+      remember(message);
+      return message;
+    }
+  } catch (e) {
+    phoenix.log.warn("message-logger: mesaj okunamadı", e);
+  }
+  return undefined;
+}
 phoenix.hook(phoenix.gateway.messageUpdate, {
   before(p) {
-    const old = cache.get(p.id);
+    const old = recall(p.id, p.channel_id);
     let changed = false;
     if (
       old &&
@@ -351,7 +357,7 @@ const accessory = phoenix.ui.addMessageAccessory({
   render(ctx) {
     // Remember what Discord shows, unless a newer copy is already held.
     if (ctx.message && !cache.has(ctx.messageId)) remember(ctx.message);
-    else if (!ctx.message) lookup(ctx.messageId);
+    else if (!ctx.message) recall(ctx.messageId, ctx.channelId);
     const entry = log.get(ctx.messageId);
     if (!entry) return null;
 

@@ -2381,7 +2381,9 @@ fn drop_page_buttons(ctx: &Ctx<'_>, owner: u64) {
 
 /// `phoenix.ui.toast`, as a banner named after the plugin.
 fn toast(plugin: &str, message: &str) {
-   if notices::show(Notice::plain(plugin, message, None)).is_some() {
+   if notices::show(Notice::plain(&phoenix_runtime::official::display_name(plugin), message, None))
+      .is_some()
+   {
       log::info!("[toast] {plugin}: {message}");
    } else {
       phoenix_ui_desktop::toast(message);
@@ -2422,7 +2424,7 @@ fn notify<'js>(
       })
       .map(|url| notices::Picture { url, round });
    let Some(id) = notices::show(Notice {
-      source: plugin.to_owned(),
+      source: phoenix_runtime::official::display_name(plugin),
       title: title.clone(),
       body: body.clone(),
       accent,

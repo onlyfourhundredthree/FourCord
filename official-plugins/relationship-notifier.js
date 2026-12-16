@@ -1,5 +1,5 @@
 // @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.
-// @version 1.0.0
+// @version 1.0.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord

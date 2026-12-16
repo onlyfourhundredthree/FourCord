@@ -851,6 +851,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          #[cfg(any(windows, target_os = "linux"))]
          Action::DiscordUpdate(step) => general::run_discord_step(step),
          Action::EditPluginCode(name) => {
+            // Official plugins stay the exact files the index lists.
+            if phoenix_runtime::official::allowed(&name) {
+               return;
+            }
             let Some(source) = phoenix_runtime::source(&name) else {
                phoenix_ui_desktop::toast(&phoenix_runtime::i18n::tf(
                   "{} kaynağı okunamadı",

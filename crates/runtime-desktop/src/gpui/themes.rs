@@ -880,7 +880,7 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
       }
       desc.push_str(&part);
    }
-   let text = card_text(b, &theme.name, &desc, None);
+   let text = card_text(b, &theme.name, &desc, None, None);
    let mut controls = b.h_row(8.0, false);
    if theme.settings
       && let Some(gear) = b.icon_button(

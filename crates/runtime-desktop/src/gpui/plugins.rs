@@ -78,7 +78,9 @@ pub(super) fn render_tab(
       .filter_map(|official| {
          let info = plugins.iter().find(|plugin| plugin.name == official.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
-         let found = matches_query(&official.name, Some(t(&official.description)), &query)
+         let name = phoenix_runtime::official::translated_name(official);
+         let found = matches_query(&name, Some(t(&official.description)), &query)
+            || matches_query(&official.name, None, &query)
             || matches_query(&official.id, Some(&official.tags.join(" ")), &query);
          (ui.filter.keeps(on) && found).then(|| {
             let version = info
@@ -97,7 +99,7 @@ pub(super) fn render_tab(
             plugin_card(
                b,
                &official.id,
-               &official.name,
+               &name,
                t(&official.description),
                meta,
                info,
@@ -307,7 +309,7 @@ fn plugin_card(
    } else {
       meta
    };
-   let text = card_text(b, name, &desc, badge);
+   let text = card_text(b, name, &desc, badge, Some(Action::OpenPlugin(id.to_owned())));
 
    let mut controls = b.h_row(8.0, false);
    if let Some(plugin) = info {
@@ -352,7 +354,7 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
       Some(version) => format!("{id} v{version}"),
       None => id.to_owned(),
    };
-   let mut body = card_text(b, &title, &desc, badge);
+   let mut body = card_text(b, &title, &desc, badge, Some(Action::OpenPlugin(id.to_owned())));
    let mut buttons = b.h_row(6.0, false);
    buttons = b.push_button(
       buttons,
@@ -462,8 +464,18 @@ const TAG: [f32; 4] = [0.65, 0.83, 0.74, 1.0];
 const DRAFT: [f32; 4] = [0.11, 0.86, 0.57, 1.0];
 
 /// A card's name over its description, with `badge` under them.
-pub(super) fn card_text(b: &Builder, name: &str, desc: &str, badge: Option<RawDiv>) -> RawDiv {
+pub(super) fn card_text(
+   b: &Builder,
+   name: &str,
+   desc: &str,
+   badge: Option<RawDiv>,
+   open: Option<Action>,
+) -> RawDiv {
    let mut text = b.v_stack(6.0);
+   // The name and description are what a press opens; the badge line under
+   // them holds its own links (the author's profile), so it stays outside, or
+   // pressing the author would open the page too.
+   let mut head = b.v_stack(6.0);
    // The styled lines need optional symbols; a build without them still names
    // the plugin and shows its description through the required text block.
    match (
@@ -471,11 +483,15 @@ pub(super) fn card_text(b: &Builder, name: &str, desc: &str, badge: Option<RawDi
       b.text_line(desc, b.theme.muted, 13.0),
    ) {
       (Some(title), Some(line)) => {
-         text = b.push_div(text, title);
-         text = b.push_div(text, line);
+         head = b.push_div(head, title);
+         head = b.push_div(head, line);
       },
-      _ => text = b.push_div(text, b.text_block(name, desc)),
+      _ => head = b.push_div(head, b.text_block(name, desc)),
    }
+   if let Some(action) = open {
+      head = b.clickable(head, action);
+   }
+   text = b.push_div(text, head);
    match badge {
       Some(badge) => b.push_div(text, badge),
       None => text,

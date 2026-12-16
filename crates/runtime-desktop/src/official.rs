@@ -33,7 +33,11 @@ pub fn set_enabled(id: &str, on: bool) {
 
 fn install(official: &Official) {
    let result = phoenix_runtime::official::install(&official.id);
-   announce(&official.id, &official.name, result);
+   announce(
+      &official.id,
+      &phoenix_runtime::official::translated_name(official),
+      result,
+   );
 }
 
 /// Asks the user to allow what community plugin `entry` reaches, then

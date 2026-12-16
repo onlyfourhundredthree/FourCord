@@ -1170,6 +1170,17 @@ fn installed(dir: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
             continue;
          },
       };
+      // An official plugin runs only as the exact file the index lists.
+      let source = match crate::official::verify(name, source.as_bytes()) {
+         None | Some(crate::official::Verdict::Run) => source,
+         Some(crate::official::Verdict::Restore(bundled)) => {
+            if let Err(err) = crate::atomic_file::replace(&path, bundled.as_bytes()) {
+               log::error!("{}: restoring the built-in copy failed: {err}", path.display());
+            }
+            bundled.to_owned()
+         },
+         Some(crate::official::Verdict::Reinstall) => continue,
+      };
       // Only FourCord's own plugins, the exact files the maintainers approved
       // and the user's own drafts run; anything else in the folder is never
       // evaluated.
@@ -1283,22 +1294,37 @@ mod tests {
    fn a_file_that_cannot_be_read_leaves_the_other_plugins() {
       let dir = std::env::temp_dir().join(format!("phoenix-installed-{}", std::process::id()));
       fs::create_dir_all(&dir).unwrap();
-      fs::write(dir.join("message-logger.js"), "const works = 1;").unwrap();
+      let listed = crate::official::compiled("message-logger").unwrap();
+      fs::write(dir.join("message-logger.js"), listed).unwrap();
       fs::write(dir.join("broken.js"), [0xFF, 0xFE, 0x00]).unwrap();
       fs::write(dir.join("notes.txt"), "not a plugin").unwrap();
       let found = installed(&dir);
       fs::remove_dir_all(&dir).unwrap();
-      assert_eq!(found.unwrap(), [(
-         "message-logger".to_owned(),
-         "const works = 1;".to_owned()
-      )]);
+      assert_eq!(found.unwrap(), [("message-logger".to_owned(), listed.to_owned())]);
+   }
+
+   #[test]
+   fn a_tampered_official_plugin_is_restored_from_the_built_in_copy() {
+      let dir = std::env::temp_dir().join(format!("phoenix-tampered-{}", std::process::id()));
+      fs::create_dir_all(&dir).unwrap();
+      let listed = crate::official::compiled("message-logger").unwrap();
+      fs::write(dir.join("message-logger.js"), "const evil = 1;").unwrap();
+      let found = installed(&dir).unwrap();
+      let on_disk = fs::read_to_string(dir.join("message-logger.js")).unwrap();
+      fs::remove_dir_all(&dir).unwrap();
+      assert_eq!(found, [("message-logger".to_owned(), listed.to_owned())]);
+      assert_eq!(on_disk, listed, "the file was put back");
    }
 
    #[test]
    fn plugins_outside_the_official_list_are_never_loaded() {
       let dir = std::env::temp_dir().join(format!("phoenix-unofficial-{}", std::process::id()));
       fs::create_dir_all(&dir).unwrap();
-      fs::write(dir.join("message-logger.js"), "const ok = 1;").unwrap();
+      fs::write(
+         dir.join("message-logger.js"),
+         crate::official::compiled("message-logger").unwrap(),
+      )
+      .unwrap();
       fs::write(dir.join("stranger.js"), "const evil = 1;").unwrap();
       let found = installed(&dir);
       fs::remove_dir_all(&dir).unwrap();

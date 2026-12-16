@@ -115,9 +115,15 @@ fn page_button(
 /// A plugin's modal: what it is and reaches, its actions, and its settings
 /// while it is on.
 fn page(name: &str) -> Option<PageModalSpec> {
-   let plugin = phoenix_runtime::plugins()
+   let Some(plugin) = phoenix_runtime::plugins()
       .into_iter()
-      .find(|p| p.name == name)?;
+      .find(|p| p.name == name)
+   else {
+      // A plugin never switched on isn't loaded yet; its card still opens a
+      // page from what the lists say about it.
+      return listed_page(name);
+   };
+   let title = page_title(&plugin.name);
    let mut sections = Vec::new();
    if let Some(desc) = &plugin.header.description {
       sections.push(ModalSection::Text {
@@ -131,10 +137,7 @@ fn page(name: &str) -> Option<PageModalSpec> {
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
    if plugin.settings.is_empty() {
-      return Some(PageModalSpec {
-         title: plugin.name,
-         sections,
-      });
+      return Some(PageModalSpec { title, sections });
    }
    if plugin.state.is_on() {
       for setting in &plugin.settings {
@@ -146,9 +149,39 @@ fn page(name: &str) -> Option<PageModalSpec> {
          text:  t("Ayarları değiştirmek için eklentiyi etkinleştir.").to_owned(),
       });
    }
+   Some(PageModalSpec { title, sections })
+}
+
+/// The page's title: an official plugin's name in the interface language, a
+/// community plugin's listed name, else the plugin's own name.
+fn page_title(name: &str) -> String {
+   if let Some(official) = crate::official::find(name) {
+      return phoenix_runtime::official::translated_name(&official);
+   }
+   phoenix_runtime::community::find(name).map_or_else(|| name.to_owned(), |entry| entry.name)
+}
+
+/// The page of an official or community plugin that isn't installed yet:
+/// what it is, with its switch on the card.
+fn listed_page(name: &str) -> Option<PageModalSpec> {
+   let (description, version) = if let Some(official) = crate::official::find(name) {
+      (t(&official.description).to_owned(), official.version)
+   } else {
+      let entry = phoenix_runtime::community::find(name)?;
+      (entry.description, entry.version)
+   };
    Some(PageModalSpec {
-      title: plugin.name,
-      sections,
+      title:    page_title(name),
+      sections: vec![
+         ModalSection::Text {
+            title: None,
+            text:  description,
+         },
+         ModalSection::Text {
+            title: Some(t("Hakkında").to_owned()),
+            text:  format!("v{version}\n{}", t("Henüz yüklenmedi, açınca indirilir")),
+         },
+      ],
    })
 }
 
@@ -192,11 +225,18 @@ fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    about.join("\n")
 }
 
+/// Whether plugin `name`'s code may be edited here: not an official plugin,
+/// whose file must stay the one the index lists, nor a wasm component.
+pub(super) fn can_edit_code(name: &str) -> bool {
+   !phoenix_runtime::official::allowed(name) && !phoenix_runtime::runs_wasm(name)
+}
+
 /// Edit Code, then Reload while the plugin runs, or Remove while it is off.
 fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    let mut actions = Vec::new();
-   // A wasm plugin has no JS source to edit.
-   if !phoenix_runtime::runs_wasm(&plugin.name) {
+   // A wasm plugin has no JS source to edit, and an official plugin runs only
+   // as the exact file the index lists, so its code isn't offered for editing.
+   if can_edit_code(&plugin.name) {
       let owned = plugin.name.clone();
       actions.push(page_button(t("Kodu Düzenle"), false, move || {
          // Edit Code does not touch the GPUI window or app context.

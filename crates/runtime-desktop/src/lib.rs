@@ -1401,7 +1401,12 @@ impl Platform for Desktop {
                }
             }
             if !update.plugins.is_empty() {
-               parts.push(tf("eklentiler: {}", &[&update.plugins.join(", ")]));
+               let names: Vec<String> = update
+                  .plugins
+                  .iter()
+                  .map(|name| phoenix_runtime::official::display_name(name))
+                  .collect();
+               parts.push(tf("eklentiler: {}", &[&names.join(", ")]));
             }
             let body = if parts.is_empty() {
                t("Ayarlar -> 4Cord'u açın").to_owned()
@@ -1450,6 +1455,10 @@ impl Platform for Desktop {
             }
          },
          Notice::PluginsUpdated(names) if !names.is_empty() => {
+            let names: Vec<String> = names
+               .iter()
+               .map(|name| phoenix_runtime::official::display_name(name))
+               .collect();
             let body = tf("Yeniden yüklendi: {}", &[&names.join(", ")]);
             phoenix_ui_desktop::notify(t("Eklentiler güncellendi"), Some(&body));
          },

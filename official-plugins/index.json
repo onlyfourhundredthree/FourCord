@@ -1,18 +1,18 @@
 [
   {
     "id": "message-logger",
-    "name": "MessageLogger",
+    "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.0.1",
-    "sha256": "482de3264d625151333bc758b3afd29b090586bb2ce342234d36c43322a191ad"
+    "version": "1.0.2",
+    "sha256": "c46475a7add55be33aecd5db41a4a62476edda7d68faec625b7b433769de26dc"
   },
   {
     "id": "relationship-notifier",
-    "name": "RelationshipNotifier",
+    "name": "İlişki Bildirici",
     "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
     "tags": ["Sosyal", "Bildirim"],
-    "version": "1.0.0",
-    "sha256": "404471fa7d3e1b070bdc61116ba5123eaba5f7f00c1627cae8632e282c431088"
+    "version": "1.0.1",
+    "sha256": "a7286d29ee5079a3f80d3e1d6d1497a04c3785b51eb576e7588c3b9aa1c5c0a8"
   }
 ]

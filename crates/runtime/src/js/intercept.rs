@@ -318,14 +318,17 @@ fn run_response_chain<'js>(ctx: &Ctx<'js>, mut pending: Pending) {
             continue;
          },
       };
+      let may_rewrite = discord::response_hook_rewrites(hook_id);
       let Some(promise) = result.as_promise() else {
-         if let Some(next_body) = extract_hook_body(ctx, &result)
-            && !body_refused(ctx, &plugin, &pending.body, &next_body)
-         {
-            pending.body = next_body;
-         }
-         if let Some(next_status) = extract_hook_status(&result) {
-            pending.status = next_status;
+         if may_rewrite {
+            if let Some(next_body) = extract_hook_body(ctx, &result)
+               && !body_refused(ctx, &plugin, &pending.body, &next_body)
+            {
+               pending.body = next_body;
+            }
+            if let Some(next_status) = extract_hook_status(&result) {
+               pending.status = next_status;
+            }
          }
          continue;
       };
@@ -337,13 +340,15 @@ fn run_response_chain<'js>(ctx: &Ctx<'js>, mut pending: Pending) {
          let Some(mut rest) = take_pending(&ok_shared) else {
             return;
          };
-         if let Some(next_body) = extract_hook_body(value.ctx(), &value)
-            && !body_refused(value.ctx(), &ok_plugin, &rest.body, &next_body)
-         {
-            rest.body = next_body;
-         }
-         if let Some(next_status) = extract_hook_status(&value) {
-            rest.status = next_status;
+         if may_rewrite {
+            if let Some(next_body) = extract_hook_body(value.ctx(), &value)
+               && !body_refused(value.ctx(), &ok_plugin, &rest.body, &next_body)
+            {
+               rest.body = next_body;
+            }
+            if let Some(next_status) = extract_hook_status(&value) {
+               rest.status = next_status;
+            }
          }
          run_response_chain(value.ctx(), rest);
       });
@@ -431,7 +436,9 @@ pub fn add_discord_hooks<'js>(
                owner_res.clone(),
                parsed,
                Arc::clone(&granted),
-               Permission::DiscordWrite,
+               // Watching replies is a read. A hook's rewrite only counts with
+               // `DiscordWrite` (see `run_response_chain`).
+               Permission::DiscordRead,
             );
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
                if let Some(registry) = ctx.userdata::<Registry<'js>>() {
@@ -443,4 +450,67 @@ pub fn add_discord_hooks<'js>(
       )?,
    )?;
    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+   use std::{
+      collections::BTreeSet,
+      sync::mpsc,
+   };
+
+   use phoenix_sigs::registry::GatewayRegistry;
+   use rquickjs::Persistent;
+
+   use super::*;
+
+   /// Registers a hook that returns `{ body: "[]" }` for `plugin` holding
+   /// `held`, runs a reply through it, and returns (hook ran, delivered body).
+   fn reply_through(engine: &Engine, plugin: &str, held: &[Permission]) -> (bool, String) {
+      let permissions = Arc::new(Permissions::Declared(held.iter().copied().collect::<BTreeSet<_>>()));
+      let path = "/zz-intercept-test/1/messages";
+      let seen = engine.with(|ctx| {
+         ctx.userdata::<Registry<'_>>()
+            .unwrap()
+            .granted
+            .borrow_mut()
+            .insert(plugin.to_owned(), Arc::clone(&permissions));
+         let object = Object::new(ctx.clone()).unwrap();
+         add_discord_hooks(&ctx, plugin, &object, &permissions).unwrap();
+         let seen = Object::new(ctx.clone()).unwrap();
+         seen.set("ran", false).unwrap();
+         ctx.eval::<Function<'_>, _>(
+            r#"(discord, seen) => {
+               discord.onResponse({ method: "GET", pathIncludes: "/zz-intercept-test/" }, (res) => {
+                  seen.ran = res.status === 200 && res.json()[0].id === "9";
+                  return { body: "[]" };
+               });
+            }"#,
+         )
+         .unwrap()
+         .call::<_, ()>((object, seen.clone()))
+         .catch(&ctx)
+         .unwrap();
+         Persistent::save(&ctx, seen)
+      });
+      let matched = discord::matching_response_hooks("GET", path);
+      assert_eq!(matched.len(), usize::from(!held.is_empty()), "a hook holding {held:?}");
+      let (done, delivered) = mpsc::channel();
+      engine.intercept_response(matched, "GET".to_owned(), path.to_owned(), 200, br#"[{"id":"9"}]"#.to_vec(), done);
+      let (_, body) = delivered.recv().unwrap();
+      let ran = engine.with(|ctx| seen.clone().restore(&ctx).unwrap().get::<_, bool>("ran").unwrap());
+      engine.unload(plugin);
+      (ran, String::from_utf8(body).unwrap())
+   }
+
+   #[test]
+   fn reading_is_enough_to_watch_replies_but_rewriting_takes_write() {
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      let (ran, body) = reply_through(&engine, "watcher", &[Permission::DiscordRead]);
+      assert!(ran, "a discord-read plugin must see the reply");
+      assert_eq!(body, r#"[{"id":"9"}]"#, "and cannot change it");
+      let (ran, body) = reply_through(&engine, "rewriter", &[Permission::DiscordRead, Permission::DiscordWrite]);
+      assert!(ran);
+      assert_eq!(body, "[]");
+   }
 }

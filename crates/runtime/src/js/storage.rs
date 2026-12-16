@@ -105,7 +105,8 @@ fn persist<'js>(ctx: &Ctx<'js>, store: &Object<'js>, path: &Path) -> rquickjs::R
       .map_err(|err| throw(ctx, &io_error(path)(err)))
 }
 
-/// `phoenix.stores`, read-only SQL over Phoenix's cache.
+/// `phoenix.stores`, read-only SQL over Phoenix's cache, and `message(channelId,
+/// id)`, which answers at once from the live row or the cache.
 pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let stores = Object::new(ctx.clone())?;
    let owner = plugin.to_owned();
@@ -134,5 +135,94 @@ pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obje
          },
       )?,
    )?;
+   stores.set(
+      "message",
+      Function::new(
+         ctx.clone(),
+         |ctx: Ctx<'js>, channel: Value<'js>, id: Value<'js>| -> rquickjs::Result<Value<'js>> {
+            let Some(id) = snowflake(&id) else {
+               return Ok(Value::new_null(ctx));
+            };
+            let channel = snowflake(&channel);
+            match find_message(channel, id) {
+               Some(json) => ctx.json_parse(json),
+               None => Ok(Value::new_null(ctx)),
+            }
+         },
+      )?,
+   )?;
    Ok(stores)
+}
+
+/// An id as a number, from the string a snowflake travels as in JS.
+fn snowflake(value: &Value<'_>) -> Option<u64> {
+   let text = value.as_string()?.to_string().ok()?;
+   text.parse().ok().filter(|id| *id != 0)
+}
+
+/// Message `id` as JSON, now: the live row the client last drew, else what
+/// Phoenix already wrote to its cache. `channel` narrows the cache lookup.
+fn find_message(channel: Option<u64>, id: u64) -> Option<String> {
+   let platform = crate::platform()?;
+   if let Some(live) = platform.drawn_message(id) {
+      return Some(live.to_string());
+   }
+   let database = store::database(&crate::state()?.files_dir()).ok()?;
+   // Phoenix keys messages `<channel>:<message>`, each zero-padded to 20 digits.
+   let rows = match channel {
+      Some(channel) => {
+         store::query(&database, "SELECT v FROM messages WHERE k = ?", &[format!(
+            "{channel:020}:{id:020}"
+         )])
+      },
+      None => {
+         store::query(&database, "SELECT v FROM messages WHERE k LIKE ? LIMIT 1", &[
+            format!("%:{id:020}"),
+         ])
+      },
+   }
+   .ok()?;
+   rows.first("v")?.text().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+   use rquickjs::CatchResultExt;
+
+   use super::*;
+   use crate::js::Engine;
+
+   #[test]
+   fn message_lookup_answers_null_for_what_it_cannot_find() {
+      let engine = Engine::new(&phoenix_sigs::registry::GatewayRegistry::default())
+         .expect("engine initializes");
+      engine.with(|ctx| {
+         let stores = stores_object(&ctx, "stores-fixture").unwrap();
+         let check = ctx
+            .eval::<Function<'_>, _>(
+               r#"(stores) => {
+                  if (typeof stores.message !== "function") throw new Error("no stores.message");
+                  for (const args of [["1", "2"], [null, "2"], ["1", "x"], [null, null], ["1", 5]]) {
+                     if (stores.message(...args) !== null) throw new Error("expected null " + args);
+                  }
+               }"#,
+            )
+            .unwrap();
+         check.call::<_, ()>((stores,)).catch(&ctx).unwrap();
+      });
+   }
+
+   #[test]
+   fn snowflakes_are_nonzero_strings() {
+      let engine = Engine::new(&phoenix_sigs::registry::GatewayRegistry::default())
+         .expect("engine initializes");
+      engine.with(|ctx| {
+         let read = |source: &str| snowflake(&ctx.eval::<Value<'_>, _>(source).unwrap());
+         assert_eq!(read(r#""1234567890123456789""#), Some(1_234_567_890_123_456_789));
+         assert_eq!(read(r#""0""#), None);
+         assert_eq!(read(r#""abc""#), None);
+         assert_eq!(read("null"), None);
+         assert_eq!(read("12"), None);
+      });
+   }
 }

@@ -1056,6 +1056,13 @@ impl Host {
             continue;
          }
          let entry = std::fs::read(&path).map(|bytes| (Source::file(path, &bytes), bytes));
+         // Only the exact file the official index lists runs; a different one
+         // is downloaded again in the background.
+         if let Ok((_, bytes)) = &entry
+            && crate::official::verify(&name, bytes) != Some(crate::official::Verdict::Run)
+         {
+            continue;
+         }
          found.insert(name, entry);
       }
       let mut saved = SavedChoices::read(choices_path);
