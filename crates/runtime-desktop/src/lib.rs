@@ -70,11 +70,11 @@ mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
 mod modal;
+mod onboarding;
 mod notices;
 mod observers;
 mod drafts;
 mod official;
-mod onboarding;
 mod os;
 mod pending_delete;
 mod reactions;

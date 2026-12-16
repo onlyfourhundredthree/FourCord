@@ -73,6 +73,10 @@ fn run() {
 }
 
 fn open() {
+   // Seen once is enough: saved before it draws, so a Discord quit or killed
+   // with the modal open never shows it again.
+   config::update(|config| config.onboarded = true);
+   config::save_or_report();
    let id = modal::open_page_closing(spec(), Some(Arc::new(finish)));
    PAGE.store(id, Ordering::Release);
 }

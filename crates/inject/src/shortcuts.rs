@@ -1,4 +1,5 @@
-//! The Start Menu and Desktop shortcuts, through the shell's `IShellLinkW`.
+//! Discord's Start Menu, Desktop and taskbar shortcuts, through the shell's
+//! `IShellLinkW`.
 //! A hidden PowerShell child is one of the dropper patterns Defender flags.
 //!
 //! Discord's own shortcuts are pointed at the launcher too. Pinning Discord's
@@ -66,7 +67,7 @@ struct ShellLink {
    get_path:
       unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
    _ids:            [usize; 3],
-   set_description: SetText,
+   _description:    usize,
    _working_dir:    [usize; 2],
    get_arguments:   unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32,
    set_arguments:   SetText,
@@ -186,53 +187,16 @@ fn new_link() -> misstep::Result<(Com, Com)> {
    Ok((link, Com(raw)))
 }
 
-fn create(
-   shortcut: &Path,
-   target: &Path,
-   args: &str,
-   description: &str,
-   icon: &Path,
-) -> misstep::Result<()> {
-   let (link, file) = new_link()?;
-   let shell = link.vtable::<ShellLink>();
-   let (target, args, description, icon) =
-      (wide(target), wide(args), wide(description), wide(icon));
-   // SAFETY: a live `IShellLinkW` and NUL-terminated strings.
-   unsafe {
-      check((shell.set_path)(link.0, target.as_ptr()), "SetPath")?;
-      check((shell.set_arguments)(link.0, args.as_ptr()), "SetArguments")?;
-      check(
-         (shell.set_description)(link.0, description.as_ptr()),
-         "SetDescription",
-      )?;
-      check(
-         (shell.set_icon)(link.0, icon.as_ptr(), 0),
-         "SetIconLocation",
-      )?;
-   }
-   let shortcut = wide(shortcut);
-   // SAFETY: a live `IPersistFile` and a NUL-terminated path.
-   check(
-      unsafe { (file.vtable::<PersistFile>().save)(file.0, shortcut.as_ptr(), 1) },
-      "Save",
-   )
-}
-
-/// The Start Menu and Desktop shortcuts, and a Start Menu one for access gate
-/// only, for when the runtime crashes on a Discord build it doesn't know yet.
-/// Adds them when missing, or removes them.
+/// FourCord adds no shortcuts of its own: Discord's own start it through the
+/// launcher ([`route`]), like Vencord. This removes the `FourCord.lnk` ones
+/// older versions added, and on `remove` gives Discord's back to Discord.
 pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
-   let links = [
-      (programs.join("FourCord.lnk"), "", "FourCord ile Discord"),
-      (desktop.join("FourCord.lnk"), "", "FourCord ile Discord"),
-   ];
-   let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
+   for lnk in [programs.join("FourCord.lnk"), desktop.join("FourCord.lnk")] {
+      let _ = fs::remove_file(lnk);
+   }
    if remove {
-      for (lnk, ..) in &links {
-         let _ = fs::remove_file(lnk);
-      }
       init_com()?;
       // Back to Discord, since the launcher they start is about to go.
       let (target, args) = crate::startup::discord_target(app);
@@ -240,13 +204,6 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
          let _ = retarget(&lnk, |path, _| {
             same_path(path, launcher).then(|| (target.clone(), args.clone()))
          });
-      }
-      return Ok(());
-   }
-   init_com()?;
-   for (lnk, args, description) in &links {
-      if !lnk.exists() {
-         create(lnk, launcher, args, description, &icon)?;
       }
    }
    Ok(())

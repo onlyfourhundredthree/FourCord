@@ -46,7 +46,9 @@ impl Default for LauncherConfig {
    fn default() -> Self {
       Self {
          onboarded:          false,
-         auto_start:         true,
+         // Discord's own "open on startup" switch starts it through 4Cord, so
+         // 4Cord adds no login entry of its own unless asked to.
+         auto_start:         false,
          start_minimized:    false,
          auto_update:        true,
          patch_build_expiry: true,
@@ -226,7 +228,7 @@ mod tests {
       let defaults = LauncherConfig::default();
       assert!(
          !defaults.onboarded
-            && defaults.auto_start
+            && !defaults.auto_start
             && !defaults.start_minimized
             && defaults.auto_update
             && defaults.patch_build_expiry
