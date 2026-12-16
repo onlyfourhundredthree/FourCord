@@ -815,6 +815,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
       "Temporarily logs deleted and edited messages.",
    ),
+   (
+      "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
+      "Notifies you when a friend, group chat, or server removes you.",
+   ),
 ];
 
 #[cfg(test)]

@@ -55,6 +55,9 @@ const COMPILED_INDEX: &str = include_str!("../../../official-plugins/index.json"
 pub fn compiled(id: &str) -> Option<&'static str> {
    match id {
       "message-logger" => Some(include_str!("../../../official-plugins/message-logger.js")),
+      "relationship-notifier" => {
+         Some(include_str!("../../../official-plugins/relationship-notifier.js"))
+      },
       _ => None,
    }
 }
