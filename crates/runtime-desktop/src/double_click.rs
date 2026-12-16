@@ -38,9 +38,9 @@ use crate::{
 /// `MouseButton` byte, where `Left` is 2 and `Right` 3 past the two
 /// `Navigate` niches.
 const CLICK_COUNT: usize = 0x8;
-const BUTTON: usize = 0x10;
+pub(crate) const BUTTON: usize = 0x10;
 const LEFT: u8 = 2;
-const RIGHT: u8 = 3;
+pub(crate) const RIGHT: u8 = 3;
 const PRESS_WINDOW: Duration = Duration::from_secs(2);
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);

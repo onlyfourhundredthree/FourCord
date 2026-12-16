@@ -214,6 +214,7 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup: None,
+         row: crate::row_style::RowStyle::default(),
       });
    }
    if let Some(obj) = value.as_object() {
@@ -238,7 +239,13 @@ fn parse_rendered(
          .flatten()
          .map(to_argb);
       let icons = parse_icons(obj, may_load);
-      if text.is_empty() && tint.is_none() && text_color.is_none() && icons.is_empty() {
+      let row = crate::row_style::read(obj);
+      if text.is_empty()
+         && tint.is_none()
+         && text_color.is_none()
+         && icons.is_empty()
+         && row.is_empty()
+      {
          return None;
       }
       let markup = message
@@ -254,6 +261,7 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup,
+         row,
       });
    }
    None
@@ -1744,8 +1752,13 @@ fn add_composer_button<'js>(
    let tint = options.get::<_, Option<u32>>("tint")?;
    let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
    let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let on_context = options.get::<_, Option<Function<'js>>>("onContextMenu")?;
    if place == buttons::Place::Account && !buttons::account_hooked() {
       log::warn!("[{plugin}] addAccountButton: the account row isn't hooked on this build");
+      return noop_handle(ctx);
+   }
+   if place == buttons::Place::Preview && !buttons::ids_hooked() {
+      log::warn!("[{plugin}] addFilePreviewButton: Div::id isn't hooked on this build");
       return noop_handle(ctx);
    }
    // A promise job of an unloaded plugin can still get here.
@@ -1760,6 +1773,12 @@ fn add_composer_button<'js>(
       .composer_buttons
       .borrow_mut()
       .push((id, plugin.to_owned(), on_press));
+   if let Some(on_context) = on_context {
+      registry
+         .composer_context
+         .borrow_mut()
+         .push((id, plugin.to_owned(), on_context));
+   }
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
    buttons::set(place, Button {
@@ -1776,6 +1795,10 @@ fn add_composer_button<'js>(
       };
       registry
          .composer_buttons
+         .borrow_mut()
+         .retain(|(held, ..)| *held != id);
+      registry
+         .composer_context
          .borrow_mut()
          .retain(|(held, ..)| *held != id);
       buttons::remove(&[id]);
@@ -1836,7 +1859,63 @@ fn add_composer_button<'js>(
          },
       )?,
    )?;
+   if place == buttons::Place::Preview {
+      // `setFor(messageId, index, { label?, icon? })` shows another label or
+      // icon on one attachment's button only; no patch, or an empty one,
+      // gives it the button's own back.
+      remove.set(
+         "setFor",
+         Function::new(
+            ctx.clone(),
+            move |message: String, index: u32, patch: Opt<Object<'js>>| -> rquickjs::Result<()> {
+               let Ok(message) = message.parse::<u64>() else {
+                  return Ok(());
+               };
+               let (label, icon) = match patch.0 {
+                  Some(patch) => (
+                     patch.get::<_, Option<String>>("label")?,
+                     composer_icon(patch.get::<_, Option<String>>("icon")?),
+                  ),
+                  None => (None, None),
+               };
+               buttons::set_preview_override(id, message, index, label, icon);
+               Ok(())
+            },
+         )?,
+      )?;
+   }
    Ok(remove)
+}
+
+/// Runs the `onPress` of file preview button `id`, pressed under `message`'s
+/// attachment `index`.
+pub fn press_preview_button(engine: &Engine, id: u64, message: u64, index: u32) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .composer_buttons
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == id)
+         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+      drop(registry);
+      let Some((plugin, press)) = found else {
+         return;
+      };
+      let arg = Object::new(ctx.clone()).and_then(|arg| {
+         arg.set("messageId", message.to_string())?;
+         arg.set("attachmentIndex", index)?;
+         Ok(arg)
+      });
+      let Ok(arg) = arg else {
+         return;
+      };
+      if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+         log::error!("[{plugin}] addFilePreviewButton onPress: {err}");
+      }
+   });
 }
 
 /// A composer button's icon when it is SVG source, which Desktop draws. A
@@ -2103,7 +2182,37 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
          }
          !held
       });
+   registry
+      .composer_context
+      .borrow_mut()
+      .retain(|(_, owner, _)| owner != plugin);
    composer::buttons::remove(&gone);
+}
+
+/// Runs the `onContextMenu` of composer or account button `id`, when the
+/// plugin gave one.
+pub fn press_composer_context(engine: &Engine, id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .composer_context
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == id)
+         .map(|(_, plugin, handler)| (plugin.clone(), handler.clone()));
+      drop(registry);
+      let Some((plugin, handler)) = found else {
+         return;
+      };
+      let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
+         return;
+      };
+      if let Err(err) = handler.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+         log::error!("[{plugin}] button onContextMenu: {err}");
+      }
+   });
 }
 
 /// Runs the `onPress` of composer or account button `id`.
@@ -2563,6 +2672,29 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   if phoenix_runtime::plugin_badges::ready() {
+      let badge_owner = plugin.to_owned();
+      ui.set(
+         "setProfileBadges",
+         Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, user: String, badges: Value<'js>| {
+               super::profile_badges::set(&ctx, &badge_owner, &user, badges)
+            },
+         )?,
+      )?;
+   }
+
+   if crate::notices::drawable() {
+      let bar_owner = plugin.to_owned();
+      ui.set(
+         "showNotice",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+            super::notice_bar::show(&ctx, &bar_owner, &options)
+         })?,
+      )?;
+   }
+
    let idle_owner = plugin.to_owned();
    ui.set(
       "disableCallIdle",
@@ -2753,6 +2885,20 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          )
       })?,
    )?;
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   crate::js::composer::install(ctx, plugin, &ui)?;
+   let preview_owner = plugin.to_owned();
+   ui.set(
+      "addFilePreviewButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_composer_button(
+            &ctx,
+            &preview_owner,
+            &options,
+            composer::buttons::Place::Preview,
+         )
+      })?,
+   )?;
    let account_owner = plugin.to_owned();
    ui.set(
       "addAccountButton",
@@ -2796,6 +2942,12 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "choose",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          choose_dialog(&ctx, &dialog_owner, &options)
+      })?,
+   )?;
+   ui.set(
+      "showTabs",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>, options: Object<'js>| {
+         super::tabs::show_tabs(&ctx, &options)
       })?,
    )?;
    let sheet_owner = plugin.to_owned();

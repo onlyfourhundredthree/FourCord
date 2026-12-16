@@ -1,5 +1,5 @@
 // @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.
-// @version 1.0.1
+// @version 1.1.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord
@@ -208,7 +208,9 @@ function notify(key, text, image, shape) {
 
   if (settings.notices) {
     try {
-      phoenix.ui.toast(text);
+      // Discord's notice bar like Vencord's showNotice, or a toast where the runtime has none.
+      if (phoenix.ui.showNotice) phoenix.ui.showNotice({ message: text, color: "warning" });
+      else phoenix.ui.toast(text);
     } catch (e) {
       phoenix.log.warn("relationship-notifier: uyarı gösterilemedi", e);
     }

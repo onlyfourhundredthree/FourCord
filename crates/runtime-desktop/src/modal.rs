@@ -2805,6 +2805,10 @@ unsafe extern "C" fn overlay_render_detour(
             if let Some(notices) = unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
             }
+            // SAFETY: as above.
+            if let Some(bar) = unsafe { crate::notice_bar::build(window, app) } {
+               push_overlay(sret, bar);
+            }
          });
       }
    });

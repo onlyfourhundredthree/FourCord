@@ -66,6 +66,8 @@ pub mod image;
 #[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
+pub mod media_url;
+#[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
@@ -667,6 +669,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "composer text",
+      families: DESKTOP,
+      run:      |ix| gpui::composer_input::text(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "message header",
       families: DESKTOP,
       run:      |ix| header::message_header(ix).map(|found| format!("{found:x?}")),
@@ -865,6 +873,17 @@ pub const LOCATORS: &[Locator] = &[
       name:     "call buttons",
       families: DESKTOP,
       run:      |ix| calls::call_buttons(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "media url builder",
+      families: DESKTOP,
+      run:      |ix| {
+         if !media_url::builder_target(ix.isa, ix.image.format) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         media_url::url_builder(ix).and_then(|func| hookable(ix, func))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

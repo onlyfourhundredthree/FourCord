@@ -1476,6 +1476,17 @@ declare namespace Phoenix {
         textColor?: number;
         icons?: RenderedIcon[];
         markup?: boolean;
+        /// Under a message's content, on Desktop Phoenix: a wash (32-bit ARGB, its alpha how
+        /// strong) behind the whole message row, avatar and header included.
+        background?: number;
+        /// Under a message's content, on Desktop Phoenix: draws this `text` over the message's row
+        /// instead of under it.
+        above?: boolean;
+        /// Under a message's content, on Desktop Phoenix: folds the message's row into this one
+        /// line until it is pressed, which shows the row. `collapseOpen` is the line drawn over the
+        /// open row, which a press folds again (an open row has none without it).
+        collapse?: string;
+        collapseOpen?: string;
       }
     | null
     | undefined
@@ -1570,6 +1581,9 @@ declare namespace Phoenix {
     tint?: number;
     priority?: number;
     onPress(ctx: UiContext): void;
+    /// Desktop, for `addComposerButton` and `addAccountButton`: runs on a right click, which then
+    /// does not run `onPress`. Without it a right click does nothing.
+    onContextMenu?(ctx: UiContext): void;
   }
 
   interface ButtonPatch {
@@ -1582,6 +1596,49 @@ declare namespace Phoenix {
   interface ButtonRemover {
     (): void;
     update(patch: ButtonPatch): void;
+  }
+
+  /// What `addFilePreviewButton` returns.
+  interface FilePreviewButtonRemover extends ButtonRemover {
+    /// Another label or icon on one preview's button only: attachment preview `index` of message
+    /// `messageId`. No patch, or an empty one, gives it the button's own back.
+    setFor(messageId: string, index: number, patch?: { label?: string; icon?: string }): void;
+  }
+
+  /// What a file preview button's `onPress` hands over.
+  interface FilePreviewPress {
+    messageId: string;
+    /// Which of the message's text previews, from 0, in the order Discord draws them.
+    attachmentIndex: number;
+  }
+
+  /// What `onComposerChange` hands over.
+  interface ComposerState {
+    channelId: string;
+    /// The message box's text.
+    text: string;
+    /// The selection's ends in UTF-16 units like `text`'s indexes, start first. Equal when nothing
+    /// is selected, and both 0 on builds where the selection is not found.
+    selectionStart: number;
+    selectionEnd: number;
+    /// Whether the message box has the keyboard focus.
+    focused: boolean;
+  }
+
+  /// One run of a composer label's text.
+  interface ComposerLabelPart {
+    text: string;
+    /// 32-bit ARGB, Discord's muted text by default.
+    color?: number;
+  }
+
+  interface ComposerLabelOptions {
+    parts: ComposerLabelPart[];
+  }
+
+  interface ComposerLabelRemover {
+    (): void;
+    update(patch: ComposerLabelOptions): void;
   }
 
   interface PageButton {
@@ -1633,11 +1690,31 @@ declare namespace Phoenix {
     /// source, drawn in the bar's icon color, or in `tint` while it is set; a `res://` icon shows
     /// `label` instead.
     addComposerButton(options: ButtonOptions): ButtonRemover;
+    /// Desktop only, absent where the build's message box can not be read: runs `handler` whenever
+    /// the message box of the channel being shown changes what it holds, which is its text, its
+    /// selection, its focus or the channel. It also runs once after registering with the box as it
+    /// is, when it has been read. Handlers run off the draw, so a change is seen a frame late. The
+    /// handler is only given the active window's box. Returns a function that stops it.
+    onComposerChange?(handler: (state: ComposerState) => void): () => void;
+    /// Desktop only, absent where the message box is not hooked: draws small text in the
+    /// message box's bottom right corner (12px, 4px up and 11px in), over the box and out of its
+    /// layout. A label with no text is not drawn.
+    addComposerLabel?(options: ComposerLabelOptions): ComposerLabelRemover;
     /// In the account row at the foot of the channel list, left of Mute, drawn like its buttons:
     /// `icon` as SVG source in the row's icon color, or in `tint` while it is set, with `label` as
     /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
     /// elsewhere it does nothing.
     addAccountButton(options: ButtonOptions): ButtonRemover;
+    /// A button in the row under each text file preview of a message (next to Discord's expand and
+    /// download buttons), drawn like `addAccountButton`'s with `label` as its tooltip. Desktop
+    /// Phoenix only. On builds where element ids aren't hooked it logs a warning and does
+    /// nothing.
+    addFilePreviewButton(options: {
+      label: string;
+      icon?: string;
+      tint?: number;
+      onPress(press: FilePreviewPress): void;
+    }): FilePreviewButtonRemover;
     /// A line under each message's content, or after its timestamp with `placement: "header"`.
     /// It runs once per message and place, and the result is kept until `update`.
     addMessageAccessory(options: {
@@ -1671,6 +1748,44 @@ declare namespace Phoenix {
       priority?: number;
       render(ctx: { userId: string }): Rendered;
     }): Remover;
+    /// Gives `userId` these badges on their profile (the popout and the full profile), in front
+    /// of Discord's own and FourCord's, replacing what this plugin set for them before; `null`
+    /// or an empty list takes them away. Like Vencord's badge API, `description` is the tooltip.
+    /// A badge's picture is an `https` address (from a host the plugin may load images from, as
+    /// `notify`'s `image`) or SVG painted by the runtime: `svg` is a `viewBox` and `<path d>`
+    /// shapes, filled with `color` (32-bit ARGB, white by default), so a plugin can colour an
+    /// icon by status. At most 8 badges per user and 20000 users per plugin. The profile is
+    /// fetched when it opens, so badges apply from the next time one does. Desktop only,
+    /// absent on runtimes from before it and where the media fetch could not be hooked. They go
+    /// away with the plugin.
+    setProfileBadges?(
+      userId: string,
+      badges:
+        | {
+            /// `[a-z0-9_-]`, up to 48 characters.
+            id: string;
+            /// The tooltip, at most 120 characters.
+            description: string;
+            icon: string | { svg: string; color?: number } | { uri: string };
+            /// An `https` address the badge opens when clicked.
+            link?: string;
+          }[]
+        | null,
+    ): void;
+    /// Discord's notice bar: a strip across the top of the window with `message`, an optional
+    /// button and a close cross, kept until it is closed. Like Discord's, they come one at a
+    /// time and the next waits. `color` is `"warning"` (the default), `"brand"`, `"info"`,
+    /// `"positive"` or `"danger"`. The button shows `buttonText` (or "OK" with `onPress`) and
+    /// closes the bar as it runs `onPress`; `onClose` runs when the cross closes it. Returns a
+    /// function that takes it away. Desktop only, and absent on runtimes from before it and where
+    /// the overlay could not be hooked.
+    showNotice?(options: {
+      message: string;
+      color?: "warning" | "brand" | "info" | "positive" | "danger";
+      buttonText?: string;
+      onPress?(): void;
+      onClose?(): void;
+    }): () => void;
     /// A row at the bottom of a server's tooltip in the server list, each piece side by side:
     /// colored text, a little larger and bolder than the tooltip's own, or icons. Desktop only,
     /// and absent on runtimes from before it. It runs once per server, off Discord's UI thread,
@@ -1745,6 +1860,15 @@ declare namespace Phoenix {
       message?: string;
       options?: (string | { label: string; icon?: Icon; danger?: boolean })[];
     }): Promise<number>;
+    /// A native page with a tab bar and the chosen tab's text under it, like Vencord's edit
+    /// history modal. `selected` is a tab's index (the last by default), `notice` a note under the
+    /// bar for every tab, and a `disabled` tab is drawn but cannot be chosen. Desktop only.
+    showTabs?(options: {
+      title?: string;
+      tabs: { label: string; text: string; disabled?: boolean }[];
+      selected?: number;
+      notice?: string;
+    }): { close(): void; select(index: number): boolean };
     /// Shows a scrollable text/code viewer sheet (with optional syntax highlighting and action
     /// rows such as Copy). Resolves to the chosen option index, or -1 when dismissed.
     showSheet(options: {

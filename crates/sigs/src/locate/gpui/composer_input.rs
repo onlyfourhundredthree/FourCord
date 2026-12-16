@@ -661,6 +661,146 @@ fn reads_inline(ix: &Index<'_>, body: &[Step], window: &[Step]) -> bool {
    })
 }
 
+/// Where the message box's `RichTextState` keeps what the runtime reads out of
+/// it while the user types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ComposerText {
+   /// The text `String`'s data pointer.
+   pub ptr:       usize,
+   /// The text's length in bytes.
+   pub len:       usize,
+   /// The start of `selected_range`, in bytes into the text, with its end one
+   /// word on. `None` where this build's selection was not found.
+   pub selection: Option<usize>,
+}
+
+/// `text_get` finds the editor's entity, then copies the `String` it holds
+/// into a `SharedString`, which are the two words read off the entity's data
+/// right after `EntityMap::get`. The selection's range is the pair of words
+/// that a function of the editor's source file sets to the text's length,
+/// which is where the cursor goes when the text is set.
+pub fn text(ix: &Index<'_>) -> Found<ComposerText> {
+   let fields = crate::locate::fields::text_fields(ix)?;
+   let body = steps(ix, &ix.func(fields.text_get)?);
+   let call = body
+      .iter()
+      .position(|step| step.op == Op::Call(fields.entity_map_get))
+      .ok_or("text_get does not read the entity map")?;
+   let mut alias = 1_u32 << ix.isa.ret();
+   let mut offsets = Vec::new();
+   for step in &body[call + 1..] {
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if alias & (1 << base) != 0 => offsets.push(offset),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if alias & (1 << base) != 0 => offsets.extend([offset, offset + 8]),
+         _ => {},
+      }
+      let kept = alias & !step.writes;
+      alias = match step.op {
+         Op::Move { dst, src } if alias & (1 << src) != 0 => kept | 1 << dst,
+         Op::Call(_) => kept & !ix.isa.caller_saved(),
+         Op::Ret => break,
+         _ => kept,
+      };
+   }
+   let ptr = offsets
+      .windows(2)
+      .find_map(|pair| (pair[1] == pair[0] + 8).then_some(pair[0]))
+      .and_then(|ptr| usize::try_from(ptr).ok())
+      .ok_or("text_get reads no text pointer and length")?;
+   Ok(ComposerText {
+      ptr,
+      len: ptr + 8,
+      selection: selection(ix, ptr + 8),
+   })
+}
+
+/// The selection's start, when exactly one place in the editor's source stores
+/// a load of the text length at `len` into two adjacent words.
+fn selection(ix: &Index<'_>, len: usize) -> Option<usize> {
+   let len = isize::try_from(len).ok()?;
+   let mut found = Vec::new();
+   for func in ix.source("rich_text/state.rs").iter() {
+      // Each register holding the length, its base, and the offsets it went to.
+      let mut held: Vec<(Reg, Reg, Vec<isize>)> = Vec::new();
+      let mut done = Vec::new();
+      for step in steps(ix, func) {
+         let mut store = |reg: Reg, base: Reg, at: isize| {
+            for (value, owner, stored) in &mut held {
+               if *value == reg && *owner == base {
+                  stored.push(at);
+               }
+            }
+         };
+         match step.op {
+            Op::Store {
+               base,
+               offset,
+               size: 8,
+               value: Value::Reg(reg),
+            } => store(reg, base, offset),
+            Op::StorePair {
+               base,
+               offset,
+               size: 8,
+               values,
+            } => {
+               store(values[0], base, offset);
+               store(values[1], base, offset + 8);
+            },
+            _ => {},
+         }
+         let clobbered = if matches!(step.op, Op::Call(_)) {
+            step.writes | ix.isa.caller_saved()
+         } else {
+            step.writes
+         };
+         let (gone, live) = held
+            .into_iter()
+            .partition::<Vec<_>, _>(|&(value, owner, _)| {
+               clobbered & (1 << value | 1 << owner) != 0
+            });
+         held = live;
+         done.extend(gone);
+         if let Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } = step.op
+            && offset == len
+            && reg != base
+         {
+            held.push((reg, base, Vec::new()));
+         }
+      }
+      done.extend(held);
+      for (_, _, stored) in done {
+         found.extend(
+            stored
+               .iter()
+               .filter(|&&at| stored.contains(&(at + 8)))
+               .copied(),
+         );
+      }
+   }
+   found.sort_unstable();
+   found.dedup();
+   match found[..] {
+      [only] => usize::try_from(only).ok(),
+      _ => None,
+   }
+}
+
 /// The native update wrapper does all entity leasing and Context management,
 /// or where builds inline it, the entity update it wraps.
 pub fn locate(ix: &Index<'_>) -> Found<ComposerInput> {

@@ -67,6 +67,7 @@ pub mod native;
 pub mod official;
 pub mod permissions;
 mod platform;
+pub mod plugin_badges;
 mod plugin_platform;
 pub mod presence;
 pub mod remote;

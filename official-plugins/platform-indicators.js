@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.0.0
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -11,6 +11,8 @@ const L = (tr, en) => (EN ? en : tr);
 
 // Where each indicator draws. Vencord asks for a restart when one changes, here the
 // registered decorations read the switches when they draw and are redrawn on change.
+// Vencord's `colorMobileIndicator` patches the avatar's status mask, which FourCord has no
+// hook for (Phoenix draws the status dot natively), so that option is not offered.
 const settings = phoenix.settings.define({
   list: {
     type: "switch",
@@ -24,12 +26,13 @@ const settings = phoenix.settings.define({
   },
   badges: {
     type: "switch",
-    title: L("Kullanıcı Menüsünde", "In the User Menu"),
+    title: L("Profillerde Rozet Olarak", "In User Profiles, as Badges"),
     description: L(
-      "Kullanıcı menüsüne \"Platformları Göster\" satırı ekle (FourCord profillere rozet ekleyemediği için rozetlerin yerine geçer)",
-      "Add a \"Show Platforms\" row to the user menu (stands in for profile badges, which FourCord can't add)",
+      "Kullanıcı profillerinde platform göstergelerini rozet olarak göster",
+      "Show indicators in user profiles, as badges",
     ),
     default: true,
+    onChange: () => syncBadges(null, true),
   },
   messages: {
     type: "switch",
@@ -129,6 +132,19 @@ const shortOf = (platform) => PLATFORMS[platform]?.short ?? capitalize(String(pl
 // because Discord lists them in the session list only.
 const presences = new Map();
 const sessions = new Map();
+/// Bot accounts seen in gateway payloads. Vencord shows no indicators for bots.
+const bots = new Set();
+
+/// Notes the bots among users, or members and presences carrying a `user`.
+function noteBots(list) {
+  if (!Array.isArray(list)) return;
+  for (const entry of list) {
+    const user = entry?.user ?? entry;
+    if (user?.bot === true && typeof user.id === "string") bots.add(user.id);
+  }
+}
+/// Users whose platforms changed since their badges were last set.
+const dirty = new Set();
 
 const signature = (map) => (map ? JSON.stringify(Object.entries(map)) : "");
 
@@ -148,6 +164,7 @@ function ingestPresence(presence) {
   if (!presence || typeof presence !== "object") return null;
   const id = presence.user?.id ?? presence.user_id;
   if (typeof id !== "string") return null;
+  if (presence.user?.bot === true) bots.add(id);
   const offline = presence.status === "offline" || presence.status === "invisible";
   let next = null;
   if (!offline && presence.client_status !== undefined) next = cleanStatus(presence.client_status);
@@ -155,7 +172,9 @@ function ingestPresence(presence) {
   const before = signature(presences.get(id));
   if (next) presences.set(id, next);
   else presences.delete(id);
-  return before !== signature(next) ? id : null;
+  if (before === signature(next)) return null;
+  dirty.add(id);
+  return id;
 }
 
 /// Own platforms from the session list, the way Vencord's getOwnStatus builds them: when a
@@ -184,7 +203,7 @@ function setSessions(accountId, list) {
 
 /// The user's {platform: status} map, or null while nothing is known.
 function statusOf(userId) {
-  if (!userId) return null;
+  if (!userId || bots.has(userId)) return null;
   const me = phoenix.currentUserId?.();
   if (userId === me && sessions.has(me)) return sessions.get(me);
   return presences.get(userId) ?? null;
@@ -215,6 +234,53 @@ const headers = phoenix.ui.addMessageHeaderDecoration?.({
 });
 if (headers) removers.push(headers);
 
+// Profile badges, like Vencord's badge API: one per platform in the colour of its status,
+// with the platform's name as the tooltip. Discord draws them from pictures, so the runtime
+// paints each icon in its colour (`setProfileBadges`). Absent where the runtime can't.
+const setBadges = phoenix.ui.setProfileBadges;
+/// Users whose badges are set, so they can be taken back when the switch goes off.
+const badged = new Set();
+
+/// Sets, or takes away, one user's badges.
+function syncBadge(userId) {
+  if (!setBadges || !userId) return;
+  const status = settings.badges ? statusOf(userId) : null;
+  const entries = status ? Object.entries(status) : [];
+  try {
+    if (!entries.length) {
+      if (badged.delete(userId)) setBadges(userId, null);
+      return;
+    }
+    setBadges(
+      userId,
+      entries.map(([platform, state]) => ({
+        id: `platform-${platform}`.replace(/[^a-z0-9_-]/g, "-"),
+        description: platformName(platform),
+        icon: { svg: iconOf(platform), color: colorOf(state) },
+      })),
+    );
+    badged.add(userId);
+  } catch (e) {
+    phoenix.log.warn("platform-indicators: rozetler ayarlanamadı", e);
+  }
+}
+
+/// Sets the badges of one user, of those whose platforms changed, or with `everyone`, of all.
+function syncBadges(userId, everyone = false) {
+  if (userId) {
+    dirty.delete(userId);
+    return syncBadge(userId);
+  }
+  const ids = new Set(dirty);
+  dirty.clear();
+  if (everyone) {
+    for (const id of [...presences.keys(), ...badged]) ids.add(id);
+    const me = phoenix.currentUserId?.();
+    if (me) ids.add(me);
+  }
+  for (const id of ids) syncBadge(id);
+}
+
 /// Draws one user's indicators again, or everyone's.
 function redraw(userId) {
   for (const handle of [members, headers]) {
@@ -224,9 +290,10 @@ function redraw(userId) {
       phoenix.log.warn("platform-indicators: yeniden çizilemedi", e);
     }
   }
+  syncBadges(userId);
 }
 
-/// Spells out what the tooltips say in Vencord, one line per platform.
+/// Spells out what the badges' tooltips say, one line per platform.
 function describe(userId) {
   const status = statusOf(userId);
   const lines = status
@@ -235,16 +302,19 @@ function describe(userId) {
   return lines.join("\n");
 }
 
-const menu = phoenix.ui.addMenuAction?.({
-  target: "user",
-  label: L("Platformları Göster", "Show Platforms"),
-  visible: (ctx) => !!settings.badges && !!statusOf(ctx?.userId ?? ctx?.id),
-  onPress: (ctx) => {
-    const text = describe(ctx?.userId ?? ctx?.id);
-    if (!text) return;
-    Promise.resolve(phoenix.ui.showSheet({ title: L("Platformlar", "Platforms"), text })).catch(() => {});
-  },
-});
+// Where profiles can't take badges, a row in the user menu stands in for them.
+const menu = setBadges
+  ? null
+  : phoenix.ui.addMenuAction?.({
+      target: "user",
+      label: L("Platformları Göster", "Show Platforms"),
+      visible: (ctx) => !!settings.badges && !!statusOf(ctx?.userId ?? ctx?.id),
+      onPress: (ctx) => {
+        const text = describe(ctx?.userId ?? ctx?.id);
+        if (!text) return;
+        Promise.resolve(phoenix.ui.showSheet({ title: L("Platformlar", "Platforms"), text })).catch(() => {});
+      },
+    });
 if (menu) removers.push(menu);
 
 phoenix.onUnload(() => {
@@ -257,6 +327,10 @@ phoenix.onUnload(() => {
   }
   presences.clear();
   sessions.clear();
+  bots.clear();
+  // The runtime takes the badges back when the plugin goes, this only keeps `badged` honest.
+  badged.clear();
+  dirty.clear();
 });
 
 /// Hooks a gateway event when this build has it.
@@ -293,8 +367,12 @@ const redrawIf = (changed) => {
 };
 listen("ready", (ready) => {
   // A new connection starts from what it is told, so nobody stays on a stale platform.
+  // Whoever was known before may be gone now, so their badges are looked at again.
+  for (const id of presences.keys()) dirty.add(id);
   presences.clear();
-  setSessions(ready?.user?.id ?? phoenix.currentUserId?.(), ready?.sessions);
+  const ownId = ready?.user?.id ?? phoenix.currentUserId?.();
+  if (setSessions(ownId, ready?.sessions) && ownId) dirty.add(ownId);
+  noteBots(ready?.users);
   ingestMerged(ready?.merged_presences);
   ingestAll(ready?.presences);
   redraw();
@@ -305,8 +383,21 @@ listen("presenceUpdate", (presence) => {
   if (id) redraw(id);
 });
 listen("presencesReplace", (list) => redrawIf(ingestAll(list)));
-listen("guildCreate", (guild) => redrawIf(ingestAll(guild?.presences)));
-listen("guildMembersChunk", (chunk) => redrawIf(ingestAll(chunk?.presences)));
+listen("guildCreate", (guild) => {
+  noteBots(guild?.members);
+  redrawIf(ingestAll(guild?.presences));
+});
+listen("guildMembersChunk", (chunk) => {
+  noteBots(chunk?.members);
+  redrawIf(ingestAll(chunk?.presences));
+});
+listen("messageCreate", (message) => {
+  const author = message?.author;
+  if (author?.bot === true && typeof author.id === "string" && !bots.has(author.id)) {
+    bots.add(author.id);
+    if (presences.has(author.id)) redraw(author.id);
+  }
+});
 listen("sessionsReplace", (list) => {
   const me = phoenix.currentUserId?.();
   if (setSessions(me, list) && me) redraw(me);

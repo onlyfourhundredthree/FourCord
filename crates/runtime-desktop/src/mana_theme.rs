@@ -1365,6 +1365,14 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
    let built = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let Some(base) = &state.base else {
+         // No theme was captured yet, but element rules and the debug shell's
+         // recording hooks don't need one: they go in now, in the last mode
+         // known, and the next frame draws them.
+         let mode = state.active_mode;
+         drop(state);
+         if crate::elements::flush(mode) {
+            crate::modal::force_redraw();
+         }
          return;
       };
       let base_mode = base.base_mode;

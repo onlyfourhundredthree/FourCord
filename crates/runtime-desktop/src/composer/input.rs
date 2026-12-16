@@ -91,6 +91,7 @@ pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       let _ = ORIG_FIELD.set(orig);
    }
    let _ = INPUT.set(input);
+   super::watch::install(ix);
 }
 
 /// Whether the message box is drawn inside its own render, which the button
@@ -318,6 +319,17 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
       unsafe { pane.add(input.editor).cast::<u64>().read_unaligned() },
       LIST_DRAWN.get(),
    );
+   // SAFETY: the message box was drawn, so its editor is in the pane, with the
+   // Window and the App live on this thread and no lease on the editor held.
+   unsafe {
+      super::watch::drawn(
+         pane,
+         input.editor,
+         channel as u64,
+         ptr::with_exposed_provenance::<*mut c_void>(cx).read(),
+         window.cast::<u8>(),
+      );
+   }
    let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
    if !pending.iter().any(|edit| edit.channel == channel as u64) {
       return;

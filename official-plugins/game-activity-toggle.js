@@ -1,5 +1,5 @@
-// @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.
-// @version 1.0.0
+// @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
+// @version 1.1.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -11,9 +11,10 @@
 const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
-// Vencord opens a Spotify menu on right click and can live in its Toolbox. FourCord's account
-// buttons only report a press, and it has no toolbox, so this port moves the Spotify switch to a
-// `/spotifyactivity` command and offers the message box as the other place for the button.
+// Vencord's button sits next to Mute/Deafen (PANEL) or in its Vencord Toolbox (TOOLBOX), and a
+// right click on it opens a "Share Spotify Activity" menu. Here the toolbox is the channel
+// header's toolbar, and the right click opens a one-row choice dialog, since Phoenix has no
+// popout menu a plugin can anchor to a button.
 
 const settings = phoenix.settings.define({
   oldIcon: {
@@ -35,7 +36,7 @@ const settings = phoenix.settings.define({
     ),
     options: [
       { value: "PANEL", label: L("Mikrofon/Sağır Butonunun Yanında", "Next to Mute/Deafen") },
-      { value: "COMPOSER", label: L("Mesaj Kutusunda", "In the message box") },
+      { value: "TOOLBOX", label: L("Araç Kutusu (kanal üst çubuğu)", "Toolbox (channel header bar)") },
     ],
     default: "PANEL",
     onChange: () => mountButton(),
@@ -247,7 +248,9 @@ function look() {
 function render() {
   if (unloaded || !button) return;
   try {
-    button.update(look());
+    const now = look();
+    // A header button keeps its Mana icon, which an SVG would replace.
+    button.update(settings.location === "TOOLBOX" ? { label: now.label } : now);
   } catch (e) {
     phoenix.log.warn("game-activity-toggle: buton güncellenemedi", e);
   }
@@ -265,68 +268,81 @@ function unmountButton() {
 function mountButton() {
   if (unloaded) return;
   unmountButton();
-  const add = settings.location === "COMPOSER" ? phoenix.ui.addComposerButton : phoenix.ui.addAccountButton;
-  if (typeof add !== "function") {
+  const first = look();
+  if (settings.location === "TOOLBOX") {
+    // The toolbar draws a Mana icon by name and ignores the tint, so the state shows in the
+    // tooltip and as a toast.
+    if (typeof phoenix.ui.addHeaderButton !== "function") {
+      phoenix.log.warn("game-activity-toggle: bu sürümde üst çubuğa buton eklenemiyor");
+      return;
+    }
+    button = phoenix.ui.addHeaderButton({
+      icon: "res://ic_mana_game_controller",
+      label: first.label,
+      onPress: () => {
+        toggle().then(() => {
+          phoenix.ui.toast(
+            showCurrentGame
+              ? L("Oyun etkinliği açık", "Game activity is on")
+              : L("Oyun etkinliği kapalı", "Game activity is off"),
+          );
+        });
+      },
+    });
+    return;
+  }
+  if (typeof phoenix.ui.addAccountButton !== "function") {
     phoenix.log.warn("game-activity-toggle: bu sürümde buton eklenemiyor");
     return;
   }
-  const first = look();
-  button = add({
+  button = phoenix.ui.addAccountButton({
     icon: first.icon,
     label: first.label,
     tint: first.tint ?? undefined,
     onPress: () => {
       toggle();
     },
+    onContextMenu: () => {
+      openSpotifyMenu();
+    },
   });
 }
 
 // ---- Spotify ----------------------------------------------------------------------------
 
-// Vencord's right-click menu, as a command: it changes whether the one connected Spotify
-// account shares its activity, and with several accounts it would only confuse, so it refuses.
-async function toggleSpotify() {
-  const response = await phoenix.discord.get("/users/@me/connections");
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const accounts = (response.json() ?? []).filter(
-    (account) => account.type === "spotify" && !account.revoked,
-  );
-  if (accounts.length === 0) {
-    return L("Bağlı bir Spotify hesabı yok.", "No Spotify account is connected.");
-  }
-  if (accounts.length > 1) {
-    return L(
-      "Birden fazla Spotify hesabı bağlı, karışıklık olmaması için değiştirilmedi.",
-      "More than one Spotify account is connected, so nothing was changed to avoid confusion.",
-    );
-  }
-  const [account] = accounts;
-  const share = !(account.show_activity ?? false);
-  const result = await phoenix.discord.patch(
-    `/users/@me/connections/${account.type}/${encodeURIComponent(account.id)}`,
-    { show_activity: share },
-  );
-  if (!result.ok) throw new Error(`HTTP ${result.status}`);
-  return share
-    ? L("Spotify etkinliği paylaşılıyor.", "Sharing Spotify activity.")
-    : L("Spotify etkinliği paylaşılmıyor.", "Not sharing Spotify activity.");
-}
+// Vencord's right-click menu: one "Share Spotify Activity" checkbox, shown only while exactly
+// one Spotify account is connected, since several would only confuse.
+let spotifyMenuOpen = false;
 
-const removeCommand = phoenix.commands.register({
-  name: "spotifyactivity",
-  description: L(
-    "Spotify etkinliğinin paylaşılmasını açıp kapatır",
-    "Toggles sharing your Spotify activity",
-  ),
-  async execute(_args, ctx) {
-    try {
-      ctx?.reply?.(await toggleSpotify());
-    } catch (e) {
-      phoenix.log.warn("game-activity-toggle: Spotify ayarı değiştirilemedi", e);
-      ctx?.reply?.(L("Spotify etkinliği değiştirilemedi.", "Couldn't change the Spotify activity."));
-    }
-  },
-});
+async function openSpotifyMenu() {
+  if (spotifyMenuOpen || unloaded) return;
+  spotifyMenuOpen = true;
+  try {
+    const response = await phoenix.discord.get("/users/@me/connections");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const accounts = (response.json() ?? []).filter(
+      (account) => account.type === "spotify" && !account.revoked,
+    );
+    if (accounts.length !== 1 || unloaded) return;
+    const [account] = accounts;
+    const shared = account.show_activity ?? false;
+    const picked = await phoenix.ui.choose({
+      title: "Spotify",
+      options: [`${shared ? "\u2611" : "\u2610"} ${L("Spotify Etkinliğini Paylaş", "Share Spotify Activity")}`],
+    });
+    if (picked !== 0 || unloaded) return;
+    const result = await phoenix.discord.patch(
+      `/users/@me/connections/${account.type}/${encodeURIComponent(account.id)}`,
+      { show_activity: !shared },
+    );
+    if (!result.ok) throw new Error(`HTTP ${result.status}`);
+  } catch (e) {
+    phoenix.log.warn("game-activity-toggle: Spotify ayarı değiştirilemedi", e);
+    phoenix.ui.toast(L("Spotify etkinliği değiştirilemedi", "Couldn't change the Spotify activity"));
+  } finally {
+    spotifyMenuOpen = false;
+  }
+}
 
 phoenix.onAccountSwitch(() => {
   trustLocalUntil = 0;
@@ -346,5 +362,4 @@ mountButton();
 phoenix.onUnload(() => {
   unloaded = true;
   unmountButton();
-  removeCommand?.();
 });

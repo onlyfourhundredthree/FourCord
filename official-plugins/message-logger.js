@@ -1,5 +1,5 @@
 // @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
-// @version 1.0.2
+// @version 1.1.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -28,6 +28,16 @@ const settings = phoenix.settings.define({
     title: L("Silinenleri Kaydet", "Log Deletes"),
     description: L("Silinen mesajlar kaydedilsin mi", "Whether to log deleted messages"),
     default: true,
+  },
+  collapseDeleted: {
+    type: "switch",
+    title: L("Silinenleri Daralt", "Collapse Deleted"),
+    description: L(
+      "Silinen mesajlar, engellenen mesajlara benzer şekilde daraltılsın mı",
+      "Whether to collapse deleted messages, similar to blocked messages",
+    ),
+    default: false,
+    onChange: () => accessory.update(),
   },
   logEdits: {
     type: "switch",
@@ -101,8 +111,13 @@ const LOG_LIMIT = 2000;
 const EPHEMERAL = 64;
 /// Older versions and deleted attachments are drawn in Discord's muted grey.
 const MUTED = 0xff949ba4;
-const DELETED_RED = 0xfff04747;
-const DELETED_OVERLAY = 0x73f04747;
+/// Vencord's text style: `--text-default` and the other text colors of a deleted message.
+const DELETED_TEXT = 0xfff04747;
+/// Vencord's overlay style: `hsl(var(--red-430-hsl)) / 15%` behind the whole message.
+const DELETED_OVERLAY = 0x26f04747;
+/// The bot Vencord ignores in its support channels, and their category.
+const VENBOT = "1017176847865352332";
+const SUPPORT_CATEGORY = "1108135649075469144";
 
 /// Message id -> the message as last seen, so a delete or edit can say what it was.
 const cache = new Map();
@@ -174,6 +189,8 @@ function shouldIgnore(message, isEdit, guildId) {
     if (isEdit && !settings.logEdits) return true;
     const guild = message.guild_id ?? guildId;
     if (guild && ids(settings.ignoreGuilds).has(guild)) return true;
+    // Vencord ignores its own bot in the support channels.
+    if (message.author?.id === VENBOT && parent === SUPPORT_CATEGORY) return true;
     return false;
   } catch {
     return false;
@@ -325,7 +342,12 @@ phoenix.hook(phoenix.gateway.messageUpdate, {
       if (p.edited_timestamp && typeof p.content === "string" && p.content !== old.content) {
         const entry = entryFor(p.id, channel, guild);
         // The message was edited before we saw it, so its first version is lost.
-        if (!entry.edits?.length && old.edited_timestamp) entry.unlogged = true;
+        if (!entry.edits?.length) {
+          if (old.edited_timestamp) entry.unlogged = true;
+          // Vencord's `firstEditTimestamp`: when the first version we hold was written.
+          const first = Date.parse(old.edited_timestamp || old.timestamp);
+          if (!Number.isNaN(first)) entry.first = first;
+        }
         (entry.edits ??= []).push({ t: Date.parse(p.edited_timestamp), c: old.content });
         logChanged = true;
       }
@@ -352,13 +374,21 @@ const fmtTime = (ms) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-const accessory = phoenix.ui.addMessageAccessory({
+/// What Discord shows is remembered, unless a newer copy is already held.
+function note(ctx) {
+  if (ctx.message && !cache.has(ctx.messageId)) remember(ctx.message);
+  else if (!ctx.message) recall(ctx.messageId, ctx.channelId);
+  return log.get(ctx.messageId);
+}
+
+/// Vencord renders the older versions inside the message, before its current content (`above`),
+/// and styles a deleted message through its CSS: the overlay is a red background behind the whole
+/// row (`background`), the text style recolors the text alone (`textColor`). `collapse` folds a
+/// deleted message into one line like a blocked one, until it is pressed.
+const main = phoenix.ui.addMessageAccessory({
   placement: "content",
   render(ctx) {
-    // Remember what Discord shows, unless a newer copy is already held.
-    if (ctx.message && !cache.has(ctx.messageId)) remember(ctx.message);
-    else if (!ctx.message) recall(ctx.messageId, ctx.channelId);
-    const entry = log.get(ctx.messageId);
+    const entry = note(ctx);
     if (!entry) return null;
 
     const lines = [];
@@ -366,21 +396,45 @@ const accessory = phoenix.ui.addMessageAccessory({
       for (const edit of entry.edits ?? []) {
         lines.push(`${edit.c} <t:${Math.floor(edit.t / 1000)}:t> ${L("(düzenlendi)", "(edited)")}`);
       }
-      for (const file of entry.attachments ?? []) {
-        lines.push(`*${L("Silinen ek", "Deleted attachment")}: ${file.filename}*`);
-      }
     }
 
     const shown = entry.deleted && !hidden.has(ctx.messageId);
-    if (!lines.length && !shown) return null;
-    const result = { text: lines.join("\n"), markup: true, color: MUTED };
+    const folded = entry.deleted && settings.collapseDeleted;
+    if (!lines.length && !shown && !folded) return null;
+    const result = { text: lines.join("\n"), markup: true, color: MUTED, above: true };
     if (shown) {
-      if (settings.deleteStyle === "overlay") result.textColor = DELETED_OVERLAY;
-      else result.tint = DELETED_RED;
+      if (settings.deleteStyle === "overlay") result.background = DELETED_OVERLAY;
+      else result.textColor = DELETED_TEXT;
+    }
+    if (folded) {
+      result.collapse = L("1 silinmiş mesaj", "1 deleted message");
+      result.collapseOpen = L("Silinen mesajı gizle", "Hide deleted message");
     }
     return result;
   },
 });
+
+/// Attachments that vanished from a message. Vencord draws them greyed out where they were; Phoenix
+/// has no way to reach an attachment's element, so they stay on the message (below) and are named
+/// under it. Shown whether or not inline edits are, like Vencord's `logDeletedAttachments`.
+const files = phoenix.ui.addMessageAccessory({
+  placement: "content",
+  render(ctx) {
+    const entry = note(ctx);
+    if (!entry?.attachments?.length) return null;
+    const text = entry.attachments
+      .map((file) => `*${L("Silinen ek", "Deleted attachment")}: ${file.filename}*`)
+      .join("\n");
+    return { text, markup: true, color: MUTED };
+  },
+});
+
+const accessory = {
+  update(id) {
+    main.update?.(id);
+    files.update?.(id);
+  },
+};
 
 /// Takes a message out of the log. A deleted one is really deleted now, and one that lost
 /// attachments gets them back off its attachment list.
@@ -425,22 +479,37 @@ phoenix.ui.addMessageAction({
     if (!entry?.edits?.length) return;
     const message = ctx.message ?? cache.get(ctx.messageId);
     const current = cache.get(ctx.messageId)?.content ?? ctx.message?.content ?? "";
-    const first = Date.parse(message?.timestamp);
-    const times = [Number.isNaN(first) ? entry.edits[0].t : first, ...entry.edits.map((e) => e.t)];
+    const stamp = Date.parse(message?.timestamp);
+    // Vencord's `firstEditTimestamp`, then when each edit was made.
+    const times = [entry.first ?? (Number.isNaN(stamp) ? entry.edits[0].t : stamp), ...entry.edits.map((e) => e.t)];
     const contents = [...entry.edits.map((e) => e.c), current];
-    const blocks = contents.map((c, i) => `[${fmtTime(times[i])}]\n${c}`);
-    if (entry.unlogged) {
-      blocks.unshift(
-        L(
-          "Bu düzenleme durumu kaydedilmedi, bu yüzden gösterilemiyor.",
-          "This edit state was not logged so it can't be displayed.",
-        ),
-      );
+    const title = L("Mesaj Düzenleme Geçmişi", "Message Edit History");
+    const unlogged = L(
+      "Bu düzenleme durumu kaydedilmedi, bu yüzden gösterilemiyor.",
+      "This edit state was not logged so it can't be displayed.",
+    );
+    if (phoenix.ui.showTabs) {
+      // One tab per version, the current one chosen. When the message was already edited before
+      // it was logged, its sent time is a disabled tab ahead of them.
+      const tabs = contents.map((text, i) => ({ label: fmtTime(times[i]), text }));
+      if (entry.unlogged) {
+        tabs.unshift({
+          label: fmtTime(Number.isNaN(stamp) ? times[0] : stamp),
+          text: "",
+          disabled: true,
+        });
+      }
+      phoenix.ui.showTabs({
+        title,
+        tabs,
+        selected: tabs.length - 1,
+        notice: entry.unlogged ? unlogged : undefined,
+      });
+      return;
     }
-    phoenix.ui.showSheet({
-      title: L("Mesaj Düzenleme Geçmişi", "Message Edit History"),
-      text: blocks.join("\n\n"),
-    });
+    const blocks = contents.map((c, i) => `[${fmtTime(times[i])}]\n${c}`);
+    if (entry.unlogged) blocks.unshift(unlogged);
+    phoenix.ui.showSheet({ title, text: blocks.join("\n\n") });
   },
 });
 
@@ -463,6 +532,8 @@ phoenix.ui.addMessageAction({
   onPress: (ctx) => clearHistory(ctx.messageId, ctx.message),
 });
 
+/// Vencord adds it to the channel, thread, DM and group DM menus. Phoenix's user menu carries no
+/// channel, so only the channel menu (which also serves threads) gets it.
 phoenix.ui.addMenuAction?.({
   target: "channel",
   label: L("Mesaj Kaydını Temizle", "Clear Message Log"),

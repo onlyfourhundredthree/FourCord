@@ -2,8 +2,13 @@
 //! accessories, and `phoenix.native` for the console.
 
 pub mod commands;
+#[cfg(any(x86_desktop, arm64_desktop))]
+pub mod composer;
 pub mod fonts;
 pub mod native;
+pub mod notice_bar;
+pub mod profile_badges;
+pub mod tabs;
 pub mod themes;
 pub mod ui;
 
@@ -64,6 +69,8 @@ pub struct Desktop<'js> {
    pub page_buttons:     RefCell<HashMap<u64, (u64, String, Function<'js>)>>,
    /// `phoenix.ui.notify` `onPress` callbacks, keyed by banner ID.
    pub notices:          RefCell<HashMap<u64, (String, Function<'js>)>>,
+   /// `phoenix.ui.showNotice` callbacks, keyed by bar ID.
+   pub notice_bars:      RefCell<HashMap<u64, notice_bar::BarCallbacks<'js>>>,
    /// `phoenix.messages.onEmojiPick` handlers by id and plugin. Desktop has
    /// no picker presses to give them, only the unlock they turn on.
    pub emoji_pickers:    RefCell<Vec<(u64, String)>>,
@@ -75,6 +82,12 @@ pub struct Desktop<'js> {
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addComposerButton` presses by id and plugin.
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// Those buttons' `onContextMenu` handlers, run on a right click.
+   pub composer_context: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.onComposerChange` handlers by id and plugin.
+   pub composer_watchers: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addComposerLabel` labels by id and plugin.
+   pub composer_labels:  RefCell<Vec<(u64, String)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
@@ -165,6 +178,8 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       .borrow_mut()
       .retain(|_, (plugin, _)| plugin != name);
    crate::notices::remove_plugin(name);
+   registry.notice_bars.borrow_mut().retain(|_, bar| bar.plugin != name);
+   crate::notice_bar::remove_plugin(name);
 
    let mut pickers = registry.emoji_pickers.borrow_mut();
    pickers.retain(|(_, plugin)| plugin != name);
@@ -191,6 +206,8 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       });
 
    ui::unload_composer_buttons(&registry, name);
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   composer::unload(&registry, name);
    ui::unload_rail_buttons(&registry, name);
 
    registry
@@ -208,6 +225,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    crate::views::remove(None, name);
 
    holds::forget(name);
+   phoenix_runtime::plugin_badges::clear_plugin(name);
    commands::unload(&registry, name);
    looks::release(&Owner::Js(name.to_owned()));
 }

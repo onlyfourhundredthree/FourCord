@@ -31,6 +31,8 @@ use crate::{
 };
 
 const MARKER: &str = "/badge-icons/phx_u_";
+/// An icon painted from a plugin's SVG, which [`crate::badge_art`] serves.
+const ART_MARKER: &str = "/badge-icons/phx_s_";
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -83,6 +85,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // 15`.
    let orig = unsafe { std::mem::transmute::<usize, MediaFetchFn>(trampoline) };
    let _ = ORIG_MEDIA_FETCH.set(orig);
+   phoenix_runtime::plugin_badges::set_ready();
    log::info!("desktop badges: hooked libdiscord_media::fetch @ {func:#x}");
 }
 
@@ -101,6 +104,11 @@ fn decode_hex_url(hex: &str) -> Option<String> {
 }
 
 fn unwrap_badge_url(url: &str) -> Option<String> {
+   if let Some(pos) = url.find(ART_MARKER) {
+      let rest = &url[pos + ART_MARKER.len()..];
+      let token = rest.split(['.', '?', '#']).next().unwrap_or(rest);
+      return crate::badge_art::url_for(token);
+   }
    let pos = url.find(MARKER)?;
    let rest = &url[pos + MARKER.len()..];
    let hex = rest.split(['.', '?', '#']).next().unwrap_or(rest);
@@ -174,6 +182,20 @@ mod tests {
       });
       let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_u_{hex}.png?size=64");
       assert_eq!(unwrap_badge_url(&wrapped).as_deref(), Some(real));
+   }
+
+   #[test]
+   fn painted_icons_unwrap_to_the_local_picture() {
+      let svg = r#"<svg viewBox="0 0 10 10"><path d="M2 2h6v6H2z"/></svg>"#;
+      let token = crate::badge_art::register(svg, 0xff23_a55a).unwrap();
+      let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_s_{token}.png?size=64");
+      let url = unwrap_badge_url(&wrapped).unwrap();
+      assert!(url.starts_with("http://127.0.0.1:"));
+      assert!(url.ends_with(&format!("/b/{token}.png")));
+      assert_eq!(
+         unwrap_badge_url("https://cdn.discordapp.com/badge-icons/phx_s_0000000000000000.png"),
+         None
+      );
    }
 
    #[test]

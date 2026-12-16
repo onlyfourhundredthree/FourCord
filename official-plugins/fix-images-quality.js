@@ -1,5 +1,5 @@
 // @description Görselleri sohbette daha yüksek çözünürlükte yükler; isteğe bağlı olarak orijinal dosyayı getirir.
-// @version 1.0.0
+// @version 1.1.0
 // @author 1078973188718993418
 // @platform desktop
 
@@ -10,21 +10,25 @@
 const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
-// Vencord changes the source of the image component. Desktop Phoenix fetches attachment images
-// itself, so the runtime rewrites that request instead (`phoenix.ui.fixImageQuality`):
-// - Off (default): the chat's image is asked for at up to 2000 x 1200 pixels, the same cap as
-//   Vencord's, instead of the size it is drawn at.
-// - On: the original file is fetched from Discord's CDN.
-// Phoenix does not say whether an image is for the chat or its viewer, so the viewer gets the
-// same treatment as the chat does.
+// Vencord changes the source of the image component. Desktop Phoenix builds and fetches
+// attachment images itself, so the runtime applies the same rules there
+// (`phoenix.ui.fixImageQuality`):
+// - Off (default): a chat image is drawn at the attachment's own size, scaled down to at most
+//   2000 x 1200 pixels, instead of the size of the box it fills (the media URL builder is
+//   hooked, so the proxy is never asked for more than was uploaded). The image viewer always
+//   loads the original from the CDN. `animated` is set to whether the image is not frozen, and a
+//   frozen GIF gets `format=webp`, as Vencord does.
+// - On: chat images load the original from Discord's CDN too.
+// Where the URL builder cannot be found (builds before 2.0.101505, non-Windows), chat images
+// keep the size Discord draws them at; the viewer rule still applies.
 
 const settings = phoenix.settings.define({
   about: {
     type: "notice",
     title: L("Varsayılan davranış", "The default behaviour"),
     description: L(
-      "Sohbette, optimize edilmiş ama tam çözünürlüklü görseller yüklenir. Sohbette orijinal görseli de açabilirsin; ancak şunlara dikkat et: Hareketli görseller (GIF, WebP vb.) uygulama odakta olmasa bile sürekli oynar ve takılmalara yol açabilir.",
-      "In chat, optimised but full resolution images are loaded. You can also enable the original image in chat, but beware of the following caveats: animated images (GIF, WebP, etc.) will always animate, regardless of whether the app is focused, and it may cause lag.",
+      "Sohbette, optimize edilmiş ama tam çözünürlüklü görseller yüklenir. Görsel penceresinde orijinal görsel yüklenir. Sohbette orijinal görseli de açabilirsin; ancak şunlara dikkat et: Sohbetteki hareketli görseller (GIF, WebP vb.) uygulama odakta olmasa bile sürekli oynar ve takılmalara yol açabilir.",
+      "In chat, optimised but full resolution images are loaded. In the image modal, the original image is loaded. You can also enable the original image in chat, but beware of the following caveats: animated images (GIF, WebP, etc.) in chat will always animate, regardless of whether the app is focused, and it may cause lag.",
     ),
   },
   originalImagesInChat: {

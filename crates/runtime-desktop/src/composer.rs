@@ -21,6 +21,8 @@ use phoenix_sigs::locate::{
 
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+#[cfg(any(x86_desktop, arm64_desktop))]
+pub mod watch;
 
 static GIFT: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the gift button hidden.
@@ -201,16 +203,126 @@ pub mod buttons {
       Composer,
       /// The account row at the foot of the channel list, ahead of Mute.
       Account,
+      /// The row under a text file attachment's preview, ahead of Discord's
+      /// own buttons there.
+      Preview,
    }
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   static PREVIEW: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
    fn list(place: Place) -> &'static Mutex<Vec<Button>> {
       match place {
          Place::Composer => &BUTTONS,
          Place::Account => &ACCOUNT,
+         Place::Preview => &PREVIEW,
       }
+   }
+
+   /// Set on the id a preview button's press sends, which names an entry of
+   /// `PREVIEW_TARGETS` rather than a button.
+   const PREVIEW_FLAG: u64 = 1 << 61;
+   /// Entries `PREVIEW_TARGETS` keeps before it starts over.
+   const MOST_TARGETS: usize = 4096;
+
+   /// Which button, message and attachment each drawn preview button presses.
+   static PREVIEW_TARGETS: Mutex<Option<std::collections::HashMap<u64, (u64, u64, u32)>>> =
+      Mutex::new(None);
+   /// A label or icon a plugin set for one message's attachment, over the
+   /// button's own.
+   static PREVIEW_OVERRIDES: Mutex<
+      Option<std::collections::HashMap<(u64, u64, u32), (Option<String>, Option<&'static str>)>>,
+   > = Mutex::new(None);
+
+   /// The message and attachment index of a text preview's button row, which
+   /// Discord names `chat-row-<message>.<path>.ktext-<attachment>.1`.
+   pub(crate) fn preview_target(id: &[u8]) -> Option<(u64, u32)> {
+      let rest = id.strip_prefix(b"chat-row-")?;
+      let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+      let message = std::str::from_utf8(&rest[..digits]).ok()?.parse::<u64>().ok()?;
+      let rest = rest[digits..].strip_suffix(b".1")?;
+      let at = rest.windows(7).rposition(|window| window == b".ktext-")?;
+      let index = std::str::from_utf8(&rest[at + 7..]).ok()?.parse::<u32>().ok()?;
+      Some((message, index))
+   }
+
+   /// Shows `label` and `icon` on `button` for `message`'s attachment `index`
+   /// only, or its own again with both `None`.
+   pub fn set_preview_override(
+      button: u64,
+      message: u64,
+      index: u32,
+      label: Option<String>,
+      icon: Option<&'static str>,
+   ) {
+      let mut overrides = PREVIEW_OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner);
+      let map = overrides.get_or_insert_with(Default::default);
+      if label.is_none() && icon.is_none() {
+         map.remove(&(button, message, index));
+      } else {
+         map.insert((button, message, index), (label, icon));
+      }
+      drop(overrides);
+      invalidate_composers();
+   }
+
+   /// The button, message and attachment a preview press with `key` was for.
+   fn preview_press(key: u64) -> Option<(u64, u64, u32)> {
+      PREVIEW_TARGETS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()?
+         .get(&key)
+         .copied()
+   }
+
+   /// Puts the preview buttons in the row `Div::id` just named for
+   /// `message`'s attachment `index`, ahead of Discord's own.
+   fn join_preview(row: *mut RawDiv, message: u64, index: u32) {
+      const ALIGN_CENTER: u8 = 4;
+      let buttons = PREVIEW.lock().unwrap_or_else(PoisonError::into_inner);
+      if buttons.is_empty() {
+         return;
+      }
+      let overrides = PREVIEW_OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner);
+      let mut targets = PREVIEW_TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
+      let targets = targets.get_or_insert_with(Default::default);
+      if targets.len() > MOST_TARGETS {
+         targets.clear();
+      }
+      let Some(mut ours) = h_row(0.0, false) else {
+         return;
+      };
+      style_div(&mut ours, |s| {
+         s.lengths(&s.at.gap, gpui_rems(0.5));
+         s.set(s.at.align_items, ALIGN_CENTER);
+      });
+      for button in buttons.iter() {
+         let (label, icon) = overrides
+            .as_ref()
+            .and_then(|map| map.get(&(button.id, message, index)))
+            .map_or((None, None), |(label, icon)| (label.clone(), *icon));
+         let shown = Button {
+            id:         button.id,
+            label:      label.unwrap_or_else(|| button.label.clone()),
+            tint:       button.tint,
+            background: None,
+            icon:       icon.or(button.icon),
+         };
+         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+         std::hash::Hash::hash(&(button.id, message, index), &mut hasher);
+         let key = PREVIEW_FLAG | (std::hash::Hasher::finish(&hasher) & ((1 << 56) - 1)) | 1;
+         targets.insert(key, (button.id, message, index));
+         if let Some(cell) = icon_button_with(&shown, 0.0, key) {
+            ours = push_cell(ours, cell, &shown, "fourcord-preview");
+         }
+      }
+      drop(buttons);
+      // SAFETY: `row` holds the div `Div::id` just returned, and gets back the
+      // div it becomes.
+      let div = unsafe { ptr::read(row) };
+      unsafe { ptr::write(row, push_div(div, ours)) };
    }
 
    type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> RawAnyElement;
@@ -226,7 +338,7 @@ pub mod buttons {
       }
       drop(buttons);
       match place {
-         Place::Composer => invalidate_composers(),
+         Place::Composer | Place::Preview => invalidate_composers(),
          Place::Account => accessories::invalidate_discord_windows(),
       }
    }
@@ -248,15 +360,24 @@ pub mod buttons {
 
    /// Stops drawing the buttons `ids`, wherever they are.
    pub fn remove(ids: &[u64]) {
-      let [composer_changed, account_changed] = [Place::Composer, Place::Account].map(|place| {
-         let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
-         let before = buttons.len();
-         buttons.retain(|button| !ids.contains(&button.id));
-         buttons.len() != before
-      });
+      let [composer_changed, account_changed, preview_changed] =
+         [Place::Composer, Place::Account, Place::Preview].map(|place| {
+            let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
+            let before = buttons.len();
+            buttons.retain(|button| !ids.contains(&button.id));
+            buttons.len() != before
+         });
+      if preview_changed
+         && let Some(map) = PREVIEW_OVERRIDES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+      {
+         map.retain(|(button, ..), _| !ids.contains(button));
+      }
       if account_changed {
          accessories::invalidate_discord_windows();
-      } else if composer_changed {
+      } else if composer_changed || preview_changed {
          invalidate_composers();
       }
    }
@@ -690,12 +811,15 @@ pub mod buttons {
       #[cfg(any(x86_desktop, arm64_desktop))]
       if in_box && id == b"composer-field" {
          super::input::FIELD_DRAWN.set(true);
+         let _ = panic::catch_unwind(AssertUnwindSafe(|| super::watch::decorate(out)));
       }
       #[cfg(any(x86_desktop, target_os = "macos"))]
       if in_box && id == b"autocomplete-listbox" {
          super::input::LIST_DRAWN.set(true);
       }
-      if in_bar && id == ANCHOR {
+      if let Some((message, index)) = preview_target(id) {
+         let _ = panic::catch_unwind(AssertUnwindSafe(|| join_preview(out, message, index)));
+      } else if in_bar && id == ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
       } else if in_panel && crate::user_panel::is_anchor(id) {
          crate::user_panel::join(out);
@@ -925,6 +1049,11 @@ pub mod buttons {
    /// interactive icon color, or the plugin's tint while it has one, with
    /// `pad_rems` around it.
    fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
+      icon_button_with(button, pad_rems, button.id)
+   }
+
+   /// [`icon_button`] whose press sends `data` instead of the button's id.
+   fn icon_button_with(button: &Button, pad_rems: f32, data: u64) -> Option<RawDiv> {
       let color = button.tint.map_or_else(
          || crate::mana_theme::color_to_hsla(crate::mana_theme::fourcord_palette().icon, None),
          gpui::argb_to_hsla,
@@ -957,7 +1086,7 @@ pub mod buttons {
          cell = push_div(cell, label);
       }
       // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      modal::listen_mouse_down(&mut cell, data as *mut u8, &MOUSE_VTBL);
       Some(cell)
    }
 
@@ -975,10 +1104,14 @@ pub mod buttons {
 
    const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
+   /// Set on a button id sent to the worker for a right click, which runs the
+   /// plugin's `onContextMenu` in place of its `onPress`.
+   const CONTEXT_MENU: u64 = 1 << 62;
+
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
@@ -987,6 +1120,13 @@ pub mod buttons {
       let _ = panic::catch_unwind(|| {
          if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
             let id = data as u64;
+            // SAFETY: GPUI passes the live `MouseDownEvent`.
+            let button = unsafe { event.add(crate::double_click::BUTTON).read() };
+            if button == crate::double_click::RIGHT {
+               // A right click opens the button's own menu, never a press.
+               let _ = worker().send(id | CONTEXT_MENU);
+               return;
+            }
             // GPUI draws the picker over the toast a press may raise, so it
             // closes through Discord's own Ctrl+G, as `gif_menu` does.
             #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -1135,7 +1275,17 @@ pub mod buttons {
             .name("fourcord-composer".to_owned())
             .spawn(move || {
                while let Ok(id) = rx.recv() {
-                  if id & OWNED != 0 {
+                  if id & (PREVIEW_FLAG | CONTEXT_MENU | OWNED) == PREVIEW_FLAG {
+                     if let (Some((button, message, index)), Some(engine)) =
+                        (preview_press(id), phoenix_runtime::engine())
+                     {
+                        js::ui::press_preview_button(&engine, button, message, index);
+                     }
+                  } else if id & CONTEXT_MENU != 0 {
+                     if let Some(engine) = phoenix_runtime::engine() {
+                        js::ui::press_composer_context(&engine, id & !CONTEXT_MENU);
+                     }
+                  } else if id & OWNED != 0 {
                      imports::pressed(id);
                   } else if let Some(engine) = phoenix_runtime::engine() {
                      js::ui::press_composer_button(&engine, id);
@@ -1144,5 +1294,22 @@ pub mod buttons {
             });
          tx
       })
+   }
+}
+#[cfg(test)]
+mod preview_tests {
+   use super::buttons::preview_target;
+
+   #[test]
+   fn reads_the_message_and_attachment_of_a_text_preview_row() {
+      assert_eq!(
+         preview_target(b"chat-row-1473709625919672361.2.0.0.0.0.ktext-0.1"),
+         Some((1473709625919672361, 0))
+      );
+      assert_eq!(preview_target(b"chat-row-42.1.ktext-3.1"), Some((42, 3)));
+      assert_eq!(preview_target(b"chat-row-42.2.0.ktext-0.0"), None, "the text, not the row");
+      assert_eq!(preview_target(b"chat-row-42.2.0.0.0.0.ktext-0.1x"), None);
+      assert_eq!(preview_target(b"composer-field"), None);
+      assert_eq!(preview_target(b"chat-row-.ktext-0.1"), None);
    }
 }

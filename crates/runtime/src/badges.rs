@@ -209,15 +209,20 @@ pub fn profile_user(path: &str) -> Option<u64> {
 /// decides once it has.
 #[must_use]
 pub fn wanted(method: &str, path: &str) -> Option<u64> {
-   if method != "GET" || !ICONS_READY.load(Ordering::Acquire) {
+   if method != "GET" {
       return None;
    }
    let user = profile_user(path)?;
+   // Plugins' badges don't depend on the site's icon hook.
+   let plugin = crate::plugin_badges::has(user).then_some(user);
+   if !ICONS_READY.load(Ordering::Acquire) {
+      return plugin;
+   }
    if lock(&FETCHED).is_none_or(|at| at.elapsed() >= REFRESH_EVERY) {
       refresh();
    }
    match lock(&BADGES).as_ref() {
-      Some(badges) => badges.contains_key(&user).then_some(user),
+      Some(badges) => badges.contains_key(&user).then_some(user).or(plugin),
       None => Some(user),
    }
 }
@@ -241,13 +246,24 @@ fn badges_of(user: u64) -> Option<Vec<Badge>> {
 /// profile object comes back as it was.
 #[must_use]
 pub fn inject(user: u64, body: Vec<u8>) -> Vec<u8> {
-   let Some(ours) = badges_of(user) else {
-      return body;
+   let ours = if ICONS_READY.load(Ordering::Acquire) {
+      badges_of(user).unwrap_or_default()
+   } else {
+      Vec::new()
    };
-   add(&ours, body)
+   let plugins = crate::plugin_badges::of(user);
+   if ours.is_empty() && plugins.is_empty() {
+      return body;
+   }
+   add_all(ours.iter().map(Badge::to_discord).chain(plugins).collect(), body)
 }
 
+#[cfg(test)]
 fn add(ours: &[Badge], body: Vec<u8>) -> Vec<u8> {
+   add_all(ours.iter().map(Badge::to_discord).collect(), body)
+}
+
+fn add_all(front: Vec<serde_json::Value>, body: Vec<u8>) -> Vec<u8> {
    let Ok(serde_json::Value::Object(mut profile)) = serde_json::from_slice(&body) else {
       return body;
    };
@@ -258,7 +274,7 @@ fn add(ours: &[Badge], body: Vec<u8>) -> Vec<u8> {
       Some(serde_json::Value::Array(badges)) => badges,
       _ => Vec::new(),
    };
-   let mut badges = ours.iter().map(Badge::to_discord).collect::<Vec<_>>();
+   let mut badges = front;
    badges.extend(theirs.into_iter().filter(|badge| {
       badge
          .get("id")

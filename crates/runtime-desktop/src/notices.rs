@@ -155,6 +155,11 @@ pub fn enable(native_animation: bool) {
    });
 }
 
+/// Whether the overlay hook is in, so banners and bars can draw.
+pub fn drawable() -> bool {
+   READY.load(Ordering::Acquire)
+}
+
 /// [`show`] once banners can draw, waiting up to `wait` for the overlay hook,
 /// which a check at startup can beat. `None` when they still can't.
 pub fn show_when_ready(notice: Notice, wait: Duration) -> Option<u64> {

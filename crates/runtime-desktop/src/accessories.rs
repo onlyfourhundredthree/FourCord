@@ -119,6 +119,8 @@ pub struct RenderedAccessory {
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
+   /// What it asks of the whole row: a background, lines above it, a fold.
+   pub row:        crate::row_style::RowStyle,
 }
 
 /// Where a channel decoration draws in its row.
@@ -147,6 +149,7 @@ impl RenderedAccessory {
          side,
          header: false,
          markup: None,
+         row: crate::row_style::RowStyle::default(),
       }
    }
 
@@ -916,28 +919,43 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    };
 
    let tint = items.iter().rev().find_map(|item| item.tint);
+   let row = crate::row_style::RowStyle::merged(items.iter().map(|item| &item.row));
+   let fold = row.fold(crate::row_style::is_opened(message_id));
    // A message without a header draws its `message-header` pieces as one row,
    // icons included, under the content.
    let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header);
    let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
-   let lines = rest
+   let (above, lines): (Vec<_>, Vec<_>) = rest
       .into_iter()
       .filter(|item| !item.text.is_empty())
-      .map(|item| {
-         gpui::Line {
-            text:   item.text,
-            color:  item.color,
-            markup: item.markup,
-         }
-      })
-      .collect::<Vec<_>>();
-   if lines.is_empty() && header.is_empty() && tint.is_none() {
+      .partition(|item| item.row.above);
+   let line = |item: RenderedAccessory| {
+      gpui::Line {
+         text:   item.text,
+         color:  item.color,
+         markup: item.markup,
+      }
+   };
+   let above = above.into_iter().map(line).collect::<Vec<_>>();
+   let lines = lines.into_iter().map(line).collect::<Vec<_>>();
+   if lines.is_empty()
+      && above.is_empty()
+      && header.is_empty()
+      && tint.is_none()
+      && row.background.is_none()
+      && fold == crate::row_style::Fold::None
+   {
       return;
    }
+   let layout = crate::row_style::Layout {
+      background: row.background,
+      above:      &above,
+      fold,
+   };
 
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, message_id, &lines, tint);
+         gpui::wrap_with_accessories(sret, &header, message_id, &lines, tint, &layout);
       });
    });
 }

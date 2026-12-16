@@ -1497,6 +1497,62 @@ impl Builder {
       self.text_line_weighted(text, color_hsla, font_px, None)
    }
 
+   /// Plugin accessory lines pushed one under another into `acc_box`.
+   fn push_lines(&self, mut acc_box: RawDiv, lines: &[Line], message: u64, muted: [f32; 4]) -> RawDiv {
+      for Line {
+         text,
+         color,
+         markup,
+      } in lines
+      {
+         if let Some(markup) = markup {
+            acc_box = self.push_div(acc_box, markup::draw(self, markup, message, *color));
+            continue;
+         }
+         let hsla = color.map_or(muted, argb_to_hsla);
+         for subline in text.lines() {
+            if subline.is_empty() {
+               continue;
+            }
+            if let Some(line_div) = self.text_line(subline, hsla, 12.0) {
+               acc_box = self.push_div(acc_box, line_div);
+            }
+         }
+      }
+      acc_box
+   }
+
+   /// lines in a box of their own, indented under the message text's
+   /// column, for accessories drawn above the row.
+   fn lines_box(&self, lines: &[Line], message: u64, muted: [f32; 4]) -> RawDiv {
+      let mut acc_box = self.v_stack(2.0);
+      self.style_div(&mut acc_box, |s| {
+         let [_, right, bottom, left] = s.at.padding;
+         s.length(right, gpui_rems(1.0));
+         s.length(bottom, gpui_rems(0.25));
+         s.length(left, gpui_rems(4.5));
+      });
+      self.push_lines(acc_box, lines, message, muted)
+   }
+
+   /// The line a folded row shows, or an open one is folded by: muted text
+   /// under the message text's column that a press on toggles
+   /// ([`crate::row_style::PRESS`]).
+   fn fold_line(&self, text: &str, message: u64, muted: [f32; 4]) -> Option<RawDiv> {
+      let mut line = self.text_line(text, muted, 12.0)?;
+      self.style_div(&mut line, |s| {
+         let [top, right, bottom, left] = s.at.padding;
+         s.length(top, gpui_rems(0.25));
+         s.length(right, gpui_rems(1.0));
+         s.length(bottom, gpui_rems(0.25));
+         s.length(left, gpui_rems(4.5));
+      });
+      pointing(&mut line);
+      // A line nothing can press would fold the row for good.
+      crate::modal::listen_mouse_down(&mut line, message as *mut u8, &crate::row_style::PRESS)
+         .then_some(line)
+   }
+
    /// [`Self::text_line`] with a font weight, like 600 for semibold, where the
    /// build's style has one.
    fn text_line_weighted(
@@ -1972,6 +2028,7 @@ pub fn wrap_with_accessories(
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
+   extra: &crate::row_style::Layout<'_>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::fourcord_palette().text_muted,
@@ -2002,6 +2059,39 @@ pub fn wrap_with_accessories(
          s.solid_background([h, sat, l, 0.12]);
       });
    }
+   if let Some(argb) = extra.background {
+      // Over a tint's own wash: the plugin asked for this one.
+      b.style_div(&mut outer, |s| s.solid_background(argb_to_hsla(argb)));
+   }
+   // A folded row stays in the tree, undisplayed, under the line that opens it.
+   let fold_line = match &extra.fold {
+      crate::row_style::Fold::Collapsed(text) | crate::row_style::Fold::Open(text) => {
+         b.fold_line(text, message, muted)
+      },
+      crate::row_style::Fold::None => None,
+   };
+   match (&extra.fold, fold_line) {
+      (crate::row_style::Fold::Collapsed(_), Some(fold_line)) => {
+         let mut hidden = b.v_stack(0.0);
+         b.style_div(&mut hidden, |s| s.set(s.at.display, DISPLAY_NONE));
+         if !b.push_any(&mut hidden, &mut orig) {
+            // SAFETY: restore original element if push failed.
+            unsafe { ptr::write(sret, orig) };
+            return false;
+         }
+         outer = b.push_div(outer, fold_line);
+         outer = b.push_div(outer, hidden);
+         b.write_any(outer, sret);
+         return true;
+      },
+      (crate::row_style::Fold::Open(_), Some(fold_line)) => {
+         outer = b.push_div(outer, fold_line);
+      },
+      _ => {},
+   }
+   if !extra.above.is_empty() {
+      outer = b.push_div(outer, b.lines_box(extra.above, message, muted));
+   }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
       unsafe { ptr::write(sret, orig) };
@@ -2022,26 +2112,7 @@ pub fn wrap_with_accessories(
       if !header.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, header, 12.0));
       }
-      for Line {
-         text,
-         color,
-         markup,
-      } in lines
-      {
-         if let Some(markup) = markup {
-            acc_box = b.push_div(acc_box, markup::draw(&b, markup, message, *color));
-            continue;
-         }
-         let hsla = color.map_or(muted, argb_to_hsla);
-         for subline in text.lines() {
-            if subline.is_empty() {
-               continue;
-            }
-            if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
-               acc_box = b.push_div(acc_box, line_div);
-            }
-         }
-      }
+      acc_box = b.push_lines(acc_box, lines, message, muted);
       outer = b.push_div(outer, acc_box);
    }
 

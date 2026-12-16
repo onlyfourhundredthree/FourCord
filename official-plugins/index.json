@@ -4,24 +4,24 @@
     "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.0.2",
-    "sha256": "c46475a7add55be33aecd5db41a4a62476edda7d68faec625b7b433769de26dc"
+    "version": "1.1.0",
+    "sha256": "e67265c33a741dea7b09427000d20045a7b6a4c38421ba55383d528f8724c6c8"
   },
   {
     "id": "relationship-notifier",
     "name": "İlişki Bildirici",
     "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
     "tags": ["Sosyal", "Bildirim"],
-    "version": "1.0.1",
-    "sha256": "a7286d29ee5079a3f80d3e1d6d1497a04c3785b51eb576e7588c3b9aa1c5c0a8"
+    "version": "1.1.0",
+    "sha256": "afa7b52fb0fff429685d38d1b46c8482a05836c6aa4edf2fbc4227b88fa28814"
   },
   {
     "id": "platform-indicators",
     "name": "Platform Göstergeleri",
     "description": "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
     "tags": ["Sosyal", "Görünüm"],
-    "version": "1.0.0",
-    "sha256": "9423faa548788a1bb3f08c9b5f3764a7d9234b0ad3bf41bf7eb552bd1838800d"
+    "version": "1.2.0",
+    "sha256": "f3e829e1fa2d49c74829d25bb02931e6379a8728b17988683c2ee82b7bd5ff65"
   },
   {
     "id": "always-expand-roles",
@@ -36,16 +36,16 @@
     "name": "Karakter Sayacı",
     "description": "Mesajın karakter sayısını sınırla karşılaştırır: gönderirken sınırı aşan mesajı uyarıyla durdurur, /charcount ile metni önceden sayar.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.0.0",
-    "sha256": "31d422d3992a2aadbce337f112a14a34207f0bff15e5953228fab06fb9063f43"
+    "version": "2.0.0",
+    "sha256": "e632657223ba628a14edbee999724e7f5406b30dd2a312266841a78ed415e71d"
   },
   {
     "id": "copy-file-contents",
     "name": "Dosya İçeriğini Kopyala",
     "description": "Metin dosyası eklerinin mesaj menüsüne, dosyanın içeriğini panoya kopyalayan bir satır ekler.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.0.0",
-    "sha256": "c13a0c1e77a84836db66ed2d3038af45fcd7290f659eac83181c6942e1b0f7cc"
+    "version": "1.1.0",
+    "sha256": "5a4d92e30844af59479b7ff01714bbf9d3cb2fb0bb0bba263dbbe2a19a43a261"
   },
   {
     "id": "disable-call-idle",
@@ -60,15 +60,15 @@
     "name": "Görsel Kalitesini Düzelt",
     "description": "Görselleri sohbette daha yüksek çözünürlükte yükler; isteğe bağlı olarak orijinal dosyayı getirir.",
     "tags": ["Medya", "Görünüm"],
-    "version": "1.0.0",
-    "sha256": "455e37a38212d803bf42550820a593d1cde1d82b3dbc992a70237c5b10c2a6b1"
+    "version": "1.1.0",
+    "sha256": "e626652622673917dea4b7eeb3c23b7911e696bc8c5b6e10379b3d2ea459e416"
   },
   {
     "id": "game-activity-toggle",
     "name": "Oyun Etkinliği Düğmesi",
     "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.0.0",
-    "sha256": "1d5f5acce39979ceec3eb26de8eb5fc435904a04571299dd4eea9aa1c1220c03"
+    "version": "1.1.0",
+    "sha256": "6478b9255f82608afe50d40eaf6a692dc035933ff95caf74382328f82f25857e"
   }
 ]

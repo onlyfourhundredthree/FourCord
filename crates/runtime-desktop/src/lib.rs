@@ -8,6 +8,7 @@ mod accessories;
 mod avatar_viewer;
 mod backdrop;
 mod backup;
+mod badge_art;
 mod badge_icons;
 mod badges;
 mod builtins;
@@ -59,6 +60,8 @@ mod health;
 mod holds;
 mod icons;
 mod image_quality;
+#[cfg(all(windows, x86_desktop))]
+mod image_url;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
@@ -74,6 +77,7 @@ mod message;
 mod message_fade;
 mod modal;
 mod onboarding;
+mod notice_bar;
 mod notices;
 mod observers;
 mod drafts;
@@ -90,6 +94,7 @@ mod redraw;
 #[cfg(windows)]
 mod restart;
 mod roles;
+mod row_style;
 mod rows;
 mod safe_mode;
 mod selectable;
@@ -552,6 +557,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("titlebar", || titlebar::install(&image, &ix));
    feature("toolbar", || toolbar::install(&image, &ix));
    feature("badges", || badges::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("image_url", || image_url::install(&image, &ix));
    feature("emoji", || emoji::install(&image, &ix));
    feature("sticker", || sticker::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
