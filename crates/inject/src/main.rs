@@ -30,7 +30,9 @@
 //! channels. `--install-discord` offers the same and replaces the Discord
 //! there, keeping its data, then exits without starting it.
 //!
-//! `--manage` opens a Vencord-Installer-style screen instead: every detected
+//! Opened by hand with no arguments, a FourCord.exe other than the installed
+//! one shows the install window, like Vencord's installer; `--manage` opens it
+//! from anywhere. It is a Vencord-Installer-style screen: every detected
 //! Discord Phoenix install as a radio list with Install, Onar (repair) and
 //! Kaldır (remove FourCord) command links, and the project's links in its
 //! footer.
@@ -1525,6 +1527,15 @@ mod windows {
       (self_updated, channel)
    }
 
+   /// Whether this run, with `arg_count` arguments counting the program,
+   /// is someone opening a FourCord.exe other than the one installed in
+   /// `home`. Shortcuts, start-at-login entries, restarts and self-updates
+   /// all run the installed one, or pass arguments.
+   fn opened_as_installer(arg_count: usize, home: &Path) -> bool {
+      arg_count <= 1
+         && env::current_exe().is_ok_and(|me| !same_file(&me, &home.join("FourCord.exe")))
+   }
+
    /// The channel `--channel`, or else `var`, asks for, if any.
    fn asked_channel(
       args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
@@ -1606,6 +1617,12 @@ mod windows {
          .context("Windows, AppData klasörünüzün yerini bildirmedi (LOCALAPPDATA tanımsız).")?;
       let home = local.join("FourCord");
       let (self_updated, channel_var) = take_env();
+      // Opened by hand, like Vencord's installer: a downloaded FourCord.exe
+      // with no arguments shows the install window. The installed launcher,
+      // which every shortcut and start-at-login entry runs, starts Discord.
+      if opened_as_installer(env::args_os().len(), &home) {
+         return open_manager(&local, &home, channel_var.as_deref().map(named_channel).transpose()?);
+      }
       let mut args = env::args_os().skip(1).peekable();
       if let Some(pid) = wait_pid(&mut args)? {
          wait_for_exit(pid, Duration::from_secs(15));
@@ -2358,6 +2375,14 @@ mod windows {
             super::append_quoted(&mut command, arg.as_ref());
             assert_eq!(String::from_utf16(&command).unwrap(), quoted);
          }
+      }
+
+      #[test]
+      fn a_downloaded_launcher_opens_the_installer() {
+         let elsewhere = std::env::temp_dir().join("fourcord-no-home");
+         assert!(super::opened_as_installer(1, &elsewhere));
+         // Arguments mean a shortcut, a restart or a dev run.
+         assert!(!super::opened_as_installer(2, &elsewhere));
       }
 
       #[test]
