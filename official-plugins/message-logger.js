@@ -1,0 +1,415 @@
+// @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
+// @version 1.0.0
+// @author 1078973188718993418
+// @platform desktop
+// @permissions gateway
+
+"use strict";
+
+// Every text the user sees goes through L, so the plugin follows the interface
+// language. The runtime reloads it when that language changes.
+const EN = phoenix.language?.() === "en";
+const L = (tr, en) => (EN ? en : tr);
+
+const settings = phoenix.settings.define({
+  deleteStyle: {
+    type: "select",
+    title: L("Silme Stili", "Delete Style"),
+    description: L("Silinen mesajların görünümü", "The style of deleted messages"),
+    options: [
+      { value: "text", label: L("Kırmızı yazı", "Red text") },
+      { value: "overlay", label: L("Kırmızı kaplama", "Red overlay") },
+    ],
+    default: "text",
+    onChange: () => accessory.update(),
+  },
+  logDeletes: {
+    type: "switch",
+    title: L("Silinenleri Kaydet", "Log Deletes"),
+    description: L("Silinen mesajlar kaydedilsin mi", "Whether to log deleted messages"),
+    default: true,
+  },
+  logEdits: {
+    type: "switch",
+    title: L("Düzenlemeleri Kaydet", "Log Edits"),
+    description: L("Düzenlenen mesajlar kaydedilsin mi", "Whether to log edited messages"),
+    default: true,
+  },
+  logDeletedAttachments: {
+    type: "switch",
+    title: L("Silinen Ekleri Kaydet", "Log Deleted Attachments"),
+    description: L("Silinen ekler kaydedilsin mi", "Whether to log deleted attachments"),
+    default: true,
+  },
+  inlineEdits: {
+    type: "switch",
+    title: L("Satır İçi Düzenlemeler", "Inline Edits"),
+    description: L(
+      "Düzenleme geçmişi mesaj içeriğinin parçası olarak gösterilsin mi",
+      "Whether to display edit history as part of message content",
+    ),
+    default: true,
+    onChange: () => accessory.update(),
+  },
+  ignoreBots: {
+    type: "switch",
+    title: L("Botları Yoksay", "Ignore Bots"),
+    description: L("Botların mesajları yoksayılsın mı", "Whether to ignore messages by bots"),
+    default: true,
+  },
+  ignoreSelf: {
+    type: "switch",
+    title: L("Kendini Yoksay", "Ignore Self"),
+    description: L("Kendi mesajların yoksayılsın mı", "Whether to ignore messages by yourself"),
+    default: false,
+  },
+  ignoreUsers: {
+    type: "text",
+    multiline: true,
+    title: L("Kullanıcıları Yoksay", "Ignore Users"),
+    description: L(
+      "Yoksayılacak kullanıcı ID'leri, virgülle ayrılmış",
+      "Comma-separated list of user IDs to ignore",
+    ),
+    default: "",
+  },
+  ignoreChannels: {
+    type: "text",
+    multiline: true,
+    title: L("Kanalları Yoksay", "Ignore Channels"),
+    description: L(
+      "Yoksayılacak kanal ID'leri, virgülle ayrılmış",
+      "Comma-separated list of channel IDs to ignore",
+    ),
+    default: "",
+  },
+  ignoreGuilds: {
+    type: "text",
+    multiline: true,
+    title: L("Sunucuları Yoksay", "Ignore Guilds"),
+    description: L(
+      "Yoksayılacak sunucu ID'leri, virgülle ayrılmış",
+      "Comma-separated list of guild IDs to ignore",
+    ),
+    default: "",
+  },
+});
+
+const CACHE_LIMIT = 3000;
+const LOG_LIMIT = 2000;
+/// Message flag for ephemeral messages, which are never logged.
+const EPHEMERAL = 64;
+/// Older versions and deleted attachments are drawn in Discord's muted grey.
+const MUTED = 0xff949ba4;
+const DELETED_RED = 0xfff04747;
+const DELETED_OVERLAY = 0x73f04747;
+
+/// Message id -> the message as last seen, so a delete or edit can say what it was.
+const cache = new Map();
+/// Message id -> { channel, guild, deleted?, edits?: [{ t, c }], unlogged?, attachments?: [{ id, filename }] }.
+const log = new Map();
+/// Messages whose deleted highlight the user toggled off. Memory only.
+const hidden = new Set();
+/// Messages being cleared, so our own delete hook lets theirs through.
+const clearing = new Set();
+/// Channel id -> its parent's id (a thread's channel), filled from Phoenix's cache.
+const parents = new Map();
+
+let me = phoenix.currentUserId();
+
+try {
+  const saved = phoenix.storage.get("log");
+  if (Array.isArray(saved)) {
+    for (const item of saved) {
+      if (Array.isArray(item) && item[0] && item[1]) log.set(item[0], item[1]);
+    }
+  }
+} catch (e) {
+  phoenix.log.warn("message-logger: kayıt okunamadı", e);
+}
+
+function save() {
+  while (log.size > LOG_LIMIT) log.delete(log.keys().next().value);
+  phoenix.storage.set("log", [...log]);
+}
+
+function remember(message) {
+  if (!message?.id) return;
+  cache.delete(message.id);
+  cache.set(message.id, message);
+  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  noteChannel(message.channel_id);
+}
+
+/// Reads a channel's parent once, so messages in a thread follow the parent's ignore entry.
+function noteChannel(channelId) {
+  if (!channelId || parents.has(channelId)) return;
+  parents.set(channelId, null);
+  const sql = phoenix.stores?.sql;
+  if (!sql) return;
+  sql("SELECT v FROM channels WHERE k LIKE ? LIMIT 1", "%:" + String(channelId).padStart(20, "0"))
+    .then((rows) => {
+      let v = rows?.[0]?.v;
+      if (typeof v === "string") v = JSON.parse(v);
+      if (v?.parent_id) parents.set(channelId, String(v.parent_id));
+    })
+    .catch(() => {});
+}
+
+/// A comma, space or line separated setting as a set of ids.
+function ids(text) {
+  return new Set(String(text ?? "").split(/[\s,]+/).filter(Boolean));
+}
+
+function shouldIgnore(message, isEdit, guildId) {
+  try {
+    if (settings.ignoreBots && message.author?.bot) return true;
+    if (settings.ignoreSelf && message.author?.id === me) return true;
+    if (message.author?.id && ids(settings.ignoreUsers).has(message.author.id)) return true;
+    const channels = ids(settings.ignoreChannels);
+    if (channels.has(message.channel_id)) return true;
+    const parent = parents.get(message.channel_id);
+    if (parent && channels.has(parent)) return true;
+    if (!isEdit && !settings.logDeletes) return true;
+    if (isEdit && !settings.logEdits) return true;
+    const guild = message.guild_id ?? guildId;
+    if (guild && ids(settings.ignoreGuilds).has(guild)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function entryFor(id, channel, guild) {
+  let entry = log.get(id);
+  if (!entry) {
+    entry = { channel };
+    if (guild) entry.guild = guild;
+    log.set(id, entry);
+  }
+  return entry;
+}
+
+/// Decides what a delete of `id` does. True when the message is kept on screen.
+function keepDeleted(id, channel, guild) {
+  const message = cache.get(id);
+  // Only messages seen here can be shown again, anything else goes through.
+  if (!message) return false;
+  if (message.flags & EPHEMERAL || shouldIgnore(message, false, guild)) {
+    log.delete(id);
+    cache.delete(id);
+    return false;
+  }
+  entryFor(id, channel ?? message.channel_id, guild ?? message.guild_id).deleted = true;
+  save();
+  accessory.update(id);
+  return true;
+}
+
+phoenix.hook(phoenix.gateway.messageDelete, {
+  before(p) {
+    // Our own clear: let Discord's client drop the message for real.
+    if (clearing.delete(p.id)) return;
+    if (keepDeleted(p.id, p.channel_id, p.guild_id)) return false;
+  },
+});
+
+const messageDeleteBulk = phoenix.gateway.messageDeleteBulk;
+if (messageDeleteBulk) {
+  phoenix.hook(messageDeleteBulk, {
+    before(p) {
+      const remaining = p.ids.filter((id) => !keepDeleted(id, p.channel_id, p.guild_id));
+      if (remaining.length === p.ids.length) return;
+      if (remaining.length === 0) return false;
+      return { ...p, ids: remaining };
+    },
+  });
+}
+
+phoenix.on(phoenix.gateway.messageCreate, (m) => remember(m));
+
+phoenix.hook(phoenix.gateway.messageUpdate, {
+  before(p) {
+    const old = cache.get(p.id);
+    let changed = false;
+    if (
+      old &&
+      !(old.flags & EPHEMERAL) &&
+      !shouldIgnore({ ...p, author: p.author ?? old.author, channel_id: p.channel_id ?? old.channel_id }, true, old.guild_id)
+    ) {
+      const channel = p.channel_id ?? old.channel_id;
+      const guild = p.guild_id ?? old.guild_id;
+      let logChanged = false;
+
+      // Attachments that vanished from the message stay on it, and are listed.
+      if (settings.logDeletedAttachments && Array.isArray(old.attachments) && old.attachments.length) {
+        const next = Array.isArray(p.attachments) ? p.attachments : [];
+        const present = new Set(next.map((a) => a.id));
+        const removed = old.attachments.filter((a) => !present.has(a.id));
+        if (removed.length) {
+          const entry = entryFor(p.id, channel, guild);
+          entry.attachments = [
+            ...(entry.attachments ?? []),
+            ...removed.map((a) => ({ id: a.id, filename: a.filename })),
+          ];
+          p.attachments = [...removed, ...next];
+          changed = true;
+          logChanged = true;
+        }
+      }
+
+      if (p.edited_timestamp && typeof p.content === "string" && p.content !== old.content) {
+        const entry = entryFor(p.id, channel, guild);
+        // The message was edited before we saw it, so its first version is lost.
+        if (!entry.edits?.length && old.edited_timestamp) entry.unlogged = true;
+        (entry.edits ??= []).push({ t: Date.parse(p.edited_timestamp), c: old.content });
+        logChanged = true;
+      }
+      if (logChanged) save();
+    }
+    remember({ ...(old ?? {}), ...p });
+    if (changed) return p;
+  },
+  after(p) {
+    if (log.has(p.id)) accessory.update(p.id);
+  },
+});
+
+phoenix.on(phoenix.gateway.ready, (ready) => {
+  me = ready.user?.id ?? me;
+});
+phoenix.onAccountSwitch((id) => {
+  me = id;
+});
+
+const fmtTime = (ms) => {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const accessory = phoenix.ui.addMessageAccessory({
+  placement: "content",
+  render(ctx) {
+    // Remember what Discord shows, unless a newer copy is already held.
+    if (ctx.message && !cache.has(ctx.messageId)) remember(ctx.message);
+    const entry = log.get(ctx.messageId);
+    if (!entry) return null;
+
+    const lines = [];
+    if (settings.inlineEdits) {
+      for (const edit of entry.edits ?? []) {
+        lines.push(`${edit.c} <t:${Math.floor(edit.t / 1000)}:t> ${L("(düzenlendi)", "(edited)")}`);
+      }
+      for (const file of entry.attachments ?? []) {
+        lines.push(`*${L("Silinen ek", "Deleted attachment")}: ${file.filename}*`);
+      }
+    }
+
+    const shown = entry.deleted && !hidden.has(ctx.messageId);
+    if (!lines.length && !shown) return null;
+    const result = { text: lines.join("\n"), markup: true, color: MUTED };
+    if (shown) {
+      if (settings.deleteStyle === "overlay") result.textColor = DELETED_OVERLAY;
+      else result.tint = DELETED_RED;
+    }
+    return result;
+  },
+});
+
+/// Takes a message out of the log. A deleted one is really deleted now, and one that lost
+/// attachments gets them back off its attachment list.
+function clearHistory(id, message) {
+  const entry = log.get(id);
+  if (!entry) return;
+  if (entry.deleted) {
+    clearing.add(id);
+    const payload = { id, channel_id: entry.channel };
+    if (entry.guild) payload.guild_id = entry.guild;
+    try {
+      phoenix.enqueue(phoenix.gateway.messageDelete, payload);
+    } catch (e) {
+      clearing.delete(id);
+      phoenix.log.warn("message-logger: silme gönderilemedi", e);
+    }
+    cache.delete(id);
+  } else if (entry.attachments?.length) {
+    const full = message ?? cache.get(id);
+    if (full && Array.isArray(full.attachments)) {
+      const lost = new Set(entry.attachments.map((a) => a.id));
+      const next = { ...full, attachments: full.attachments.filter((a) => !lost.has(a.id)) };
+      try {
+        phoenix.enqueue(phoenix.gateway.messageUpdate, next);
+        remember(next);
+      } catch (e) {
+        phoenix.log.warn("message-logger: güncelleme gönderilemedi", e);
+      }
+    }
+  }
+  log.delete(id);
+  hidden.delete(id);
+  save();
+  accessory.update(id);
+}
+
+phoenix.ui.addMessageAction({
+  label: L("Düzenleme Geçmişi", "Message Edit History"),
+  visible: (ctx) => !!log.get(ctx.messageId)?.edits?.length,
+  onPress(ctx) {
+    const entry = log.get(ctx.messageId);
+    if (!entry?.edits?.length) return;
+    const message = ctx.message ?? cache.get(ctx.messageId);
+    const current = cache.get(ctx.messageId)?.content ?? ctx.message?.content ?? "";
+    const first = Date.parse(message?.timestamp);
+    const times = [Number.isNaN(first) ? entry.edits[0].t : first, ...entry.edits.map((e) => e.t)];
+    const contents = [...entry.edits.map((e) => e.c), current];
+    const blocks = contents.map((c, i) => `[${fmtTime(times[i])}]\n${c}`);
+    if (entry.unlogged) {
+      blocks.unshift(
+        L(
+          "Bu düzenleme durumu kaydedilmedi, bu yüzden gösterilemiyor.",
+          "This edit state was not logged so it can't be displayed.",
+        ),
+      );
+    }
+    phoenix.ui.showSheet({
+      title: L("Mesaj Düzenleme Geçmişi", "Message Edit History"),
+      text: blocks.join("\n\n"),
+    });
+  },
+});
+
+phoenix.ui.addMessageAction({
+  label: L("Silinmiş Vurgusunu Aç/Kapat", "Toggle Deleted Highlight"),
+  visible: (ctx) => !!log.get(ctx.messageId)?.deleted,
+  onPress(ctx) {
+    if (!hidden.delete(ctx.messageId)) hidden.add(ctx.messageId);
+    accessory.update(ctx.messageId);
+  },
+});
+
+phoenix.ui.addMessageAction({
+  label: L("Mesaj Geçmişini Temizle", "Clear Message History"),
+  danger: true,
+  visible(ctx) {
+    const entry = log.get(ctx.messageId);
+    return !!(entry && (entry.deleted || entry.edits?.length || entry.attachments?.length));
+  },
+  onPress: (ctx) => clearHistory(ctx.messageId, ctx.message),
+});
+
+phoenix.ui.addMenuAction?.({
+  target: "channel",
+  label: L("Mesaj Kaydını Temizle", "Clear Message Log"),
+  danger: true,
+  visible(ctx) {
+    const channel = ctx.channelId ?? ctx.id;
+    for (const entry of log.values()) if (entry.channel === channel) return true;
+    return false;
+  },
+  onPress(ctx) {
+    const channel = ctx.channelId ?? ctx.id;
+    const found = [...log].filter(([, entry]) => entry.channel === channel).map(([id]) => id);
+    for (const id of found) clearHistory(id);
+  },
+});

@@ -23,6 +23,10 @@ use std::{
 
 use crate::{
    atomic_file,
+   i18n::{
+      t,
+      tf,
+   },
    permissions::{
       Permission,
       Permissions,
@@ -44,6 +48,20 @@ pub fn site() -> String {
       .to_owned()
 }
 
+/// User `id`'s avatar on Discord's CDN, or Discord's default one for their id
+/// when `hash` is none or isn't a real avatar hash.
+#[must_use]
+pub fn avatar_cdn(id: u64, hash: Option<&str>) -> String {
+   let hash = hash.filter(|hash| {
+      let plain = hash.strip_prefix("a_").unwrap_or(hash);
+      plain.len() == 32 && plain.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+   });
+   match hash {
+      Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64"),
+      None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
+   }
+}
+
 /// The approved list the maintainers publish.
 #[must_use]
 pub fn index_url() -> String {
@@ -59,6 +77,12 @@ pub struct Entry {
    pub name:        String,
    pub description: String,
    pub author:      String,
+   /// The author's Discord id, which older sites leave out.
+   #[serde(default, rename = "authorId")]
+   pub author_id:   Option<String>,
+   /// The author's Discord avatar hash, when they have one.
+   #[serde(default)]
+   pub avatar:      Option<String>,
    pub version:     String,
    #[serde(default)]
    pub tags:        Vec<String>,
@@ -74,6 +98,35 @@ impl Entry {
    #[must_use]
    pub fn url(&self) -> String {
       format!("{}/api/plugins/{}.js", site(), self.id)
+   }
+
+   /// The plugin's page on the FourCord site.
+   #[must_use]
+   pub fn page(&self) -> String {
+      format!("{}/eklentiler/{}", site(), self.id)
+   }
+
+   /// The author's Discord id, when the index gave a plain one.
+   #[must_use]
+   pub fn author_id(&self) -> Option<u64> {
+      self
+         .author_id
+         .as_deref()
+         .filter(|id| (17..=20).contains(&id.len()))
+         .and_then(|id| id.parse().ok())
+   }
+
+   /// The author's Discord profile.
+   #[must_use]
+   pub fn profile(&self) -> Option<String> {
+      self.author_id().map(|id| format!("https://discord.com/users/{id}"))
+   }
+
+   /// The author's avatar on Discord's CDN, or Discord's default one for
+   /// their id when they have none.
+   #[must_use]
+   pub fn avatar_url(&self) -> Option<String> {
+      Some(avatar_cdn(self.author_id()?, self.avatar.as_deref()))
    }
 
    /// What the plugin may reach, as its permission names say.
@@ -143,9 +196,9 @@ fn cache_path(home: &Path) -> PathBuf {
 fn parse(body: &[u8]) -> Result<Vec<Entry>, String> {
    let index: Index = serde_json::from_slice(body).map_err(|err| format!("index.json: {err}"))?;
    if index.schema != SCHEMA {
-      return Err(format!(
+      return Err(tf(
          "index.json şeması {} bu 4Cord sürümünde okunmuyor, 4Cord'u güncelle",
-         index.schema
+         &[&index.schema],
       ));
    }
    let mut seen = std::collections::BTreeSet::new();
@@ -200,6 +253,18 @@ pub fn approved(home: &Path, name: &str, bytes: &[u8]) -> bool {
       .any(|entry| entry.id == name && entry.sha256 == crate::sha256(bytes))
 }
 
+/// When the last fetch started, so an open Plugins tab reads the list again
+/// now and then instead of once per Discord start.
+static FETCHED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// [`refresh`], when no fetch started in the last `max_age`.
+pub fn refresh_if_stale(max_age: std::time::Duration) {
+   let stale = lock(&FETCHED).is_none_or(|at| at.elapsed() >= max_age);
+   if stale {
+      refresh();
+   }
+}
+
 /// Fetches the approved list in the background, unless a fetch is already
 /// running, then brings installed community plugins in line with it.
 pub fn refresh() {
@@ -210,6 +275,7 @@ pub fn refresh() {
       }
       *status = Status::Loading;
    }
+   *lock(&FETCHED) = Some(std::time::Instant::now());
    std::thread::spawn(|| {
       let result = crate::fetch::get(&index_url())
          .map_err(|err| err.to_string())
@@ -255,9 +321,9 @@ fn sync() {
          if let Err(err) = crate::uninstall(&plugin.name) {
             log::error!("{}: removing it failed: {err}", plugin.name);
          }
-         crate::toast(&format!(
+         crate::toast(&tf(
             "{} artık onaylı topluluk eklentileri arasında değil, kaldırıldı",
-            plugin.name
+            &[&plugin.name],
          ));
          continue;
       };
@@ -292,34 +358,39 @@ pub fn ask(entry: &Entry, reach: &[Permission], update: bool) -> bool {
    };
    let list = reach
       .iter()
-      .map(|permission| format!("• {}", turkish(*permission)))
+      .map(|permission| format!("• {}", describe(*permission)))
       .collect::<Vec<_>>()
       .join("\n");
-   let (title, verb) = if update {
-      (format!("{} güncellemesine izin verilsin mi?", entry.name), "güncellemesi ayrıca")
+   let (title, wants) = if update {
+      (
+         tf("{} güncellemesine izin verilsin mi?", &[&entry.name]),
+         tf("{} güncellemesi ayrıca şunlara erişmek istiyor:", &[&entry.name]),
+      )
    } else {
-      (format!("{} açılsın mı?", entry.name), "eklentisi")
+      (
+         tf("{} açılsın mı?", &[&entry.name]),
+         tf("{} eklentisi şunlara erişmek istiyor:", &[&entry.name]),
+      )
    };
-   let message = format!(
-      "{} ({}) bir topluluk eklentisidir; 4Cord ekibi inceleyip onayladı.\n\n{} {} şunlara \
-       erişmek istiyor:\n{list}",
-      entry.name, entry.author, entry.name, verb
+   let message = tf(
+      "{} ({}) bir topluluk eklentisidir; 4Cord ekibi inceleyip onayladı.\n\n{}\n{}",
+      &[&entry.name, &entry.author, &wants, &list],
    );
    let picked = platform.choose(
       Some(&title),
       Some(&message),
       &[
-         crate::ChoiceSpec::new("İzin Ver", true),
-         crate::ChoiceSpec::new("Vazgeç", false),
+         crate::ChoiceSpec::new(t("İzin Ver"), true),
+         crate::ChoiceSpec::new(t("Vazgeç"), false),
       ],
    );
    matches!(picked, Ok(Some(0)))
 }
 
-/// What `permission` lets a plugin do, in Turkish.
+/// What `permission` lets a plugin do, in the interface language.
 #[must_use]
-pub const fn turkish(permission: Permission) -> &'static str {
-   match permission {
+pub fn describe(permission: Permission) -> &'static str {
+   t(match permission {
       Permission::Gateway => "Discord olaylarını ve mesaj önbelleğini okuma",
       Permission::Rewrite => "Discord olaylarını değiştirme veya engelleme",
       Permission::GatewaySend => "Discord'un gönderdiklerini (durum, ses) değiştirme",
@@ -329,7 +400,7 @@ pub const fn turkish(permission: Permission) -> &'static str {
       Permission::Messages => "Mesaj ve yazı kutusu metnini okuma/değiştirme",
       Permission::Hooks => "Tam erişim",
       Permission::Native => "Kendi yerel kodunu çalıştırma",
-   }
+   })
 }
 
 /// Downloads approved plugin `id`, checks it is the reviewed file and
@@ -359,6 +430,8 @@ mod tests {
          name:        "Test".to_owned(),
          description: "d".to_owned(),
          author:      "a".to_owned(),
+         author_id:   None,
+         avatar:      None,
          version:     "1.0.0".to_owned(),
          tags:        Vec::new(),
          sha256:      "ab".repeat(32),
@@ -378,6 +451,24 @@ mod tests {
       let mut short = entry("x", &[]);
       short.sha256 = "abc".to_owned();
       assert!(!short.valid(), "a short hash");
+   }
+
+   #[test]
+   fn authors_link_to_their_profile_and_avatar() {
+      let mut plain = entry("x", &[]);
+      assert_eq!(plain.avatar_url(), None, "no id, no avatar");
+      plain.author_id = Some("123456789012345678".to_owned());
+      assert_eq!(
+         plain.profile().as_deref(),
+         Some("https://discord.com/users/123456789012345678")
+      );
+      assert!(plain.avatar_url().unwrap().contains("/embed/avatars/"));
+      plain.avatar = Some("a_".to_owned() + &"0f".repeat(16));
+      assert!(plain.avatar_url().unwrap().contains("/avatars/123456789012345678/a_0f"));
+      plain.avatar = Some("../x".to_owned());
+      assert!(plain.avatar_url().unwrap().contains("/embed/avatars/"));
+      plain.author_id = Some("1/2".to_owned());
+      assert_eq!(plain.profile(), None);
    }
 
    #[test]

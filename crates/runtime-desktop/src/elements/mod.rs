@@ -335,7 +335,12 @@ fn seen(path: &[&[u8]]) -> bool {
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if !elements_target(Isa::HOST, image.format) {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) =
-         Some("öğe kuralları, Apple silikonunda macOS veya x86-64 Linux ya da Windows ister".to_owned());
+         Some(
+            phoenix_runtime::i18n::t(
+               "öğe kuralları, Apple silikonunda macOS veya x86-64 Linux ya da Windows ister",
+            )
+            .to_owned(),
+         );
       return;
    }
    let found = (|| {
@@ -448,9 +453,13 @@ fn off(why: String) {
 fn tell(why: &str) {
    static TOLD: Once = Once::new();
    TOLD.call_once(|| {
-      let body = format!("{why}. Temanın renkleri yine de uygulanır.");
+      let body = phoenix_runtime::i18n::tf("{}. Temanın renkleri yine de uygulanır.", &[&why]);
       let _ = std::thread::Builder::new().spawn(move || {
-         let notice = notices::Notice::plain("4Cord", "Öğe kuralları kapalı", Some(&body));
+         let notice = notices::Notice::plain(
+            "4Cord",
+            phoenix_runtime::i18n::t("Öğe kuralları kapalı"),
+            Some(&body),
+         );
          notices::show_when_ready(notice, Duration::from_secs(30));
       });
    });

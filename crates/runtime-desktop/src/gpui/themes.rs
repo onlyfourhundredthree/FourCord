@@ -22,6 +22,10 @@ use std::{
 };
 
 use phoenix_runtime::{
+   i18n::{
+      t,
+      tf,
+   },
    Align,
    DialogSize,
    PageControl,
@@ -110,12 +114,12 @@ fn report(result: Result<String, String>) {
 pub(super) fn toggle(file: String, on: bool) {
    std::thread::spawn(move || {
       let result = if on {
-         looks::apply_file(Owner::Settings, &file).map(|()| format!("{file} teması açıldı"))
+         looks::apply_file(Owner::Settings, &file).map(|()| tf("{} teması açıldı", &[&file]))
       } else if looks::active_file().as_deref() == Some(file.as_str()) {
          looks::clear_theme();
-         Ok(format!("{file} teması kapatıldı"))
+         Ok(tf("{} teması kapatıldı", &[&file]))
       } else {
-         Ok(format!("{file} teması kapalı"))
+         Ok(tf("{} teması kapalı", &[&file]))
       };
       report(result);
    });
@@ -170,20 +174,26 @@ fn delete(file: String) {
          .map_err(|err| err.to_string())
          .and_then(|()| {
             forgot.map_err(|err| {
-               format!("{file} silindi ancak ayarları şimdilik themes.json içinde kaldı: {err}")
+               tf(
+                  "{} silindi ancak ayarları şimdilik themes.json içinde kaldı: {}",
+                  &[&file, &err],
+               )
             })
          })
-         .map(|()| format!("{file} silindi"));
+         .map(|()| tf("{} silindi", &[&file]));
       report(result);
    });
 }
 
 /// Checks `bytes` imported as `name` and saves them into the themes folder.
 fn save(name: &str, bytes: &[u8]) -> Result<String, String> {
-   let theme = import::prepare(name, bytes).map_err(|err| format!("İçe aktarılamadı: {err}"))?;
+   let theme = import::prepare(name, bytes).map_err(|err| tf("İçe aktarılamadı: {}", &[&err]))?;
    let replaced = import::save(&looks::themes_dir(), &theme).map_err(|err| err.to_string())?;
-   let verb = if replaced { "güncellendi" } else { "içe aktarıldı" };
-   Ok(format!("{} {verb}", theme.file))
+   Ok(if replaced {
+      tf("{} güncellendi", &[&theme.file])
+   } else {
+      tf("{} içe aktarıldı", &[&theme.file])
+   })
 }
 
 pub(super) fn import_file() {
@@ -203,7 +213,7 @@ pub(super) fn import_file() {
       });
       let result = match read {
          Ok(_) => save(&name, &bytes),
-         Err(err) => Err(format!("{name} okunamadı: {err}")),
+         Err(err) => Err(tf("{} okunamadı: {}", &[&name, &err])),
       };
       report(result);
    });
@@ -213,14 +223,14 @@ pub(super) fn import_file() {
 /// without Discord's session.
 pub(super) fn import_url() {
    crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Tema bağlantısı (https://.../isim.theme.css)".to_owned(),
+      title:     t("Tema bağlantısı (https://.../isim.theme.css)").to_owned(),
       on_submit: Arc::new(|url| report(download(&url))),
    });
 }
 
 fn download(url: &str) -> Result<String, String> {
    if !url.starts_with("https://") {
-      return Err("Tema bağlantıları https:// ile başlamalıdır".to_owned());
+      return Err(t("Tema bağlantıları https:// ile başlamalıdır").to_owned());
    }
    let request = Request {
       url:              url.to_owned(),
@@ -256,15 +266,15 @@ pub(super) fn confirm_delete(file: String) {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    format!("{file} silinsin mi?"),
+      title:    tf("{} silinsin mi?", &[&file]),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "Dosya temalar klasöründen silinir. Geri getirmek için yeniden içe aktar."
+            text:  t("Dosya temalar klasöründen silinir. Geri getirmek için yeniden içe aktar.")
                .to_owned(),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Sil".to_owned(),
+            label:    t("Sil").to_owned(),
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -335,7 +345,7 @@ pub(super) fn open_settings(file: String) {
    std::thread::spawn(move || {
       if !crate::modal::hooked() {
          return report(Err(
-            "Tema ayarları, Discord'un bu derlemede bulunmayan diyaloglarını ister".to_owned(),
+            t("Tema ayarları, Discord'un bu derlemede bulunmayan diyaloglarını ister").to_owned(),
          ));
       }
       let read = read_contained_theme(&looks::themes_dir(), &file)
@@ -633,12 +643,12 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
             on_event,
          },
          crate::modal::ModalSection::Dialog {
-            subtitle: Some("Değişiklikler hemen görünür ve bu temayla kaydedilir.".to_owned()),
+            subtitle: Some(t("Değişiklikler hemen görünür ve bu temayla kaydedilir.").to_owned()),
             size:     DialogSize::Small,
          },
          crate::modal::ModalSection::Footer(vec![
             crate::modal::ModalButton {
-               label:    "Sıfırla".to_owned(),
+               label:    t("Sıfırla").to_owned(),
                danger:   false,
                primary:  false,
                on_press: Arc::new(move || change(tree, None)),
@@ -785,9 +795,9 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       root,
       grid(
          b,
-         "Temalar",
+         t("Temalar"),
          cards,
-         "Bir .theme.css dosyası veya bağlantısı içe aktar ya da temalar klasörüne koy.",
+         t("Bir .theme.css dosyası veya bağlantısı içe aktar ya da temalar klasörüne koy."),
       ),
    )
 }
@@ -798,7 +808,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
    let mut row = b.h_row(10.0, true);
    if let Some(about) = b.text_line(
-      "Aynı anda tek tema görünür. Kapatmak Discord'un kendi renklerini geri getirir.",
+      t("Aynı anda tek tema görünür. Kapatmak Discord'un kendi renklerini geri getirir."),
       b.theme.muted,
       13.0,
    ) {
@@ -808,7 +818,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    for (id, label, variant, action) in [
       (
          "fourcord-theme-import-file",
-         "+ Dosya",
+         t("+ Dosya"),
          BtnVariant::Primary,
          Action::ImportThemeFile,
       ),
@@ -820,7 +830,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       ),
       (
          "fourcord-theme-folder",
-         "Klasörü Aç",
+         t("Klasörü Aç"),
          BtnVariant::Secondary,
          Action::OpenThemesFolder,
       ),
@@ -842,7 +852,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       });
    let unsupported = (!supported).then(|| {
       (
-         "Bu Discord sürümü temaları desteklemiyor; temalar yönetilebilir ancak görünmez."
+         t("Bu Discord sürümü temaları desteklemiyor; temalar yönetilebilir ancak görünmez.")
             .to_owned(),
          b.theme.danger,
       )
@@ -861,7 +871,7 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    let mut desc = theme.description.unwrap_or_default();
    for part in theme
       .author
-      .map(|author| format!("Geliştirici: {author}"))
+      .map(|author| tf("Geliştirici: {}", &[&author]))
       .into_iter()
       .chain([theme.file.clone()])
    {
@@ -882,8 +892,8 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
       controls = b.push_div(controls, gear);
    }
    for (svg, fallback, color, action) in [
-      (PENCIL_SVG, "Düzenle", b.theme.muted, Action::EditTheme(theme.file.clone())),
-      (TRASH_SVG, "Sil", b.theme.danger, Action::DeleteTheme(theme.file.clone())),
+      (PENCIL_SVG, t("Düzenle"), b.theme.muted, Action::EditTheme(theme.file.clone())),
+      (TRASH_SVG, t("Sil"), b.theme.danger, Action::DeleteTheme(theme.file.clone())),
    ] {
       if let Some(icon) = b.tinted_icon_button(svg, fallback, color, action) {
          controls = b.push_div(controls, icon);

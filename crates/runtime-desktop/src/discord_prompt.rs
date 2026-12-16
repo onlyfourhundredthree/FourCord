@@ -17,6 +17,11 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n::{
+   t,
+   tf,
+};
+
 use crate::{
    discord_pins::{
       FOURCORD,
@@ -43,7 +48,10 @@ use crate::{
 /// notification that asked before kept `discord-update.prompted`, and could
 /// go unseen, so the dialog keeps its own record.
 const PROMPTED: &str = "discord-update.asked";
-const WHERE: &str = "Kullanıcı Ayarları -> 4Cord Ayarları -> Güncelleyici";
+/// Where the Updater tab is, for texts that send the user there.
+fn place() -> &'static str {
+   t("Kullanıcı Ayarları -> 4Cord Ayarları -> Güncelleyici")
+}
 /// How long a start's dialog waits for Discord's window to draw.
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
 /// How long a dialog stays open unanswered before it counts as closed.
@@ -128,28 +136,29 @@ pub fn fetch(distro: Distro) {
 /// Offers `distro` unless it or a newer build was offered before. Blocks
 /// until it is answered.
 pub fn offer(distro: &Distro) {
-   let title = format!("4Cord {FOURCORD} için Discord güncellemesi");
-   let body = format!(
-      "Discord {} indirilmeye hazır ({:.0} MB). 4Cord bu sürümle test edilmiştir; sonraki \
+   let title = tf("4Cord {} için Discord güncellemesi", &[&FOURCORD]);
+   let body = tf(
+      "Discord {} indirilmeye hazır ({} MB). 4Cord bu sürümle test edilmiştir; sonraki \
        yeniden başlatmada kurulur.",
-      distro.version,
-      mb(distro.size)
+      &[&distro.version, &format!("{:.0}", mb(distro.size))],
    );
    // Recorded only once a dialog can draw, so a start that shows none asks
    // again next time.
    if !window_ready() || !once_per_pin(PROMPTED, &distro.version) {
       return;
    }
-   match ask(&title, &body, &["İndir", "Sonra"]) {
+   match ask(&title, &body, &[t("İndir"), t("Sonra")]) {
       Answer::Pressed(0) => {
          follow();
          discord_update::download();
          banner(
-            &format!("Discord {} indiriliyor", distro.version),
-            &format!("İlerlemeyi {WHERE} bölümünden görebilirsin."),
+            &tf("Discord {} indiriliyor", &[&distro.version]),
+            &tf("İlerlemeyi {} bölümünden görebilirsin.", &[&place()]),
          );
       },
-      Answer::NotShown => banner(&title, &format!("{body} {WHERE} bölümünden indirebilirsin.")),
+      Answer::NotShown => {
+         banner(&title, &tf("{} {} bölümünden indirebilirsin.", &[&body, &place()]));
+      },
       Answer::Pressed(_) | Answer::Closed => {},
    }
 }
@@ -162,21 +171,24 @@ pub fn changed(state: &State) {
    match state {
       State::Ready(label) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         let title = format!("{label} hazır");
+         let title = tf("{} hazır", &[label]);
          // Asking blocks, and this runs on the download's thread.
          thread::spawn(move || {
             let body =
                if phoenix_runtime::update::found().is_some_and(|found| found.loader.is_some()) {
-                  "4Cord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra \
-                   seçilirse her ikisi de bir sonraki açılışta kurulur."
+                  t("4Cord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra \
+                   seçilirse her ikisi de bir sonraki açılışta kurulur.")
                } else {
-                  "Kurulum için Discord'u yeniden başlat. Sonra seçilirse bir sonraki açılışta \
-                   kurulur."
+                  t("Kurulum için Discord'u yeniden başlat. Sonra seçilirse bir sonraki açılışta \
+                   kurulur.")
                };
-            match ask(&title, body, &["Yeniden Başlat", "Sonra"]) {
+            match ask(&title, body, &[t("Yeniden Başlat"), t("Sonra")]) {
                Answer::Pressed(0) => discord_update::restart(),
                Answer::NotShown => {
-                  banner(&title, &format!("Kurmak için {WHERE} bölümünden Discord'u yeniden başlat."));
+                  banner(
+                     &title,
+                     &tf("Kurmak için {} bölümünden Discord'u yeniden başlat.", &[&place()]),
+                  );
                },
                Answer::Pressed(_) | Answer::Closed => {},
             }
@@ -184,7 +196,7 @@ pub fn changed(state: &State) {
       },
       State::Failed(err) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         banner("Discord güncellemesi başarısız", err);
+         banner(t("Discord güncellemesi başarısız"), err);
       },
       // Canceled from the Updater row, which offers it again.
       State::Available(_) => FOLLOWING.store(false, Ordering::Relaxed),

@@ -19,7 +19,10 @@ use std::{
    },
 };
 
-use phoenix_runtime::discord;
+use phoenix_runtime::{
+   discord,
+   i18n::t,
+};
 
 use crate::{
    config::{
@@ -94,33 +97,33 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "4Cord'a Hoş Geldin".to_owned(),
+      title:    t("4Cord'a Hoş Geldin").to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "4Cord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu \
+            text:  t("4Cord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu \
                     istediğin zaman Kullanıcı Ayarları -> 4Cord Ayarları -> Genel bölümünden \
-                    değiştirebilirsin."
+                    değiştirebilirsin.")
                .to_owned(),
          },
          switch(
             "fourcord-onboard-auto-start",
-            "Oturum açıldığında 4Cord'u başlat",
-            "Bilgisayarda oturum açtığında Discord'u 4Cord ile aç.",
+            t("Oturum açıldığında 4Cord'u başlat"),
+            t("Bilgisayarda oturum açtığında Discord'u 4Cord ile aç."),
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
             "fourcord-onboard-auto-update",
-            "Başlangıçta 4Cord'u otomatik güncelle",
-            "Başlatıcı Discord'u her açtığında en güncel 4Cord sürümünü indir.",
+            t("Başlangıçta 4Cord'u otomatik güncelle"),
+            t("Başlatıcı Discord'u her açtığında en güncel 4Cord sürümünü indir."),
             config.auto_update,
             |config, on| config.auto_update = on,
          ),
          ModalSection::Buttons {
             title:   None,
             buttons: vec![ModalButton {
-               label:    "Kaydet ve Devam Et".to_owned(),
+               label:    t("Kaydet ve Devam Et").to_owned(),
                danger:   false,
                primary:  true,
                on_press: Arc::new(|| {

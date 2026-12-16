@@ -1274,7 +1274,7 @@ fn add_profile_tab<'js>(
          .and_then(|author| author.get::<_, String>("id").ok());
       match author {
          Some(user) => show_tab(&ctx, &opener, user, TabShow::Open),
-         None => phoenix_ui_desktop::toast("Bu mesajın gösterilecek bir yazarı yok"),
+         None => phoenix_ui_desktop::toast(phoenix_runtime::i18n::t("Bu mesajın gösterilecek bir yazarı yok")),
       }
    })?;
    register_actions(

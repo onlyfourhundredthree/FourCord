@@ -8,12 +8,12 @@ mod accessories;
 mod avatar_viewer;
 mod backdrop;
 mod backup;
+mod badge_icons;
 mod badges;
 mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
-mod channel_gate;
 mod channels;
 mod clients;
 mod codecs;
@@ -60,6 +60,7 @@ mod icons;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
+mod language;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -139,6 +140,10 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::i18n::{
+   t,
+   tf,
+};
 use phoenix_runtime::{
    ButtonSpec,
    ButtonStyle,
@@ -561,6 +566,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   feature("badge_icons", || badge_icons::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -1279,22 +1285,24 @@ impl Platform for Desktop {
       });
       if let Some(reason) = safe_mode::reason() {
          let why = match reason {
-            safe_mode::Reason::Asked => "Eklentisiz yeniden başladınız.",
-            safe_mode::Reason::Unclean => "Discord art arda iki kez çöktü veya kilitlendi.",
+            safe_mode::Reason::Asked => t("Eklentisiz yeniden başladınız."),
+            safe_mode::Reason::Unclean => t("Discord art arda iki kez çöktü veya kilitlendi."),
          };
          phoenix_ui_desktop::notify(
-            "4Cord güvenli mod",
-            Some(&format!(
-               "{why} Eklentiler bu başlangıç için kapalı. Tekrar yüklemek için Discord'u yeniden başlatın."
+            t("4Cord güvenli mod"),
+            Some(&tf(
+               "{} Eklentiler bu başlangıç için kapalı. Tekrar yüklemek için Discord'u yeniden \
+                başlatın.",
+               &[&why],
             )),
          );
       } else {
-         let ready_body = format!(
+         let ready_body = tf(
             "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
-            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
+            &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
          );
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
-            phoenix_ui_desktop::notify("4Cord hazır", Some(&ready_body));
+            phoenix_ui_desktop::notify(t("4Cord hazır"), Some(&ready_body));
          }
       }
       std::thread::spawn(discord_version::check);
@@ -1379,38 +1387,35 @@ impl Platform for Desktop {
                if let Some(why) = managed::kept(version)
                   && !loader_is_installed(version)
                {
-                  parts.push(format!(
-                     "4Cord {version} uygulanamadı: {}",
-                     why.describe()
-                  ));
+                  parts.push(tf("4Cord {} uygulanamadı: {}", &[version, &why.describe()]));
                } else {
                   let hint = if loader_is_installed(version) {
-                     "uygulamak için yeniden başlat"
+                     t("uygulamak için yeniden başlat")
                   } else if recovery::installs_loader() {
-                     "4Cord Ayarları'nda uygula"
+                     t("4Cord Ayarları'nda uygula")
                   } else {
-                     "güncellemek için yeniden başlat"
+                     t("güncellemek için yeniden başlat")
                   };
                   parts.push(format!("4Cord {version} ({hint})"));
                }
             }
             if !update.plugins.is_empty() {
-               parts.push(format!("eklentiler: {}", update.plugins.join(", ")));
+               parts.push(tf("eklentiler: {}", &[&update.plugins.join(", ")]));
             }
             let body = if parts.is_empty() {
-               "Ayarlar -> 4Cord'u açın".to_owned()
+               t("Ayarlar -> 4Cord'u açın").to_owned()
             } else {
                parts.join(" · ")
             };
             // The same buttons the Updater tab offers: Restart once the batch is
             // staged, Apply Updates while it still needs installing.
             let actions = if update.loader.is_some() && update_is_staged(update) {
-               vec![notices::NoticeAction::new("Yeniden Başlat", true, restart_after_update)]
+               vec![notices::NoticeAction::new(t("Yeniden Başlat"), true, restart_after_update)]
             } else if !update.plugins.is_empty()
                || (update.loader.is_some() && recovery::installs_loader())
             {
                vec![notices::NoticeAction::new(
-                  "Güncelle",
+                  t("Güncelle"),
                   true,
                   phoenix_runtime::update::apply,
                )]
@@ -1420,7 +1425,7 @@ impl Platform for Desktop {
             let notice = notices::Notice {
                duration: actions.is_empty().then_some(notices::DURATION),
                actions,
-               ..notices::Notice::plain("4Cord", "4Cord güncellemesi mevcut", Some(&body))
+               ..notices::Notice::plain("4Cord", t("4Cord güncellemesi mevcut"), Some(&body))
             };
             // The startup check usually beats the overlay hook, and waiting for
             // it here would hold up the launcher refresh that follows the check.
@@ -1433,19 +1438,19 @@ impl Platform for Desktop {
                .is_some();
             if !waiting {
                std::thread::spawn(|| {
-                  notices::wait_ready(channel_gate::BANNER_WAIT);
+                  notices::wait_ready(std::time::Duration::from_secs(60));
                   let pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take();
                   if let Some((notice, body)) = pending
                      && notices::show(notice).is_none()
                   {
-                     phoenix_ui_desktop::notify("4Cord güncellemesi mevcut", Some(&body));
+                     phoenix_ui_desktop::notify(t("4Cord güncellemesi mevcut"), Some(&body));
                   }
                });
             }
          },
          Notice::PluginsUpdated(names) if !names.is_empty() => {
-            let body = format!("Yeniden yüklendi: {}", names.join(", "));
-            phoenix_ui_desktop::notify("Eklentiler güncellendi", Some(&body));
+            let body = tf("Yeniden yüklendi: {}", &[&names.join(", ")]);
+            phoenix_ui_desktop::notify(t("Eklentiler güncellendi"), Some(&body));
          },
          Notice::PluginsUpdated(_) => {},
       }
@@ -1470,7 +1475,7 @@ impl Platform for Desktop {
    ) {
       let msg = install_update(&slot, version, update).unwrap_or_else(|msg| {
          log::error!("loader update: {msg}");
-         format!("Yükleyici güncellemesi başarısız: {msg}")
+         tf("Yükleyici güncellemesi başarısız: {}", &[&msg])
       });
       slot.finish(Some(msg.clone()));
       phoenix_ui_desktop::toast(&msg);
@@ -2014,12 +2019,12 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 }
 
 fn restart_after_update() {
-   let Some(slot) = phoenix_runtime::update::begin("4Cord yeniden başlatılıyor...") else {
+   let Some(slot) = phoenix_runtime::update::begin(t("4Cord yeniden başlatılıyor...")) else {
       return;
    };
    std::thread::spawn(move || {
       if let Err(err) = recovery::restart() {
-         let msg = format!("4Cord yeniden başlatılamadı: {err}");
+         let msg = tf("4Cord yeniden başlatılamadı: {}", &[&err]);
          slot.finish(Some(msg.clone()));
          phoenix_ui_desktop::toast(&msg);
       }
@@ -2033,7 +2038,10 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   let ready = format!("4Cord {version} sürümüne güncellendi. Uygulamak için 4Cord'u yeniden başlatın.");
+   let ready = tf(
+      "4Cord {} sürümüne güncellendi. Uygulamak için 4Cord'u yeniden başlatın.",
+      &[&version],
+   );
    if update_is_staged(update) {
       return Ok(ready);
    }
@@ -2042,7 +2050,7 @@ fn install_update(
       // restart installs together with it.
       #[cfg(any(windows, target_os = "linux"))]
       discord_update::stage_for_loader(&|step| slot.step(step))?;
-      slot.step(format!("4Cord {version} indiriliyor..."));
+      slot.step(tf("4Cord {} indiriliyor...", &[&version]));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
@@ -2052,7 +2060,7 @@ fn install_update(
       });
    }
 
-   slot.step("Eklenti güncellemeleri hazırlanıyor...");
+   slot.step(t("Eklenti güncellemeleri hazırlanıyor..."));
    // Staging replaces the previous batch, so its record is no longer valid
    // even if the new batch fails partway through.
    if let Some(installed) = INSTALLED_UPDATE

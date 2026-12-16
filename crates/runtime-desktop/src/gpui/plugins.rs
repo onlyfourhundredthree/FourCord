@@ -78,16 +78,24 @@ pub(super) fn render_tab(
       .filter_map(|official| {
          let info = plugins.iter().find(|plugin| plugin.name == official.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
-         let found = matches_query(official.name, Some(official.description), &query)
+         let found = matches_query(official.name, Some(t(official.description)), &query)
             || matches_query(official.id, Some(&official.tags.join(" ")), &query);
          (ui.filter.keeps(on) && found).then(|| {
+            let version = info
+               .and_then(|plugin| plugin.header.version.clone())
+               .or_else(|| bundled_version(official.bundled));
+            // The author is a Discord id in the plugin's header, which the
+            // site turns into a name and avatar.
+            let author = info
+               .and_then(|plugin| plugin.header.author.clone())
+               .or_else(|| phoenix_runtime::Header::from(official.bundled).author);
+            let meta = official_meta(b, version.as_deref(), author.as_deref());
             plugin_card(
                b,
                official.id,
                official.name,
-               official.description,
-               &official.tags.join(" · "),
-               TAG,
+               t(official.description),
+               meta,
                info,
             )
          })
@@ -98,9 +106,10 @@ pub(super) fn render_tab(
       grid(b, t("Eklentiler"), cards, t("Mevcut filtrelere uyan eklenti yok.")),
    );
 
-   if phoenix_runtime::community::status() == phoenix_runtime::community::Status::Idle {
-      phoenix_runtime::community::refresh();
-   }
+   // Read again now and then while the tab is open, so a plugin approved, or
+   // taken down, while Discord runs shows without a restart.
+   phoenix_runtime::community::refresh_if_stale(REFRESH_EVERY);
+   phoenix_runtime::drafts::refresh_reviews_if_stale(REFRESH_EVERY);
    let entries = phoenix_runtime::community::entries();
    let drafts = phoenix_runtime::drafts::list();
    let community = entries
@@ -119,20 +128,12 @@ pub(super) fn render_tab(
             if !reach.is_empty() {
                let names: Vec<_> = reach
                   .iter()
-                  .map(|permission| phoenix_runtime::community::turkish(*permission))
+                  .map(|permission| phoenix_runtime::community::describe(*permission))
                   .collect();
                desc.push_str(t(" · İzinler: "));
                desc.push_str(&names.join(", "));
             }
-            plugin_card(
-               b,
-               &entry.id,
-               &entry.name,
-               &desc,
-               &tf("Topluluk · {} · v{}", &[&entry.author, &entry.version]),
-               COMMUNITY,
-               info,
-            )
+            plugin_card(b, &entry.id, &entry.name, &desc, community_meta(b, entry), info)
          })
       })
       .collect();
@@ -194,8 +195,7 @@ pub(super) fn render_tab(
             &plugin.name,
             &plugin.name,
             plugin.header.description.as_deref().unwrap_or_default(),
-            t("Geliştirici · onaylanmamış"),
-            BROKEN,
+            b.chip(t("Geliştirici · onaylanmamış"), BROKEN, 0.12),
             Some(plugin),
          )
       })
@@ -220,15 +220,82 @@ pub(super) fn open_folder() {
    std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
 }
 
-/// A plugin's card: its name, description and `tag`, then the settings gear
-/// once it is installed and its switch.
+/// How often an open Plugins tab reads the community list and the drafts'
+/// review states again.
+const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The `// @version` of a bundled plugin's code.
+fn bundled_version(source: &str) -> Option<String> {
+   source.lines().find_map(|line| {
+      line
+         .trim()
+         .strip_prefix("// @version")
+         .map(str::trim)
+         .filter(|version| !version.is_empty())
+         .map(str::to_owned)
+   })
+}
+
+/// An official card's last line: the version, then the author's avatar and
+/// name, which open their Discord profile. An author who isn't a Discord id,
+/// or whom the site hasn't named yet, is left out.
+fn official_meta(b: &Builder, version: Option<&str>, author: Option<&str>) -> Option<RawDiv> {
+   let version = version.and_then(|version| b.chip(&format!("v{version}"), TAG, 0.12));
+   let author = author
+      .and_then(phoenix_runtime::authors::user_id)
+      .and_then(phoenix_runtime::authors::get)
+      .map(|author| author_line(b, &author));
+   match (version, author) {
+      (Some(version), Some(author)) => {
+         let meta = b.push_div(b.h_row(10.0, false), version);
+         Some(b.push_div(meta, author))
+      },
+      (version, author) => version.or(author),
+   }
+}
+
+/// A Discord user's avatar and name, which open their profile.
+fn author_line(b: &Builder, author: &phoenix_runtime::authors::Author) -> RawDiv {
+   let mut line = b.h_row(6.0, false);
+   if let Some(mut image) = super::image_any(&author.avatar_url(), 20.0, 20.0, 10.0) {
+      b.push_any(&mut line, &mut image);
+   }
+   if let Some(name) = b.text_line_weighted(&author.name, b.theme.text, 13.0, Some(500.0)) {
+      line = b.push_div(line, name);
+   }
+   b.clickable(line, Action::OpenLink(author.profile()))
+}
+
+/// A community card's last line: the version, then the author's avatar and
+/// name, which open their Discord profile (or the plugin's page on the site
+/// when the index has no id for them).
+fn community_meta(b: &Builder, entry: &phoenix_runtime::community::Entry) -> Option<RawDiv> {
+   let mut meta = b.h_row(10.0, false);
+   if let Some(chip) = b.chip(&format!("v{}", entry.version), COMMUNITY, 0.12) {
+      meta = b.push_div(meta, chip);
+   }
+   let mut author = b.h_row(6.0, false);
+   if let Some(url) = entry.avatar_url()
+      && let Some(mut image) = super::image_any(&url, 20.0, 20.0, 10.0)
+   {
+      b.push_any(&mut author, &mut image);
+   }
+   if let Some(name) = b.text_line_weighted(&entry.author, b.theme.text, 13.0, Some(500.0)) {
+      author = b.push_div(author, name);
+   }
+   let link = entry.profile().unwrap_or_else(|| entry.page());
+   meta = b.push_div(meta, b.clickable(author, Action::OpenLink(link)));
+   Some(meta)
+}
+
+/// A plugin's card: its name, description and `meta` line, then the settings
+/// gear once it is installed and its switch.
 fn plugin_card(
    b: &Builder,
    id: &str,
    name: &str,
    description: &str,
-   tag: &str,
-   tint: [f32; 4],
+   meta: Option<RawDiv>,
    info: Option<&PluginInfo>,
 ) -> RawDiv {
    let mut desc = description.to_owned();
@@ -245,7 +312,7 @@ fn plugin_card(
    let badge = if broken {
       b.chip(t("Bu Discord sürümünde çalışmıyor"), BROKEN, 0.14)
    } else {
-      b.chip(tag, tint, 0.12)
+      meta
    };
    let text = card_text(b, name, &desc, badge);
 

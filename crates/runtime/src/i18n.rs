@@ -51,6 +51,18 @@ impl Language {
       Self::ALL.into_iter().find(|language| language.code() == code.trim())
    }
 
+   /// The language for a locale like `tr`, `tr-TR` or `en-US`: Turkish for
+   /// Turkish, English for every other one, since 4Cord has only these two.
+   #[must_use]
+   pub fn from_locale(locale: &str) -> Self {
+      let primary = locale.trim().split(['-', '_']).next().unwrap_or_default();
+      if primary.eq_ignore_ascii_case("tr") {
+         Self::Turkish
+      } else {
+         Self::English
+      }
+   }
+
    const fn from_u8(value: u8) -> Self {
       match value {
          1 => Self::English,
@@ -222,11 +234,6 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Support 4Cord, share feedback and ideas on the discord.gg/403 server.",
    ),
    ("Sunucuya Katıl", "Join the Server"),
-   ("Yetkili Kilidini Aç (Staff Unlock)", "Staff Unlock"),
-   (
-      "Discord yetkili ayarlarını, deneysel özellikleri ve dahili geliştirici menülerini açar.",
-      "Unlocks Discord's staff settings, experiments and internal developer menus.",
-   ),
    ("Geliştirici Modu", "Developer Mode"),
    (
       "Manifestlerden herhangi bir Windows Discord sürümü yükleme gibi desteklenmeyen \
@@ -284,6 +291,530 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "The language of 4Cord's settings. Texts not translated yet show in Turkish.",
    ),
    ("4Cord'un başlangıç ayarları kaydedilemedi: {}", "Couldn't save 4Cord's startup settings: {}"),
+   // Updater tab.
+   ("4Cord Güncellemeleri", "4Cord Updates"),
+   ("4Cord Geliştirici Modu açılsın mı?", "Turn on 4Cord Developer Mode?"),
+   ("Bu mod açıkken destek verilmez", "No support is given while this mode is on"),
+   (
+      "Geliştirici Modu, manifestlerden doğrulanmamış veya eski Discord sürümleri yüklemek gibi \
+       desteklenmeyen araçları açar. Bu şekilde yüklenen sürümler 4Cord yamalarını bozabilir veya \
+       Discord'u çökertebilir.\n\nAyrıca eklentiler klasörüne koyduğun, onaylanmamış eklenti \
+       dosyaları da yüklenir; bunu yalnızca kendi eklentini denemek için kullan.\n\nGeliştirici \
+       Modu açıkken destek verilmeyecektir.",
+      "Developer Mode unlocks unsupported tools such as installing unverified or old Discord \
+       builds from manifests. Builds installed this way can break 4Cord's patches or crash \
+       Discord.\n\nUnapproved plugin files you put in the plugins folder load too; use this only \
+       to try your own plugin.\n\nNo support is given while Developer Mode is on.",
+   ),
+   ("Geliştirici Modunu Aç", "Turn On Developer Mode"),
+   ("Discord Manifest Sürümleri", "Discord Manifest Builds"),
+   (
+      "Canlı Discord manifestleri (canary, development, ptb, stable) ve 4Cord'un sabitlediği sürüm \
+       alınıyor...",
+      "Fetching the live Discord manifests (canary, development, ptb, stable) and the build 4Cord \
+       pins...",
+   ),
+   ("Yükleniyor...", "Loading..."),
+   (
+      "Geliştirici Modu: Canlı manifestlerden herhangi bir Discord sürümünü seç (sürüm düşürme ve \
+       kanal değiştirme dahil) veya özel kanal ve sürüm gir.",
+      "Developer Mode: pick any Discord build from the live manifests (downgrades and channel \
+       switches included) or enter a custom channel and version.",
+   ),
+   ("Çalışıyor...", "Working..."),
+   ("Yükle", "Install"),
+   ("Özel...", "Custom..."),
+   ("Yenile", "Refresh"),
+   ("Sürüm seç", "Choose a build"),
+   ("Zaten bir Discord indirmesi devam ediyor.", "A Discord download is already running."),
+   (
+      "Kanal ve sürüm (ör. canary 2.0.100809 veya development 2.0.1)",
+      "Channel and version (e.g. canary 2.0.100809 or development 2.0.1)",
+   ),
+   ("Denetleniyor...", "Checking..."),
+   ("Tekrar Denetle", "Check Again"),
+   ("İndir", "Download"),
+   ("İptal", "Cancel"),
+   ("Discord'u Yeniden Başlat", "Restart Discord"),
+   ("Tekrar Dene", "Try Again"),
+   (
+      "Kaynak kodunu incele, hata bildir ve yeni sürümleri takip et.",
+      "Browse the source code, report bugs and follow new releases.",
+   ),
+   ("GitHub'ı Aç", "Open GitHub"),
+   ("Güncellemeler denetleniyor...", "Checking for updates..."),
+   ("4Cord {} hazır. Uygulamak için yeniden başlat.", "4Cord {} is ready. Restart to apply it."),
+   ("4Cord'u Yeniden Başlat", "Restart 4Cord"),
+   (
+      "4Cord {} yüklendi ancak yeniden başlatma yükleyemedi: {}.",
+      "4Cord {} was downloaded but the restart couldn't install it: {}.",
+   ),
+   ("Güncellemeleri Uygula", "Apply Updates"),
+   ("Eklenti güncellemeleri hazır: {}", "Plugin updates ready: {}"),
+   ("Eklenti güncellemeleri hazır: {} · {}", "Plugin updates ready: {} · {}"),
+   (" (uygulamak için yeniden başlat)", " (restart to apply)"),
+   (" (güncellemek için yeniden başlat)", " (restart to update)"),
+   (
+      "Eklenti güncellemeleri hazır: {} · 4Cord {} mevcut{}",
+      "Plugin updates ready: {} · 4Cord {} available{}",
+   ),
+   ("4Cord {} mevcut.", "4Cord {} is available."),
+   (
+      "4Cord {} mevcut — güncellemek için 4Cord'u yeniden başlat.",
+      "4Cord {} is available — restart 4Cord to update.",
+   ),
+   ("Güncellemeleri Denetle", "Check for Updates"),
+   ("4Cord {} güncel (derleme {}).", "4Cord {} is up to date (build {})."),
+   ("{}. 4Cord {} (derleme {}).", "{}. 4Cord {} (build {})."),
+   ("4Cord Ayarları", "4Cord Settings"),
+   // Shared buttons and words.
+   ("Aç", "Open"),
+   ("Kapat", "Close"),
+   ("Kaydet", "Save"),
+   ("Düzenle", "Edit"),
+   ("Sıfırla", "Reset"),
+   ("Kaldır", "Remove"),
+   ("Sonra", "Later"),
+   ("Güncelle", "Update"),
+   ("Yeniden Başlat", "Restart"),
+   ("Yeniden Yükle", "Reload"),
+   ("Hiçbiri", "None"),
+   (" ve ", " and "),
+   ("{} ve {} daha", "{} and {} more"),
+   ("{} okunamadı: {}", "Couldn't read {}: {}"),
+   ("{} yazılamadı: {}", "Couldn't write {}: {}"),
+   ("Geliştirici: {}", "Developer: {}"),
+   ("Bu mesajın gösterilecek bir yazarı yok", "This message has no author to show"),
+   ("{} açıldı", "{} turned on"),
+   ("{} açılamadı: {}", "Couldn't turn on {}: {}"),
+   // Plugin page.
+   ("Hakkında", "About"),
+   ("Ayarlar", "Settings"),
+   ("Ayarları değiştirmek için eklentiyi etkinleştir.", "Enable the plugin to change its settings."),
+   ("v{} · Geliştirici: {}", "v{} · Developer: {}"),
+   ("İzin gerekmiyor", "No permissions needed"),
+   ("Erişim izinleri: {}", "Permissions: {}"),
+   ("Kısmi masaüstü desteği", "Partial desktop support"),
+   ("Bu platformda desteklenmiyor", "Not supported on this platform"),
+   ("Bu Discord sürümünde çalışmıyor: {}", "Doesn't work on this Discord version: {}"),
+   ("Hata: {}", "Error: {}"),
+   ("ayarlanmadı", "not set"),
+   ("ayarlı", "set"),
+   ("{} kaynağı okunamadı", "Couldn't read {}'s source"),
+   // Dialogs and the code editor.
+   ("Eklenti ara...", "Search plugins..."),
+   ("// Eklenti JavaScript kodu...", "// Plugin JavaScript code..."),
+   ("Eklenti kodu kopyalandı", "Plugin code copied"),
+   ("Kopyalama başarısız: {}", "Copying failed: {}"),
+   ("Metin alanı okunamadı", "Couldn't read the text field"),
+   ("{} kaydedildi ve yeniden yüklendi", "{} saved and reloaded"),
+   ("Kaydedilemedi: {}", "Couldn't save: {}"),
+   ("Kaydedilemedi, başlatılamadı: {}", "Couldn't save, it failed to start: {}"),
+   ("Kaydetme başarısız: {}", "Saving failed: {}"),
+   ("Kayıt alınıyor...", "Recording..."),
+   ("Kaydı Durdur", "Stop Recording"),
+   ("Tuşu Düzenle", "Edit Keybind"),
+   (
+      "Bu Discord sürümünde yerel metin alanı çözümlenemedi.",
+      "Couldn't resolve the native text area on this Discord version.",
+   ),
+   (
+      "Bu Discord sürümünde yerel metin girişi çözümlenemedi.",
+      "Couldn't resolve the native text input on this Discord version.",
+   ),
+   ("Önizle", "Preview"),
+   ("Kodu Kopyala", "Copy Code"),
+   ("Kaydet ve Yenile", "Save and Reload"),
+   ("Eklentiyi Düzenle · {}", "Edit Plugin · {}"),
+   ("Temizlemek için boş bırakın", "Leave empty to clear"),
+   // Themes tab.
+   ("{} teması açıldı", "Theme {} turned on"),
+   ("{} teması kapatıldı", "Theme {} turned off"),
+   ("{} teması kapalı", "Theme {} is off"),
+   (
+      "{} silindi ancak ayarları şimdilik themes.json içinde kaldı: {}",
+      "{} was deleted, but its settings stay in themes.json for now: {}",
+   ),
+   ("İçe aktarılamadı: {}", "Couldn't import: {}"),
+   ("{} güncellendi", "{} updated"),
+   ("{} içe aktarıldı", "{} imported"),
+   ("Tema bağlantısı (https://.../isim.theme.css)", "Theme link (https://.../name.theme.css)"),
+   ("Tema bağlantıları https:// ile başlamalıdır", "Theme links must start with https://"),
+   (
+      "Dosya temalar klasöründen silinir. Geri getirmek için yeniden içe aktar.",
+      "The file is deleted from the themes folder. Import it again to bring it back.",
+   ),
+   (
+      "Tema ayarları, Discord'un bu derlemede bulunmayan diyaloglarını ister",
+      "Theme settings need Discord dialogs this build doesn't have",
+   ),
+   (
+      "Değişiklikler hemen görünür ve bu temayla kaydedilir.",
+      "Changes show right away and are saved with this theme.",
+   ),
+   (
+      "Bir .theme.css dosyası veya bağlantısı içe aktar ya da temalar klasörüne koy.",
+      "Import a .theme.css file or link, or put one in the themes folder.",
+   ),
+   (
+      "Aynı anda tek tema görünür. Kapatmak Discord'un kendi renklerini geri getirir.",
+      "One theme shows at a time. Turning it off brings back Discord's own colors.",
+   ),
+   ("+ Dosya", "+ File"),
+   (
+      "Bu Discord sürümü temaları desteklemiyor; temalar yönetilebilir ancak görünmez.",
+      "This Discord version doesn't support themes; they can be managed but won't show.",
+   ),
+   ("Tema gölgelendiricisi çizmiyor", "The theme shader isn't drawing"),
+   (
+      "shader-background kapalı ve bu temanın arka plan gölgelendiricisini o çiziyor.",
+      "shader-background is off, and it is what draws this theme's background shader.",
+   ),
+   (
+      "shader-background'ın yerel koduna izin verilmedi ve bu temanın arka plan \
+       gölgelendiricisini o çiziyor.",
+      "shader-background wasn't allowed to run its native code, and it is what draws this \
+       theme's background shader.",
+   ),
+   ("shader-background başlatılamadı: {}", "shader-background failed to start: {}"),
+   ("Arka plan gölgelendiricisi çizmeyi durdurdu. {}", "The background shader stopped drawing. {}"),
+   (
+      "{} Çizene kadar tema yüzeylerini opak gösterir.",
+      "{} Theme surfaces show opaque until it draws.",
+   ),
+   ("Yerel Koda İzin Ver", "Allow Native Code"),
+   ("Öğe kuralları kapalı", "Element rules are off"),
+   (
+      "öğe kuralları, Apple silikonunda macOS veya x86-64 Linux ya da Windows ister",
+      "element rules need macOS on Apple silicon, or x86-64 Linux or Windows",
+   ),
+   ("{}. Temanın renkleri yine de uygulanır.", "{}. The theme's colors still apply."),
+   // Backup / Restore tab.
+   ("Ayarları Yedekle", "Back Up Settings"),
+   (
+      "4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini ve \
+       özel temaları tek bir JSON dosyasına kaydeder.",
+      "Saves 4Cord's settings, which plugins are on, plugin settings, the theme choice and \
+       custom themes to one JSON file.",
+   ),
+   ("Yedekle", "Back Up"),
+   ("Yedekten Geri Yükle", "Restore from Backup"),
+   (
+      "Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; bozuksa mevcut \
+       ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce otomatik olarak yedeklenir.",
+      "Restores a 4Cord backup you made before. The file is checked first; if it is broken \
+       your current settings are left alone. Your current settings are backed up \
+       automatically before the restore.",
+   ),
+   ("Geri Yükle", "Restore"),
+   ("4Cord henüz hazır değil, biraz sonra tekrar dene.", "4Cord isn't ready yet, try again in a moment."),
+   ("Yedek kaydedildi: {}", "Backup saved: {}"),
+   ("Yedek kaydedilemedi: {}", "Couldn't save the backup: {}"),
+   ("Dosya çok büyük, bir 4Cord yedeği olamaz.", "The file is too big to be a 4Cord backup."),
+   ("Dosya okunamadı: {}", "Couldn't read the file: {}"),
+   (
+      "{} dosya geri yüklendi. Değişikliklerin geçerli olması için Discord'u yeniden başlat. \
+       Önceki ayarların şuraya yedeklendi: {}",
+      "{} files restored. Restart Discord for the changes to take effect. Your previous \
+       settings were backed up to: {}",
+   ),
+   ("Yedeklenecek 4Cord ayarı bulunamadı.", "No 4Cord settings found to back up."),
+   ("Yedek oluşturulamadı: {}", "Couldn't create the backup: {}"),
+   (
+      "Bu dosya geçerli bir JSON değil, 4Cord yedeği olarak okunamadı.",
+      "This file isn't valid JSON, so it couldn't be read as a 4Cord backup.",
+   ),
+   ("Bu dosya bir 4Cord yedeği değil.", "This file isn't a 4Cord backup."),
+   (
+      "Bu yedek desteklenmeyen bir sürümde ({}); bu 4Cord yalnızca sürüm {} yedeklerini geri \
+       yükleyebilir.",
+      "This backup is in an unsupported version ({}); this 4Cord can only restore version {} \
+       backups.",
+   ),
+   ("Yedeğin sürüm bilgisi eksik ya da bozuk.", "The backup's version is missing or broken."),
+   ("Yedekte dosya listesi yok.", "The backup has no file list."),
+   ("Yedek boş.", "The backup is empty."),
+   ("Yedek çok fazla dosya içeriyor.", "The backup holds too many files."),
+   ("Yedekte geçersiz bir dosya adı var: {}", "The backup has an invalid file name: {}"),
+   ("Yedekteki {} dosyasının içeriği metin değil.", "The backup's {} file isn't text."),
+   ("Yedekteki {} dosyası çok büyük.", "The backup's {} file is too big."),
+   ("Yedekteki {} dosyası bozuk.", "The backup's {} file is broken."),
+   (
+      "Mevcut ayarlar yedeklenemedi, geri yükleme iptal edildi: {}",
+      "Couldn't back up the current settings, so the restore was canceled: {}",
+   ),
+   // Page header chips.
+   ("Bu Discord sürümünde {} yama devre dışı", "{} patches off on this Discord version"),
+   ("Güvenli mod: eklentiler kapalı", "Safe mode: plugins off"),
+   ("Uygulamak için yeniden başlat", "Restart to apply"),
+   ("Güncelleme mevcut", "Update available"),
+   // Discord's own update.
+   ("Discord {} kurulu.", "Discord {} is installed."),
+   (
+      "Discord {} kurulu ve 4Cord {} bu sürümle test edilmiştir.",
+      "Discord {} is installed, and 4Cord {} is tested with this build.",
+   ),
+   (" 4Cord bunun üzerinde {} yükleyicisini çalıştırıyor.", " 4Cord runs its {} loader on it."),
+   (
+      "Discord {} kurulu. 4Cord {}, {} ile test edilmiştir; bu nedenle bazı özellikler kapalı \
+       olabilir.{}",
+      "Discord {} is installed. 4Cord {} is tested with {}, so some features may be off.{}",
+   ),
+   ("4Cord {}, Discord {} ile test edilmiştir.", "4Cord {} is tested with Discord {}."),
+   ("Kullanıcı Ayarları -> 4Cord Ayarları -> Güncelleyici", "User Settings -> 4Cord Settings -> Updater"),
+   ("4Cord {} için Discord güncellemesi", "Discord update for 4Cord {}"),
+   (
+      "Discord {} indirilmeye hazır ({} MB). 4Cord bu sürümle test edilmiştir; sonraki yeniden \
+       başlatmada kurulur.",
+      "Discord {} is ready to download ({} MB). 4Cord is tested with this build; it installs \
+       on the next restart.",
+   ),
+   ("Discord {} indiriliyor", "Downloading Discord {}"),
+   ("İlerlemeyi {} bölümünden görebilirsin.", "You can follow the progress in {}."),
+   ("{} {} bölümünden indirebilirsin.", "{} You can download it from {}."),
+   ("{} hazır", "{} is ready"),
+   (
+      "4Cord güncellemesiyle birlikte kurmak için Discord'u yeniden başlat. Sonra seçilirse her \
+       ikisi de bir sonraki açılışta kurulur.",
+      "Restart Discord to install it together with the 4Cord update. With Later, both install \
+       on the next launch.",
+   ),
+   (
+      "Kurulum için Discord'u yeniden başlat. Sonra seçilirse bir sonraki açılışta kurulur.",
+      "Restart Discord to install it. With Later, it installs on the next launch.",
+   ),
+   (
+      "Kurmak için {} bölümünden Discord'u yeniden başlat.",
+      "Restart Discord from {} to install it.",
+   ),
+   ("Discord güncellemesi başarısız", "Discord update failed"),
+   ("Seçili bir manifest derlemesi yok.", "No manifest build is selected."),
+   (
+      "{}, Discord'un sunucularında mevcut değil (HTTP {})",
+      "{} isn't available on Discord's servers (HTTP {})",
+   ),
+   ("Discord, {} için paket boyutu bildirmedi", "Discord didn't report a package size for {}"),
+   (
+      "Discord geçersiz bir paket boyutu bildirdi ({} bayt)",
+      "Discord reported an invalid package size ({} bytes)",
+   ),
+   ("Discord yeniden başlatılamadı: {}", "Couldn't restart Discord: {}"),
+   (
+      "Discord'un kendi güncelleyicisi bu kurulumun derlemelerini seçiyor",
+      "Discord's own updater picks this install's builds",
+   ),
+   ("LOCALAPPDATA tanımsız", "LOCALAPPDATA isn't set"),
+   ("iptal edildi", "canceled"),
+   (
+      "Discord'un sunucusu {} konumunda {} bayt gönderdi",
+      "At offset {}, Discord's server sent {} bytes",
+   ),
+   (
+      "Discord paketi beklenen SHA-256 özetiyle eşleşmiyor",
+      "The Discord package doesn't match the expected SHA-256",
+   ),
+   ("Discord paketi açılamadı: {}", "Couldn't unpack the Discord package: {}"),
+   (
+      "4Cord'un desteklediği Discord sürümü kontrol ediliyor...",
+      "Checking the Discord build 4Cord supports...",
+   ),
+   ("Discord {} güncel.", "Discord {} is up to date."),
+   (
+      "{} 4Cord, yalnızca `curl -fsSL https://assets.fourcord.tools/plugins/install-discord.sh | \
+       sh` ile kurulan Discord'u günceller. AppImage yerinde güncellenemez.",
+      "{} 4Cord only updates a Discord installed with `curl -fsSL \
+       https://assets.fourcord.tools/plugins/install-discord.sh | sh`. An AppImage can't be \
+       updated in place.",
+   ),
+   (
+      "{} Bu kurulumun sürümlerini Discord'un kendi güncelleyicisi seçer; bu yüzden 4Cord test \
+       ettiği sürümde tutamaz.",
+      "{} Discord's own updater picks this install's builds, so 4Cord can't keep it on the \
+       build it tested.",
+   ),
+   ("{} Discord {} indirmeye hazır ({} MB).", "{} Discord {} is ready to download ({} MB)."),
+   ("{} indiriliyor: {} / {} MB ({} MB/sn)", "Downloading {}: {} / {} MB ({} MB/s)"),
+   ("Doğrulandı. {} paketi açılıyor...", "Verified. Unpacking {}..."),
+   (
+      "{} indirildi. Kurmak için Discord'u yeniden başlat.",
+      "{} downloaded. Restart Discord to install it.",
+   ),
+   ("Discord güncellemesi başarısız: {}", "Discord update failed: {}"),
+   // Discord build notices.
+   (
+      "Çalışan sürüm {}, 4Cord {} ile test edildi. {}",
+      "The running build is {}, 4Cord is tested with {}. {}",
+   ),
+   ("Discord, 4Cord'un desteklediğinden daha eski", "Discord is older than 4Cord supports"),
+   ("Güncellemek için Discord {} sürümünü kurun.", "Install Discord {} to update."),
+   ("Discord'u güncelleyin.", "Update Discord."),
+   ("Discord, 4Cord'un desteklediğinden daha yeni", "Discord is newer than 4Cord supports"),
+   (
+      "Bu derlemede bazı özellikler çalışmayabilir. Test edilen sürüme dönmek için Discord {} \
+       sürümünü kurun.",
+      "Some features may not work on this build. Install Discord {} to go back to the tested \
+       build.",
+   ),
+   ("Bu derlemede bazı özellikler çalışmayabilir.", "Some features may not work on this build."),
+   ("Discord, 4Cord'un desteklediği bir derleme değil", "Discord isn't a build 4Cord supports"),
+   ("Bazı özellikler çalışmayabilir.", "Some features may not work."),
+   ("{} Kur", "Install {}"),
+   ("Bir daha gösterme", "Don't show again"),
+   ("Discord Phoenix güncellemesi var", "Discord Phoenix update available"),
+   ("Bu Phoenix sürümü henüz desteklenmiyor", "This Phoenix build isn't supported yet"),
+   (
+      "Discord v{} sürümüne güncellendi ve {} 4Cord yaması çalışmıyor. Bu özellikler kapalı \
+       kalacak; 4Cord güncellemesini bekleyin.",
+      "Discord updated to v{} and {} 4Cord patches don't work. Those features stay off; wait \
+       for a 4Cord update.",
+   ),
+   // Startup and update notices.
+   ("Eklentisiz yeniden başladınız.", "You restarted without plugins."),
+   ("Discord art arda iki kez çöktü veya kilitlendi.", "Discord crashed or froze twice in a row."),
+   ("4Cord güvenli mod", "4Cord safe mode"),
+   (
+      "{} Eklentiler bu başlangıç için kapalı. Tekrar yüklemek için Discord'u yeniden başlatın.",
+      "{} Plugins are off for this launch. Restart Discord to load them again.",
+   ),
+   (
+      "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
+      "Open User Settings -> 4Cord, or press {} for DevTools",
+   ),
+   ("4Cord hazır", "4Cord is ready"),
+   ("4Cord {} uygulanamadı: {}", "Couldn't apply 4Cord {}: {}"),
+   ("uygulamak için yeniden başlat", "restart to apply"),
+   ("4Cord Ayarları'nda uygula", "apply in 4Cord Settings"),
+   ("güncellemek için yeniden başlat", "restart to update"),
+   ("eklentiler: {}", "plugins: {}"),
+   ("Ayarlar -> 4Cord'u açın", "Open Settings -> 4Cord"),
+   ("4Cord güncellemesi mevcut", "4Cord update available"),
+   ("Yeniden yüklendi: {}", "Reloaded: {}"),
+   ("Eklentiler güncellendi", "Plugins updated"),
+   ("Yükleyici güncellemesi başarısız: {}", "Loader update failed: {}"),
+   ("4Cord yeniden başlatılıyor...", "Restarting 4Cord..."),
+   ("4Cord yeniden başlatılamadı: {}", "Couldn't restart 4Cord: {}"),
+   (
+      "4Cord {} sürümüne güncellendi. Uygulamak için 4Cord'u yeniden başlatın.",
+      "4Cord updated to {}. Restart 4Cord to apply it.",
+   ),
+   ("4Cord {} indiriliyor...", "Downloading 4Cord {}..."),
+   ("Eklenti güncellemeleri hazırlanıyor...", "Preparing plugin updates..."),
+   // Onboarding.
+   ("4Cord'a Hoş Geldin", "Welcome to 4Cord"),
+   (
+      "4Cord Discord içinde çalışıyor. Nasıl başlayacağını seçebilirsin; bunu istediğin zaman \
+       Kullanıcı Ayarları -> 4Cord Ayarları -> Genel bölümünden değiştirebilirsin.",
+      "4Cord is running inside Discord. Choose how it starts; you can change this anytime in \
+       User Settings -> 4Cord Settings -> General.",
+   ),
+   (
+      "Başlatıcı Discord'u her açtığında en güncel 4Cord sürümünü indir.",
+      "Download the newest 4Cord each time the launcher opens Discord.",
+   ),
+   ("Kaydet ve Devam Et", "Save and Continue"),
+   // Community plugins and what they may reach.
+   ("İzin Ver", "Allow"),
+   (
+      "index.json şeması {} bu 4Cord sürümünde okunmuyor, 4Cord'u güncelle",
+      "This 4Cord can't read index.json schema {}, update 4Cord",
+   ),
+   (
+      "{} artık onaylı topluluk eklentileri arasında değil, kaldırıldı",
+      "{} is no longer an approved community plugin and was removed",
+   ),
+   ("{} güncellemesine izin verilsin mi?", "Allow the {} update?"),
+   ("{} güncellemesi ayrıca şunlara erişmek istiyor:", "The {} update also wants to reach:"),
+   ("{} açılsın mı?", "Turn on {}?"),
+   ("{} eklentisi şunlara erişmek istiyor:", "{} wants to reach:"),
+   (
+      "{} ({}) bir topluluk eklentisidir; 4Cord ekibi inceleyip onayladı.\n\n{}\n{}",
+      "{} ({}) is a community plugin; the 4Cord team reviewed and approved it.\n\n{}\n{}",
+   ),
+   ("Discord olaylarını ve mesaj önbelleğini okuma", "Read Discord events and the message cache"),
+   ("Discord olaylarını değiştirme veya engelleme", "Change or block Discord events"),
+   (
+      "Discord'un gönderdiklerini (durum, ses) değiştirme",
+      "Change what Discord sends (status, voice)",
+   ),
+   ("Senin adına Discord API'sinden okuma", "Read from the Discord API as you"),
+   ("Senin adına Discord'da değişiklik yapma", "Make changes on Discord as you"),
+   ("İnternetteki herhangi bir siteye bağlanma", "Connect to any site on the internet"),
+   ("Mesaj ve yazı kutusu metnini okuma/değiştirme", "Read and change message and text box text"),
+   ("Tam erişim", "Full access"),
+   ("Kendi yerel kodunu çalıştırma", "Run its own native code"),
+   // Plugin updates.
+   ("İzin Ver ve Güncelle", "Allow and Update"),
+   ("Şimdi Değil", "Not Now"),
+   (
+      "{} güncellemesi ayrıca şunları istiyor: {}. Yalnızca {} eklentisine güveniyorsanız izin \
+       verin, aksi halde elinizdeki sürüm çalışmaya devam eder.",
+      "The {} update also wants: {}. Allow it only if you trust {}; otherwise the version you \
+       have keeps running.",
+   ),
+   ("Güncellemeler kontrol ediliyor...", "Checking for updates..."),
+   ("Güncelleme kontrolü zaten sürüyor...", "An update check is already running..."),
+   ("Güncelleme zaten sürüyor...", "An update is already running..."),
+   ("4Cord güncel", "4Cord is up to date"),
+   ("4Cord {} güncel.", "4Cord {} is up to date."),
+   ("Eklentiler güncel", "Plugins are up to date"),
+   ("{}. Eklentiler güncel.", "{}. Plugins are up to date."),
+   ("Güncelleme kontrolü başarısız: {}", "Update check failed: {}"),
+   ("4Cord {} mevcut, {}.", "4Cord {} is available, {}."),
+   ("güncellemek için 4Cord'u yeniden başlat", "restart 4Cord to update"),
+   ("{} eklenti güncelleniyor...", "Updating {} plugins..."),
+   ("Eklenti güncellemesi başarısız: {}", "Plugin update failed: {}"),
+   ("Mevcut {} korundu, Güncelle tekrar sorar", "Kept the current {}, Update asks again"),
+   ("Discord yeniden başlatılsın mı?", "Restart Discord?"),
+   (
+      "{} üzerindeki değişiklikleriniz Discord yeniden başladığında uygulanır.",
+      "Your changes to {} apply when Discord restarts.",
+   ),
+   ("Şimdi Yeniden Başlat", "Restart Now"),
+   ("Daha Sonra", "Later"),
+   // Drafts and the debug report.
+   ("4Cord henüz başlamadı", "4Cord hasn't started yet"),
+   (
+      "Kimlik yalnızca küçük harf, rakam ve tire içerebilir (en fazla 48)",
+      "The id can only have lowercase letters, digits and dashes (48 at most)",
+   ),
+   (
+      "\"{}\" 4Cord'un kendi eklentisinin adı, başka bir ad seç",
+      "\"{}\" is the name of one of 4Cord's own plugins, pick another name",
+   ),
+   ("\"{}\" adında bir taslağın zaten var", "You already have a draft named \"{}\""),
+   ("Site beklenmeyen bir cevap verdi (HTTP {})", "The site gave an unexpected answer (HTTP {})"),
+   ("\"{}\" bir taslak değil", "\"{}\" isn't a draft"),
+   ("Taslağın kodu okunamadı, önce açıp kaydet", "Couldn't read the draft's code, open and save it first"),
+   (
+      "Discord hesabın okunamadı, Discord'a giriş yaptığından emin ol",
+      "Couldn't read your Discord account, make sure you're signed in to Discord",
+   ),
+   ("Siteye ulaşılamadı: {}", "Couldn't reach the site: {}"),
+   ("Hata ayıklama raporu gönderildi", "Debug report sent"),
+   ("Hata ayıklama raporu gönderilemedi", "Couldn't send the debug report"),
+   // The tray, file pickers and other host texts (`phoenix_ui_desktop`).
+   ("4Cord — Geliştirici Araçları için Tıkla", "4Cord — Click for Developer Tools"),
+   ("Tüm Eklentileri Yenile", "Reload All Plugins"),
+   ("Geliştirici URL'sini Kopyala", "Copy Developer URL"),
+   ("Eklentiler Klasörünü Aç", "Open Plugins Folder"),
+   ("Kopyalandı:", "Copied:"),
+   ("4Cord başlatıcısı kurulu değil", "The 4Cord launcher isn't installed"),
+   ("4Cord Eklentisi Yükle (.js, .wasm)", "Install a 4Cord Plugin (.js, .wasm)"),
+   ("4Cord Eklentileri", "4Cord Plugins"),
+   ("4Cord Teması İçe Aktar (.css, .json)", "Import a 4Cord Theme (.css, .json)"),
+   ("4Cord Yedeği (.json)", "4Cord Backup (.json)"),
+   ("4Cord Yedeği", "4Cord Backup"),
+   ("Komut İçin Dosya Seç", "Choose a File for the Command"),
+   ("Tüm Dosyalar", "All Files"),
+   // Official plugins.
+   (
+      "Sesli görüşmede ne kadar süredir bağlı olduğunu gösteren bir sayaç ekler.",
+      "Adds a timer showing how long you've been in a voice call.",
+   ),
+   (
+      "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
+      "Temporarily logs deleted and edited messages.",
+   ),
 ];
 
 #[cfg(test)]
@@ -311,5 +842,15 @@ mod tests {
       assert_eq!(ENGLISH.get("Genel"), Some(&"General"));
       assert_eq!(Language::parse("en"), Some(Language::English));
       assert_eq!(Language::parse("xx"), None);
+   }
+
+   #[test]
+   fn locales_pick_turkish_or_english() {
+      for turkish in ["tr", "tr-TR", "TR_tr"] {
+         assert_eq!(Language::from_locale(turkish), Language::Turkish);
+      }
+      for english in ["en-US", "de", "", "pt-BR"] {
+         assert_eq!(Language::from_locale(english), Language::English);
+      }
    }
 }

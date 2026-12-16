@@ -14,13 +14,22 @@ pub struct Official {
    pub bundled:     &'static str,
 }
 
-pub const PLUGINS: &[Official] = &[Official {
-   id:          "call-timer",
-   name:        "CallTimer",
-   description: "Sesli görüşmede ne kadar süredir bağlı olduğunu gösteren bir sayaç ekler.",
-   tags:        &["Ses", "Araç"],
-   bundled:     include_str!("../../../official-plugins/call-timer.js"),
-}];
+pub const PLUGINS: &[Official] = &[
+   Official {
+      id:          "call-timer",
+      name:        "CallTimer",
+      description: "Sesli görüşmede ne kadar süredir bağlı olduğunu gösteren bir sayaç ekler.",
+      tags:        &["Ses", "Araç"],
+      bundled:     include_str!("../../../official-plugins/call-timer.js"),
+   },
+   Official {
+      id:          "message-logger",
+      name:        "MessageLogger",
+      description: "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
+      tags:        &["Sohbet", "Araç"],
+      bundled:     include_str!("../../../official-plugins/message-logger.js"),
+   },
+];
 
 #[must_use]
 pub fn find(id: &str) -> Option<&'static Official> {
@@ -47,6 +56,7 @@ mod tests {
          assert!(header.version.is_some(), "{} has no @version", plugin.id);
       }
       assert!(allowed("call-timer"));
+      assert!(allowed("message-logger"));
       assert!(!allowed("no-telemetry"));
    }
 }

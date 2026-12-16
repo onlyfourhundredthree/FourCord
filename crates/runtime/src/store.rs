@@ -225,6 +225,74 @@ pub fn current_user(files: &Path) -> Option<u64> {
    Some(id)
 }
 
+/// The language Discord shows, like `tr` or `en-US`: the locale in the
+/// `PreloadedUserSettings` protobuf Phoenix keeps in `user_settings_proto`.
+/// `None` when the account never chose one, and Discord follows the system.
+#[must_use]
+pub fn discord_locale(files: &Path) -> Option<String> {
+   let rows = query(
+      &database(files).ok()?,
+      "SELECT v FROM user_settings_proto WHERE k = 'settings.preloaded'",
+      &[],
+   )
+   .ok()?;
+   let bytes = match rows.first("v")? {
+      Cell::Blob(bytes) => bytes.as_slice(),
+      Cell::Text(text) => text.as_bytes(),
+      Cell::Null | Cell::Integer(_) | Cell::Float(_) => return None,
+   };
+   settings_locale(bytes)
+}
+
+/// `localization.locale.value` of a `PreloadedUserSettings`: field 12, then
+/// the `StringValue` in its field 1, whose string is field 1.
+fn settings_locale(settings: &[u8]) -> Option<String> {
+   let localization = proto_field(settings, 12)?;
+   let locale = proto_field(proto_field(localization, 1)?, 1)?;
+   let locale = str::from_utf8(locale).ok()?.trim();
+   (!locale.is_empty() && locale.len() <= 16).then(|| locale.to_owned())
+}
+
+/// The bytes of the last length-delimited field `number` at the top level
+/// of protobuf `message`, skipping the other fields.
+fn proto_field(message: &[u8], number: u64) -> Option<&[u8]> {
+   fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+      let mut value = 0u64;
+      for shift in (0..64).step_by(7) {
+         let byte = *bytes.get(*at)?;
+         *at += 1;
+         value |= u64::from(byte & 0x7F) << shift;
+         if byte & 0x80 == 0 {
+            return Some(value);
+         }
+      }
+      None
+   }
+
+   let mut at = 0;
+   let mut found = None;
+   while at < message.len() {
+      let key = varint(message, &mut at)?;
+      match key & 7 {
+         0 => {
+            varint(message, &mut at)?;
+         },
+         1 => at = at.checked_add(8)?,
+         2 => {
+            let len = usize::try_from(varint(message, &mut at)?).ok()?;
+            let end = at.checked_add(len).filter(|&end| end <= message.len())?;
+            if key >> 3 == number {
+               found = Some(&message[at..end]);
+            }
+            at = end;
+         },
+         5 => at = at.checked_add(4)?,
+         _ => return None,
+      }
+   }
+   (at == message.len()).then_some(found).flatten()
+}
+
 /// The guild `channel` is in, from the `<guild>:<channel>` key Phoenix keeps
 /// it under, where DMs have guild 0.
 #[must_use]
@@ -394,5 +462,19 @@ mod tests {
       .unwrap();
       assert_eq!(database(&files).unwrap(), front);
       fs::remove_dir_all(&files).unwrap();
+   }
+
+   #[test]
+   fn reads_the_locale_from_discords_settings() {
+      // versions (field 1), a varint field, then localization (12) holding
+      // locale (1) -> value (1) = "tr" and a timezone offset (2).
+      let settings = [
+         0x0A, 0x02, 0x08, 0x15, 0x10, 0x96, 0x01, 0x62, 0x09, 0x0A, 0x04, 0x0A, 0x02, b't',
+         b'r', 0x10, 0xB4, 0x01,
+      ];
+      assert_eq!(settings_locale(&settings).as_deref(), Some("tr"));
+      assert_eq!(settings_locale(&settings[..4]), None, "no localization");
+      assert_eq!(settings_locale(&settings[..12]), None, "cut short");
+      assert_eq!(settings_locale(&[0x62, 0x00]), None, "no locale chosen");
    }
 }

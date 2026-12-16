@@ -27,6 +27,20 @@ use std::{
 /// plugin management, catalog installs, OTA updates, and JS console.
 pub const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
+/// Puts a text into the interface language. The runtime, which keeps the
+/// table, sets it at start; until then texts show as written, in Turkish.
+static TRANSLATE: OnceLock<fn(&str) -> &str> = OnceLock::new();
+
+/// Sets how texts this crate shows are translated.
+pub fn set_translator(translate: fn(&str) -> &str) {
+   let _ = TRANSLATE.set(translate);
+}
+
+/// `text` in the interface language.
+pub(crate) fn localize(text: &'static str) -> &'static str {
+   TRANSLATE.get().map_or(text, |translate| translate(text))
+}
+
 #[derive(Debug, flub::Error)]
 pub enum Error {
    #[error("desktop ui: {message}")]
@@ -125,7 +139,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("4Cord", &format!("Kopyalandı: {url}"));
+               Os::notify("4Cord", &format!("{} {url}", localize("Kopyalandı:")));
             }
          },
          Self::OpenPlugins => {

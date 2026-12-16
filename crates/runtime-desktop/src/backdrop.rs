@@ -14,9 +14,15 @@ use std::{
    },
 };
 
-use phoenix_runtime::native::{
-   self,
-   Backdrop,
+use phoenix_runtime::{
+   i18n::{
+      t,
+      tf,
+   },
+   native::{
+      self,
+      Backdrop,
+   },
 };
 
 use crate::notices;
@@ -67,18 +73,18 @@ impl Reason {
    fn body(&self) -> String {
       let why = match self {
          Self::PluginOff => {
-            "shader-background kapalı ve bu temanın arka plan gölgelendiricisini o çiziyor."
+            t("shader-background kapalı ve bu temanın arka plan gölgelendiricisini o çiziyor.")
                .to_owned()
          },
          Self::Declined => {
-            "shader-background'ın yerel koduna izin verilmedi ve bu temanın arka plan \
-             gölgelendiricisini o çiziyor."
+            t("shader-background'ın yerel koduna izin verilmedi ve bu temanın arka plan \
+             gölgelendiricisini o çiziyor.")
                .to_owned()
          },
-         Self::Failed(err) => format!("shader-background başlatılamadı: {err}"),
-         Self::Stopped(reason) => format!("Arka plan gölgelendiricisi çizmeyi durdurdu. {reason}"),
+         Self::Failed(err) => tf("shader-background başlatılamadı: {}", &[err]),
+         Self::Stopped(reason) => tf("Arka plan gölgelendiricisi çizmeyi durdurdu. {}", &[reason]),
       };
-      format!("{why} Çizene kadar tema yüzeylerini opak gösterir.")
+      tf("{} Çizene kadar tema yüzeylerini opak gösterir.", &[&why])
    }
 }
 
@@ -123,7 +129,7 @@ pub fn check() {
    let actions = match reason {
       Reason::Declined => {
          vec![notices::NoticeAction::new(
-            "Yerel Koda İzin Ver",
+            t("Yerel Koda İzin Ver"),
             true,
             || {
                native::ask_again(SHADER_PLUGIN);
@@ -134,7 +140,7 @@ pub fn check() {
    };
    let shown = notices::show(notices::Notice {
       source: "4Cord".to_owned(),
-      title: "Tema gölgelendiricisi çizmiyor".to_owned(),
+      title: t("Tema gölgelendiricisi çizmiyor").to_owned(),
       body: Some(reason.body()),
       accent: None,
       duration: None,

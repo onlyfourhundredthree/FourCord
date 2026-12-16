@@ -129,14 +129,14 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut shown = false;
    let failed = crate::health::snapshot().feature_failures().len();
    if failed > 0 {
-      let label = format!("Bu Discord sürümünde {failed} yama devre dışı");
+      let label = phoenix_runtime::i18n::tf("Bu Discord sürümünde {} yama devre dışı", &[&failed]);
       if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
          chips = b.push_div(chips, chip);
          shown = true;
       }
    }
    if crate::safe_mode::reason().is_some()
-      && let Some(chip) = b.chip("Güvenli mod: eklentiler kapalı", b.theme.danger, 0.16)
+      && let Some(chip) = b.chip(phoenix_runtime::i18n::t("Güvenli mod: eklentiler kapalı"), b.theme.danger, 0.16)
    {
       chips = b.push_div(chips, chip);
       shown = true;
@@ -144,9 +144,9 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    if let Some(found) = update::found()
       && let Some(chip) = b.chip(
          if crate::update_is_staged(&found) {
-            "Uygulamak için yeniden başlat"
+            phoenix_runtime::i18n::t("Uygulamak için yeniden başlat")
          } else {
-            "Güncelleme mevcut"
+            phoenix_runtime::i18n::t("Güncelleme mevcut")
          },
          b.theme.positive,
          0.16,

@@ -43,8 +43,10 @@ use crate::permissions::Permissions;
 pub mod account;
 pub mod arguments;
 mod atomic_file;
+pub mod authors;
 pub mod capabilities;
 pub mod codecs;
+pub mod badges;
 pub mod community;
 pub mod drafts;
 pub mod i18n;
@@ -950,13 +952,14 @@ pub fn offer_pending_restart() {
          return;
       };
       let picked = platform.choose(
-         Some("Discord yeniden başlatılsın mı?"),
-         Some(&format!(
-            "{names} üzerindeki değişiklikleriniz Discord yeniden başladığında uygulanır."
+         Some(crate::i18n::t("Discord yeniden başlatılsın mı?")),
+         Some(&crate::i18n::tf(
+            "{} üzerindeki değişiklikleriniz Discord yeniden başladığında uygulanır.",
+            &[&names],
          )),
          &[
-            ChoiceSpec::new("Şimdi Yeniden Başlat", false),
-            ChoiceSpec::new("Daha Sonra", false),
+            ChoiceSpec::new(crate::i18n::t("Şimdi Yeniden Başlat"), false),
+            ChoiceSpec::new(crate::i18n::t("Daha Sonra"), false),
          ],
       );
       if matches!(picked, Ok(Some(0)))
@@ -1230,6 +1233,20 @@ pub fn reload_all() {
    }
 }
 
+/// Reloads every enabled plugin that reads `phoenix.language()`. Such a plugin
+/// draws its texts at load, so a language change reloads it.
+pub fn reload_language_aware() {
+   let names = plugins()
+      .into_iter()
+      .filter(|plugin| plugin.state.is_on())
+      .map(|plugin| plugin.name)
+      .filter(|name| source(name).is_some_and(|code| code.contains("phoenix.language(")))
+      .collect::<Vec<_>>();
+   for name in names {
+      reload(&name);
+   }
+}
+
 /// The loaded library [`LIBRARIES`] lists first, else on Windows the
 /// process's executable.
 pub fn target() -> Result<Image<'static>, Error> {
@@ -1327,6 +1344,7 @@ pub fn start_hooked(
    platform.started(first_run, &plugins);
    // Brings community plugins in line with the maintainers' approved list.
    community::refresh();
+   badges::refresh();
    if !drafts::list().is_empty() {
       drafts::refresh_reviews();
    }

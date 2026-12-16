@@ -12,6 +12,10 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n::{
+   t,
+   tf,
+};
 use serde_json::{
    Map,
    Value,
@@ -99,7 +103,7 @@ pub fn export(home: &Path) -> Result<String, String> {
       }
    }
    if files.is_empty() {
-      return Err("Yedeklenecek 4Cord ayarı bulunamadı.".to_owned());
+      return Err(t("Yedeklenecek 4Cord ayarı bulunamadı.").to_owned());
    }
    let mut backup = Map::new();
    backup.insert("format".to_owned(), FORMAT.into());
@@ -108,49 +112,50 @@ pub fn export(home: &Path) -> Result<String, String> {
    backup.insert("created".to_owned(), now().into());
    backup.insert("files".to_owned(), Value::Object(files));
    serde_json::to_string_pretty(&Value::Object(backup))
-      .map_err(|err| format!("Yedek oluşturulamadı: {err}"))
+      .map_err(|err| tf("Yedek oluşturulamadı: {}", &[&err]))
 }
 
 /// The files a backup's `text` holds, checked, or what is wrong with it.
 pub fn parse(text: &str) -> Result<Vec<(String, String)>, String> {
    let value: Value = serde_json::from_str(text)
-      .map_err(|_| "Bu dosya geçerli bir JSON değil, 4Cord yedeği olarak okunamadı.".to_owned())?;
+      .map_err(|_| t("Bu dosya geçerli bir JSON değil, 4Cord yedeği olarak okunamadı.").to_owned())?;
    if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
-      return Err("Bu dosya bir 4Cord yedeği değil.".to_owned());
+      return Err(t("Bu dosya bir 4Cord yedeği değil.").to_owned());
    }
    match value.get("version").and_then(Value::as_u64) {
       Some(VERSION) => {},
       Some(other) => {
-         return Err(format!(
-            "Bu yedek desteklenmeyen bir sürümde ({other}); bu 4Cord yalnızca sürüm {VERSION} \
-             yedeklerini geri yükleyebilir."
+         return Err(tf(
+            "Bu yedek desteklenmeyen bir sürümde ({}); bu 4Cord yalnızca sürüm {} \
+             yedeklerini geri yükleyebilir.",
+            &[&other, &VERSION],
          ));
       },
-      None => return Err("Yedeğin sürüm bilgisi eksik ya da bozuk.".to_owned()),
+      None => return Err(t("Yedeğin sürüm bilgisi eksik ya da bozuk.").to_owned()),
    }
    let files = value
       .get("files")
       .and_then(Value::as_object)
-      .ok_or("Yedekte dosya listesi yok.")?;
+      .ok_or(t("Yedekte dosya listesi yok."))?;
    if files.is_empty() {
-      return Err("Yedek boş.".to_owned());
+      return Err(t("Yedek boş.").to_owned());
    }
    if files.len() > MAX_FILES {
-      return Err("Yedek çok fazla dosya içeriyor.".to_owned());
+      return Err(t("Yedek çok fazla dosya içeriyor.").to_owned());
    }
    let mut out = Vec::new();
    for (key, content) in files {
       if !allowed(key) {
-         return Err(format!("Yedekte geçersiz bir dosya adı var: {key}"));
+         return Err(tf("Yedekte geçersiz bir dosya adı var: {}", &[key]));
       }
       let text = content
          .as_str()
-         .ok_or_else(|| format!("Yedekteki {key} dosyasının içeriği metin değil."))?;
+         .ok_or_else(|| tf("Yedekteki {} dosyasının içeriği metin değil.", &[key]))?;
       if text.len() > MAX_FILE {
-         return Err(format!("Yedekteki {key} dosyası çok büyük."));
+         return Err(tf("Yedekteki {} dosyası çok büyük.", &[key]));
       }
       if is_json_file(key) && serde_json::from_str::<Value>(text).is_err() {
-         return Err(format!("Yedekteki {key} dosyası bozuk."));
+         return Err(tf("Yedekteki {} dosyası bozuk.", &[key]));
       }
       out.push((key.clone(), text.to_owned()));
    }
@@ -168,19 +173,19 @@ pub fn restore(home: &Path, text: &str) -> Result<Restored, String> {
    if let Ok(current) = export(home) {
       fs::create_dir_all(&backups)
          .and_then(|()| fs::write(&saved_to, current))
-         .map_err(|err| format!("Mevcut ayarlar yedeklenemedi, geri yükleme iptal edildi: {err}"))?;
+         .map_err(|err| tf("Mevcut ayarlar yedeklenemedi, geri yükleme iptal edildi: {}", &[&err]))?;
    }
    let mut launcher_conf = None;
    for (key, content) in &files {
       let path = home.join(key);
       if let Some(parent) = path.parent() {
-         fs::create_dir_all(parent).map_err(|err| format!("{key} yazılamadı: {err}"))?;
+         fs::create_dir_all(parent).map_err(|err| tf("{} yazılamadı: {}", &[key, &err]))?;
       }
       // Written aside and moved, so a crash never leaves a half-written file.
       let tmp = path.with_extension("restore.tmp");
       fs::write(&tmp, content)
          .and_then(|()| fs::rename(&tmp, &path))
-         .map_err(|err| format!("{key} yazılamadı: {err}"))?;
+         .map_err(|err| tf("{} yazılamadı: {}", &[key, &err]))?;
       if key == LAUNCHER_CONF {
          launcher_conf = Some(content.clone());
       }

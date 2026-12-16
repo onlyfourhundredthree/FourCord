@@ -8,6 +8,8 @@ pub mod autocomplete;
 #[cfg(desktop_locators)]
 pub mod badge;
 #[cfg(desktop_locators)]
+pub mod badge_icon;
+#[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
 pub mod build_expiry;
@@ -1046,6 +1048,18 @@ pub const LOCATORS: &[Locator] = &[
                format!("{line}, context arg {}, {} args", check.context, check.args)
             }
          })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "badge icon url",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, Isa::X86_64 { .. }) {
+            badge_icon::badge_icon_url(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("only hooked on x86-64".to_owned())
+         }
       },
    },
    #[cfg(desktop_locators)]

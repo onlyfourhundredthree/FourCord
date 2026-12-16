@@ -1,0 +1,288 @@
+//! FourCord's own profile badges, given by the maintainers on the FourCord
+//! site and listed in its `/api/badges.json`.
+//!
+//! They are built in, with no switch: when Discord fetches a profile
+//! (`GET /users/{id}/profile`) of someone the list names, their badges go to
+//! the front of the response's `badges`, the way Discord's own come. Their
+//! icons are named with [`ICON_PREFIX`], which the platform's hook on
+//! Discord's badge icon address sends to the FourCord site instead of
+//! Discord's CDN. Without that hook ([`set_icons_ready`]) nothing is added, so
+//! no badge shows a broken icon.
+//!
+//! The last list read is kept in `home/badges.json` for offline starts.
+
+use std::{
+   collections::HashMap,
+   sync::{
+      Mutex,
+      MutexGuard,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
+   },
+   time::{
+      Duration,
+      Instant,
+   },
+};
+
+use crate::atomic_file;
+
+/// What FourCord's badge icons start with, so the icon hook knows them.
+pub const ICON_PREFIX: &str = "4cord-";
+const CACHE: &str = "badges.json";
+/// How often the list is read again while profiles are opened.
+const REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
+/// The `badges.json` layout this build reads.
+const SCHEMA: u32 = 1;
+
+/// One badge as the site lists it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Badge {
+   pub id:          String,
+   pub description: String,
+   /// The icon's name on the site, `[a-z0-9-]`.
+   pub icon:        String,
+   #[serde(default)]
+   pub link:        Option<String>,
+}
+
+impl Badge {
+   fn valid(&self) -> bool {
+      let plain = |text: &str, max: usize| {
+         !text.is_empty()
+            && text.len() <= max
+            && text
+               .bytes()
+               .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+      };
+      plain(&self.id, 48)
+         && plain(&self.icon, 48)
+         && !self.description.trim().is_empty()
+         && self.description.chars().count() <= 120
+         && self
+            .link
+            .as_deref()
+            .is_none_or(|link| link.starts_with("https://") && link.len() <= 300)
+   }
+
+   /// The badge as Discord's profile response lists one.
+   fn to_discord(&self) -> serde_json::Value {
+      let mut badge = serde_json::json!({
+         "id": format!("{ICON_PREFIX}{}", self.id),
+         "description": self.description,
+         "icon": format!("{ICON_PREFIX}{}", self.icon),
+      });
+      if let Some(link) = &self.link {
+         badge["link"] = serde_json::Value::String(link.clone());
+      }
+      badge
+   }
+}
+
+#[derive(serde::Deserialize)]
+struct List {
+   schema: u32,
+   #[serde(default)]
+   users:  HashMap<String, Vec<Badge>>,
+}
+
+static BADGES: Mutex<Option<HashMap<u64, Vec<Badge>>>> = Mutex::new(None);
+static FETCHED: Mutex<Option<Instant>> = Mutex::new(None);
+static LOADING: AtomicBool = AtomicBool::new(false);
+static ICONS_READY: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+   mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where the site serves badge icons, which the icon hook uses in place of
+/// Discord's CDN: an icon then loads from `{base}/badge-icons/{icon}.png`.
+#[must_use]
+pub fn icon_base() -> String {
+   format!("{}/api", crate::community::site())
+}
+
+/// Called by the platform once Discord's badge icons can come from the site.
+pub fn set_icons_ready() {
+   ICONS_READY.store(true, Ordering::Release);
+}
+
+/// Reads the list, keeping only valid users and badges.
+fn parse(body: &[u8]) -> Result<HashMap<u64, Vec<Badge>>, String> {
+   let list = serde_json::from_slice::<List>(body).map_err(|err| format!("badges.json: {err}"))?;
+   if list.schema != SCHEMA {
+      return Err(format!("badges.json schema {} is not {SCHEMA}", list.schema));
+   }
+   Ok(list
+      .users
+      .into_iter()
+      .filter_map(|(user, badges)| {
+         let user = user_id(&user)?;
+         let mut badges = badges.into_iter().filter(Badge::valid).collect::<Vec<_>>();
+         badges.dedup_by(|a, b| a.id == b.id);
+         badges.truncate(8);
+         (!badges.is_empty()).then_some((user, badges))
+      })
+      .collect())
+}
+
+fn user_id(text: &str) -> Option<u64> {
+   ((17..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()))
+      .then(|| text.parse().ok())
+      .flatten()
+}
+
+/// Reads the list from the site in the background, or from the last copy
+/// when the site can't be reached and nothing is loaded yet.
+pub fn refresh() {
+   if LOADING.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   *lock(&FETCHED) = Some(Instant::now());
+   std::thread::spawn(|| {
+      let url = format!("{}/api/badges.json", crate::community::site());
+      let cache = crate::state().map(|state| state.home.join(CACHE));
+      let result = crate::fetch::get(&url)
+         .map_err(|err| err.to_string())
+         .and_then(|body| parse(&body).map(|badges| (badges, body)));
+      match result {
+         Ok((badges, body)) => {
+            if let Some(cache) = &cache
+               && let Err(err) = atomic_file::replace(cache, &body)
+            {
+               log::warn!("badges: saving the cache: {err}");
+            }
+            log::info!("badges: {} users", badges.len());
+            *lock(&BADGES) = Some(badges);
+         },
+         Err(err) => {
+            log::info!("badges: {err}");
+            let mut loaded = lock(&BADGES);
+            if loaded.is_none()
+               && let Some(cache) = &cache
+               && let Ok(body) = std::fs::read(cache)
+            {
+               *loaded = parse(&body).ok();
+            }
+         },
+      }
+      LOADING.store(false, Ordering::Release);
+   });
+}
+
+/// The user whose profile `path` fetches, for `/users/{id}/profile`.
+#[must_use]
+pub fn profile_user(path: &str) -> Option<u64> {
+   let path = path.split('?').next()?;
+   let rest = path.strip_prefix("/users/")?;
+   let (user, tail) = rest.split_once('/')?;
+   (tail == "profile").then(|| user_id(user)).flatten()
+}
+
+/// The user whose badges go into the response to `method path`, if any.
+#[must_use]
+pub fn wanted(method: &str, path: &str) -> Option<u64> {
+   if method != "GET" || !ICONS_READY.load(Ordering::Acquire) {
+      return None;
+   }
+   let user = profile_user(path)?;
+   if lock(&FETCHED).is_none_or(|at| at.elapsed() >= REFRESH_EVERY) {
+      refresh();
+   }
+   lock(&BADGES)
+      .as_ref()
+      .is_some_and(|badges| badges.contains_key(&user))
+      .then_some(user)
+}
+
+/// `body` with `user`'s badges in front of the profile's own. Anything but a
+/// profile object comes back as it was.
+#[must_use]
+pub fn inject(user: u64, body: Vec<u8>) -> Vec<u8> {
+   let Some(ours) = lock(&BADGES).as_ref().and_then(|badges| badges.get(&user).cloned()) else {
+      return body;
+   };
+   add(&ours, body)
+}
+
+fn add(ours: &[Badge], body: Vec<u8>) -> Vec<u8> {
+   let Ok(serde_json::Value::Object(mut profile)) = serde_json::from_slice(&body) else {
+      return body;
+   };
+   if !profile.contains_key("user") {
+      return body;
+   }
+   let theirs = match profile.remove("badges") {
+      Some(serde_json::Value::Array(badges)) => badges,
+      _ => Vec::new(),
+   };
+   let mut badges = ours.iter().map(Badge::to_discord).collect::<Vec<_>>();
+   badges.extend(theirs.into_iter().filter(|badge| {
+      badge
+         .get("id")
+         .and_then(serde_json::Value::as_str)
+         .is_none_or(|id| !id.starts_with(ICON_PREFIX))
+   }));
+   profile.insert("badges".to_owned(), serde_json::Value::Array(badges));
+   serde_json::to_vec(&profile).unwrap_or(body)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn profile_paths_name_their_user() {
+      assert_eq!(
+         profile_user("/users/123456789012345678/profile?with_mutual_guilds=true"),
+         Some(123_456_789_012_345_678)
+      );
+      assert_eq!(profile_user("/users/123456789012345678/profile"), Some(123_456_789_012_345_678));
+      assert_eq!(profile_user("/users/@me/profile"), None);
+      assert_eq!(profile_user("/users/123456789012345678"), None);
+      assert_eq!(profile_user("/users/123456789012345678/profile/extra"), None);
+   }
+
+   #[test]
+   fn the_list_keeps_only_valid_badges() {
+      let body = br#"{"schema":1,"users":{
+         "123456789012345678":[
+            {"id":"dev","description":"4Cord Developer","icon":"dev","link":"https://4cord.com"},
+            {"id":"Bad Id","description":"x","icon":"dev"},
+            {"id":"phish","description":"x","icon":"dev","link":"http://evil.example"}
+         ],
+         "not-a-user":[{"id":"dev","description":"x","icon":"dev"}]
+      }}"#;
+      let badges = parse(body).unwrap();
+      assert_eq!(badges.len(), 1);
+      assert_eq!(badges[&123_456_789_012_345_678].len(), 1);
+      assert!(parse(br#"{"schema":2,"users":{}}"#).is_err());
+   }
+
+   #[test]
+   fn badges_go_in_front_of_discords_own() {
+      let ours = [Badge {
+         id:          "dev".to_owned(),
+         description: "4Cord Geliştiricisi".to_owned(),
+         icon:        "dev".to_owned(),
+         link:        None,
+      }];
+      let body = br#"{"user":{"id":"1"},"badges":[{"id":"hypesquad","description":"H","icon":"abc"}]}"#;
+      let out: serde_json::Value = serde_json::from_slice(&add(&ours, body.to_vec())).unwrap();
+      let badges = out["badges"].as_array().unwrap();
+      assert_eq!(badges.len(), 2);
+      assert_eq!(badges[0]["id"], "4cord-dev");
+      assert_eq!(badges[0]["icon"], "4cord-dev");
+      assert_eq!(badges[1]["id"], "hypesquad");
+      // Run twice, as a cached response might be, it adds nothing more.
+      let again: serde_json::Value =
+         serde_json::from_slice(&add(&ours, serde_json::to_vec(&out).unwrap())).unwrap();
+      assert_eq!(again["badges"].as_array().unwrap().len(), 2);
+      // Errors and other shapes are left alone.
+      assert_eq!(add(&ours, b"{\"message\":\"Unknown User\"}".to_vec()), b"{\"message\":\"Unknown User\"}");
+      assert_eq!(add(&ours, b"not json".to_vec()), b"not json");
+   }
+}

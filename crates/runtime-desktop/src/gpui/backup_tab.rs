@@ -1,5 +1,9 @@
 //! The Backup / Restore tab: FourCord's settings to one JSON file and back.
 
+use phoenix_runtime::i18n::{
+   t,
+   tf,
+};
 use phoenix_ui_desktop::Pick;
 
 use super::{
@@ -16,10 +20,10 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       card,
       b.action_row(
          "fourcord-backup-export",
-         "Ayarları Yedekle",
-         "4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
-          ve özel temaları tek bir JSON dosyasına kaydeder.",
-         "Yedekle",
+         t("Ayarları Yedekle"),
+         t("4Cord ayarlarını, açık/kapalı eklenti listesini, eklenti ayarlarını, tema seçimini \
+          ve özel temaları tek bir JSON dosyasına kaydeder."),
+         t("Yedekle"),
          BtnVariant::Primary,
          BtnSize::Medium,
          Action::ExportBackup,
@@ -30,11 +34,11 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       card,
       b.action_row(
          "fourcord-backup-import",
-         "Yedekten Geri Yükle",
-         "Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; \
+         t("Yedekten Geri Yükle"),
+         t("Daha önce aldığın bir 4Cord yedeğini geri yükler. Önce dosya doğrulanır; \
           bozuksa mevcut ayarlarına dokunulmaz. Mevcut ayarların geri yüklemeden önce \
-          otomatik olarak yedeklenir.",
-         "Geri Yükle",
+          otomatik olarak yedeklenir."),
+         t("Geri Yükle"),
          BtnVariant::Secondary,
          BtnSize::Medium,
          Action::ImportBackup,
@@ -52,7 +56,7 @@ fn home() -> Option<std::path::PathBuf> {
 pub(super) fn export() {
    std::thread::spawn(|| {
       let Some(home) = home() else {
-         phoenix_ui_desktop::toast("4Cord henüz hazır değil, biraz sonra tekrar dene.");
+         phoenix_ui_desktop::toast(t("4Cord henüz hazır değil, biraz sonra tekrar dene."));
          return;
       };
       let text = match crate::backup::export(&home) {
@@ -66,10 +70,10 @@ pub(super) fn export() {
          return;
       };
       match std::fs::write(&path, text) {
-         Ok(()) => phoenix_ui_desktop::toast(&format!("Yedek kaydedildi: {}", path.display())),
+         Ok(()) => phoenix_ui_desktop::toast(&tf("Yedek kaydedildi: {}", &[&path.display()])),
          Err(err) => {
             log::warn!("fourcord backup: write {}: {err}", path.display());
-            phoenix_ui_desktop::toast(&format!("Yedek kaydedilemedi: {err}"));
+            phoenix_ui_desktop::toast(&tf("Yedek kaydedilemedi: {}", &[&err]));
          },
       }
    });
@@ -82,14 +86,14 @@ pub(super) fn import() {
          return;
       };
       let Some(home) = home() else {
-         phoenix_ui_desktop::toast("4Cord henüz hazır değil, biraz sonra tekrar dene.");
+         phoenix_ui_desktop::toast(t("4Cord henüz hazır değil, biraz sonra tekrar dene."));
          return;
       };
       let too_big = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 64 * 1024 * 1024);
       let text = if too_big {
-         Err("Dosya çok büyük, bir 4Cord yedeği olamaz.".to_owned())
+         Err(t("Dosya çok büyük, bir 4Cord yedeği olamaz.").to_owned())
       } else {
-         std::fs::read_to_string(&path).map_err(|err| format!("Dosya okunamadı: {err}"))
+         std::fs::read_to_string(&path).map_err(|err| tf("Dosya okunamadı: {}", &[&err]))
       };
       match text.and_then(|text| crate::backup::restore(&home, &text)) {
          Ok(restored) => {
@@ -98,10 +102,10 @@ pub(super) fn import() {
                crate::config::save_or_report();
             }
             log::info!("fourcord backup: restored {} files from {}", restored.files, path.display());
-            phoenix_ui_desktop::toast(&format!(
+            phoenix_ui_desktop::toast(&tf(
                "{} dosya geri yüklendi. Değişikliklerin geçerli olması için Discord'u yeniden \
                 başlat. Önceki ayarların şuraya yedeklendi: {}",
-               restored.files, restored.saved_to
+               &[&restored.files, &restored.saved_to],
             ));
             crate::modal::force_redraw();
          },

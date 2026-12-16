@@ -10,10 +10,7 @@ use phoenix_runtime::{
       t,
       tf,
    },
-   update::{
-      self,
-      Channel,
-   },
+   update,
 };
 
 use super::{
@@ -21,7 +18,6 @@ use super::{
    BtnSize,
    BtnVariant,
    Builder,
-   ChannelStep,
    RawDiv,
    RELEASE,
 };
@@ -44,38 +40,11 @@ const SUPPORT_LOGO: &str =
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, support_card(b));
-   root = heading(b, root, t("Dil"));
-   root = b.push_div(root, language_card(b));
    root = heading(b, root, t("Geliştirici"));
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, t("Başlangıç"));
    root = b.push_div(root, startup_card(b));
    root
-}
-
-/// The interface language, switched with one button to the other language.
-fn language_card(b: &Builder) -> RawDiv {
-   use phoenix_runtime::i18n::Language;
-
-   let current = phoenix_runtime::i18n::current();
-   let other = match current {
-      Language::Turkish => Language::English,
-      Language::English => Language::Turkish,
-   };
-   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
-   card = b.push_div(
-      card,
-      b.action_row(
-         "fourcord-language",
-         &format!("{} · {}", t("Arayüz Dili"), current.label()),
-         t("4Cord ayarlarının dili. Henüz çevrilmemiş metinler Türkçe görünür."),
-         other.label(),
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         Action::SetLanguage(other),
-      ),
-   );
-   card
 }
 
 /// A banner above every other card, pointing to FourCord's own Discord
@@ -110,21 +79,10 @@ fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
    root
 }
 
-/// Discord's staff switches, FourCord's developer mode, and the runtime
-/// controls.
+/// FourCord's developer mode, its console while that is on, and safe mode.
 fn developer_card(b: &Builder) -> RawDiv {
+   let developer = crate::config::load().developer_mode;
    let mut dev_card = b.card(12.0, 16.0, 8.0, 0.20);
-   dev_card = b.push_div(
-      dev_card,
-      b.switch_row(
-         "fourcord-staff-unlock",
-         t("Yetkili Kilidini Aç (Staff Unlock)"),
-         Some(t("Discord yetkili ayarlarını, deneysel özellikleri ve dahili geliştirici menülerini açar.")),
-         phoenix_runtime::staff_enabled(),
-         Action::ToggleStaff,
-      ),
-   );
-   dev_card = b.push_div(dev_card, b.divider());
    dev_card = b.push_div(
       dev_card,
       b.switch_row(
@@ -134,26 +92,28 @@ fn developer_card(b: &Builder) -> RawDiv {
             "Manifestlerden herhangi bir Windows Discord sürümü yükleme gibi desteklenmeyen \
              seçenekleri açar. Bu mod açıkken destek verilmez.",
          )),
-         crate::config::load().developer_mode,
+         developer,
          Action::ToggleDeveloperMode,
       ),
    );
-   dev_card = b.push_div(dev_card, b.divider());
-   dev_card = b.push_div(
-      dev_card,
-      b.action_row(
-         "fourcord-open-devtools",
-         t("Çalışma Zamanı Konsolu ve Geliştirici Araçları"),
-         &tf(
-            "QuickJS içinde JavaScript çalıştır ve canlı çalışma zamanı kayıtlarını görüntüle ({}).",
-            &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
+   if developer {
+      dev_card = b.push_div(dev_card, b.divider());
+      dev_card = b.push_div(
+         dev_card,
+         b.action_row(
+            "fourcord-open-devtools",
+            t("Çalışma Zamanı Konsolu ve Geliştirici Araçları"),
+            &tf(
+               "QuickJS içinde JavaScript çalıştır ve canlı çalışma zamanı kayıtlarını görüntüle ({}).",
+               &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
+            ),
+            t("Geliştirici Araçlarını Aç"),
+            BtnVariant::Secondary,
+            BtnSize::Medium,
+            Action::OpenDevTools,
          ),
-         t("Geliştirici Araçlarını Aç"),
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         Action::OpenDevTools,
-      ),
-   );
+      );
+   }
    dev_card = b.push_div(dev_card, b.divider());
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
@@ -255,7 +215,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       card,
       b.action_row(
          "fourcord-updates",
-         "4Cord Güncellemeleri",
+         t("4Cord Güncellemeleri"),
          &desc,
          button,
          variant,
@@ -263,13 +223,9 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
          action,
       ),
    );
-   card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
    #[cfg(any(windows, target_os = "linux"))]
    {
-      // A switch to prerelease shows its download under the switch.
-      if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
-         card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
-      }
+      card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
       if crate::config::load().developer_mode {
          card = b.push_div(b.push_div(card, b.divider()), discord_manifest_row(b));
       }
@@ -280,139 +236,6 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
    }
    card = b.push_div(b.push_div(card, b.divider()), server_row(b));
    card
-}
-
-/// The Stable/Prerelease switch. The launcher fetches the chosen channel's
-/// loader when it next starts Discord, and this run keeps the channel it
-/// started with until then, so a switch shows a restart. A switch to
-/// prerelease waits for the Discord build prerelease needs
-/// (`channel_gate`), and the switch stays off meanwhile.
-fn channel_row(b: &Builder) -> RawDiv {
-   use crate::channel_gate::Gate;
-
-   let chosen = crate::config::load().channel;
-   let active = update::channel();
-   let gate = crate::channel_gate::gate();
-   let desc = match (&gate, chosen, active) {
-      (Gate::Checking, ..) => {
-         "Ön sürümün ihtiyaç duyduğu Discord derlemesi kontrol ediliyor...".to_owned()
-      },
-      (_, Channel::Stable, Channel::Stable) => {
-         "Yayınlanmadan önce ön sürüm dalındaki 4Cord derlemelerini al. Sorun çıkarsa \
-          başlatıcıyı --channel stable ile çalıştır."
-            .to_owned()
-      },
-      (_, Channel::Prerelease, Channel::Prerelease) => {
-         format!(
-            "Ön sürüm kanalındasın (derleme {}). Kararlı sürüme dönmek için bunu kapat.",
-            update::VERSION
-         )
-      },
-      _ => {
-         format!(
-            "Discord yeniden başlatılana kadar {} kanalında, ardından {}.",
-            active.label(),
-            chosen.label()
-         )
-      },
-   };
-   let switch = b.switch_row(
-      "fourcord-prerelease",
-      "Ön Sürüm Kanalı (Prerelease)",
-      Some(&desc),
-      chosen == Channel::Prerelease,
-      Action::SetPrerelease,
-   );
-   let mut stack = b.v_stack(8.0);
-   stack = b.push_div(stack, switch);
-   stack = channel_prompt(b, stack, &gate);
-   if chosen == active {
-      return stack;
-   }
-   // A Discord staged for the switch goes in through the launcher's own
-   // restart, which a stale launcher wouldn't do.
-   #[cfg(any(windows, target_os = "linux"))]
-   let restart = if matches!(
-      crate::discord_update::state(),
-      crate::discord_update::State::Ready(_)
-   ) {
-      Action::DiscordUpdate(DiscordStep::Restart)
-   } else {
-      Action::RestartFourCord
-   };
-   #[cfg(not(any(windows, target_os = "linux")))]
-   let restart = Action::RestartFourCord;
-   b.push_div(
-      stack,
-      b.action_row(
-         "fourcord-channel-restart",
-         "Yeniden Başlatma Gerekli",
-         &format!(
-            "Başlatıcı Discord'u tekrar açtığında {} kanalından 4Cord indirecek.",
-            chosen.label()
-         ),
-         "Discord'u Yeniden Başlat",
-         BtnVariant::Primary,
-         BtnSize::Medium,
-         restart,
-      ),
-   )
-}
-
-/// What a switch to prerelease waits on or found, under the switch.
-fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Gate) -> RawDiv {
-   use crate::channel_gate::Gate;
-
-   match gate {
-      Gate::Offer(pin) => {
-         let (title, body) = crate::channel_gate::offer_text(pin);
-         stack = b.push_div(stack, b.text_block(&title, &body));
-         let mut buttons = b.h_row(8.0, false);
-         buttons = b.push_button(
-            buttons,
-            "fourcord-channel-download",
-            "İndir",
-            BtnVariant::Primary,
-            BtnSize::Medium,
-            Action::ChannelStep(ChannelStep::Download),
-         );
-         buttons = b.push_button(
-            buttons,
-            "fourcord-channel-cancel",
-            "İptal",
-            BtnVariant::Secondary,
-            BtnSize::Medium,
-            Action::ChannelStep(ChannelStep::Cancel),
-         );
-         stack = b.push_div(stack, buttons);
-      },
-      #[cfg(any(windows, target_os = "linux"))]
-      Gate::Staging(pin) => {
-         let (line, fraction) =
-            crate::discord_update::describe(&crate::discord_update::state());
-         stack = b.push_div(
-            stack,
-            b.action_row(
-               "fourcord-channel-staging",
-               &format!("Ön sürüm için Discord {} indiriliyor", pin.version),
-               &line,
-               "İptal",
-               BtnVariant::Secondary,
-               BtnSize::Medium,
-               Action::ChannelStep(ChannelStep::Cancel),
-            ),
-         );
-         stack = b.push_div(stack, b.progress_bar(fraction.unwrap_or(0.0)));
-      },
-      Gate::Refused(why) => {
-         stack = b.push_div(stack, b.text_block("Kanal değiştirilmedi", why));
-      },
-      Gate::Note(note) => {
-         stack = b.push_div(stack, b.text_block("Discord", note));
-      },
-      _ => {},
-   }
-   stack
 }
 
 /// Asks for explicit confirmation before enabling FourCord Developer Mode.
@@ -426,20 +249,20 @@ pub(super) fn confirm_developer_mode() {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    "4Cord Geliştirici Modu açılsın mı?".to_owned(),
+      title:    t("4Cord Geliştirici Modu açılsın mı?").to_owned(),
       sections: vec![
          ModalSection::Text {
-            title: Some("Bu mod açıkken destek verilmez".to_owned()),
-            text:  "Geliştirici Modu, manifestlerden doğrulanmamış veya eski Discord sürümleri \
+            title: Some(t("Bu mod açıkken destek verilmez").to_owned()),
+            text:  t("Geliştirici Modu, manifestlerden doğrulanmamış veya eski Discord sürümleri \
                     yüklemek gibi desteklenmeyen araçları açar. Bu şekilde yüklenen sürümler 4Cord \
                     yamalarını bozabilir veya Discord'u çökertebilir.\n\nAyrıca eklentiler klasörüne \
                     koyduğun, onaylanmamış eklenti dosyaları da yüklenir; bunu yalnızca kendi \
                     eklentini denemek için kullan.\n\nGeliştirici Modu açıkken \
-                    destek verilmeyecektir."
+                    destek verilmeyecektir.")
                .to_owned(),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Geliştirici Modunu Aç".to_owned(),
+            label:    t("Geliştirici Modunu Aç").to_owned(),
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -507,10 +330,10 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
             stack,
             b.action_row(
                "fourcord-discord-manifest-loading",
-               "Discord Manifest Sürümleri",
-               "Canlı Discord manifestleri (canary, development, ptb, stable) ve 4Cord'un \
-                sabitlediği sürüm alınıyor...",
-               "Yükleniyor...",
+               t("Discord Manifest Sürümleri"),
+               t("Canlı Discord manifestleri (canary, development, ptb, stable) ve 4Cord'un \
+                sabitlediği sürüm alınıyor..."),
+               t("Yükleniyor..."),
                BtnVariant::Secondary,
                BtnSize::Medium,
                Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -518,9 +341,9 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
          )
       },
       ManifestState::Loaded { catalog, selected } => {
-         let desc = "Geliştirici Modu: Canlı manifestlerden herhangi bir Discord sürümünü seç \
-                     (sürüm düşürme ve kanal değiştirme dahil) veya özel kanal ve sürüm gir.";
-         stack = b.push_div(stack, b.text_block("Discord Manifest Sürümleri", desc));
+         let desc = t("Geliştirici Modu: Canlı manifestlerden herhangi bir Discord sürümünü seç \
+                     (sürüm düşürme ve kanal değiştirme dahil) veya özel kanal ve sürüm gir.");
+         stack = b.push_div(stack, b.text_block(t("Discord Manifest Sürümleri"), desc));
          let actions = discord_manifest_actions(b, !catalog.entries.is_empty(), busy);
          if catalog.entries.is_empty() {
             return b.push_div(stack, actions);
@@ -534,7 +357,7 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
 fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDiv {
    let mut actions = b.h_row(8.0, true);
    if has_entries {
-      let install_label = if busy { "Çalışıyor..." } else { "Yükle" };
+      let install_label = if busy { t("Çalışıyor...") } else { t("Yükle") };
       actions = b.push_button(
          actions,
          "fourcord-discord-manifest-install",
@@ -547,7 +370,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    actions = b.push_button(
       actions,
       "fourcord-discord-manifest-custom",
-      "Özel...",
+      t("Özel..."),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::CustomManifest),
@@ -555,7 +378,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    b.push_button(
       actions,
       "fourcord-discord-manifest-refresh",
-      "Yenile",
+      t("Yenile"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -606,7 +429,7 @@ fn discord_manifest_picker(
       .enumerate()
       .map(|(idx, &label)| (label, idx == chosen))
       .collect();
-   let current_label = names.get(chosen).copied().unwrap_or("Sürüm seç");
+   let current_label = names.get(chosen).copied().unwrap_or(t("Sürüm seç"));
    let (picker, menu) = b.dropdown(current_label, open, &labels, false, |div, at| {
       let action = at.map_or(
          Action::DiscordUpdate(DiscordStep::ToggleManifestMenu),
@@ -628,12 +451,12 @@ fn open_custom_manifest_prompt() {
    use crate::modal::Prompt;
 
    if crate::discord_update::busy() {
-      phoenix_ui_desktop::toast("Zaten bir Discord indirmesi devam ediyor.");
+      phoenix_ui_desktop::toast(t("Zaten bir Discord indirmesi devam ediyor."));
       return;
    }
    let known = crate::discord_update::known_manifests();
    crate::modal::open_prompt(Prompt {
-      title:     "Kanal ve sürüm (ör. canary 2.0.100809 veya development 2.0.1)".to_owned(),
+      title:     t("Kanal ve sürüm (ör. canary 2.0.100809 veya development 2.0.1)").to_owned(),
       on_submit: Arc::new(move |text| {
          match crate::discord_update::parse_custom_manifest(&text, &known) {
             Ok(entry) => crate::discord_update::install_manifest(entry),
@@ -671,6 +494,7 @@ fn discord_row(b: &Builder) -> RawDiv {
       State::Ready(_) => ("Discord'u Yeniden Başlat", BtnVariant::Primary, DiscordStep::Restart),
       State::Failed(_) => ("Tekrar Dene", BtnVariant::Secondary, DiscordStep::Check),
    };
+   let label = t(label);
    let row = b.action_row(
       "fourcord-discord-update",
       "Discord",
@@ -712,8 +536,8 @@ fn server_row(b: &Builder) -> RawDiv {
    b.action_row(
       "fourcord-join-server",
       "4Cord GitHub",
-      "Kaynak kodunu incele, hata bildir ve yeni sürümleri takip et.",
-      "GitHub'ı Aç",
+      t("Kaynak kodunu incele, hata bildir ve yeni sürümleri takip et."),
+      t("GitHub'ı Aç"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::JoinServer,
@@ -724,8 +548,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
    let status = update::status();
    if update::busy() {
       return (
-         status.unwrap_or_else(|| "Güncellemeler denetleniyor...".to_owned()),
-         "Çalışıyor...",
+         status.unwrap_or_else(|| t("Güncellemeler denetleniyor...").to_owned()),
+         t("Çalışıyor..."),
          BtnVariant::Secondary,
          Action::CheckUpdates,
       );
@@ -735,8 +559,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          && crate::update_is_staged(&found)
       {
          return (
-            format!("4Cord {version} hazır. Uygulamak için yeniden başlat."),
-            "4Cord'u Yeniden Başlat",
+            tf("4Cord {} hazır. Uygulamak için yeniden başlat.", &[version]),
+            t("4Cord'u Yeniden Başlat"),
             BtnVariant::Primary,
             Action::RestartFourCord,
          );
@@ -747,12 +571,12 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       {
          return (
             status.unwrap_or_else(|| {
-               format!(
-                  "4Cord {version} yüklendi ancak yeniden başlatma yükleyemedi: {}.",
-                  why.describe()
+               tf(
+                  "4Cord {} yüklendi ancak yeniden başlatma yükleyemedi: {}.",
+                  &[version, &why.describe()],
                )
             }),
-            "Güncellemeleri Uygula",
+            t("Güncellemeleri Uygula"),
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
@@ -762,24 +586,24 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          let desc = found.loader.as_ref().map_or_else(
             || {
                development_note().map_or_else(
-                  || format!("Eklenti güncellemeleri hazır: {plugins}"),
-                  |note| format!("Eklenti güncellemeleri hazır: {plugins} · {note}"),
+                  || tf("Eklenti güncellemeleri hazır: {}", &[&plugins]),
+                  |note| tf("Eklenti güncellemeleri hazır: {} · {}", &[&plugins, &note]),
                )
             },
             |version| {
                let hint = if crate::loader_is_installed(version) {
-                  " (uygulamak için yeniden başlat)"
+                  t(" (uygulamak için yeniden başlat)")
                } else if crate::recovery::installs_loader() {
                   ""
                } else {
-                  " (güncellemek için yeniden başlat)"
+                  t(" (güncellemek için yeniden başlat)")
                };
-               format!("Eklenti güncellemeleri hazır: {plugins} · 4Cord {version} mevcut{hint}")
+               tf("Eklenti güncellemeleri hazır: {} · 4Cord {} mevcut{}", &[&plugins, version, &hint])
             },
          );
          return (
             desc,
-            "Güncellemeleri Uygula",
+            t("Güncellemeleri Uygula"),
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
@@ -787,15 +611,15 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       if let Some(version) = found.loader {
          if crate::recovery::installs_loader() {
             return (
-               status.unwrap_or_else(|| format!("4Cord {version} mevcut.")),
-               "Güncellemeleri Uygula",
+               status.unwrap_or_else(|| tf("4Cord {} mevcut.", &[&version])),
+               t("Güncellemeleri Uygula"),
                BtnVariant::Primary,
                Action::ApplyUpdates,
             );
          }
          return (
-            format!("4Cord {version} mevcut — güncellemek için 4Cord'u yeniden başlat."),
-            "Güncellemeleri Denetle",
+            tf("4Cord {} mevcut — güncellemek için 4Cord'u yeniden başlat.", &[&version]),
+            t("Güncellemeleri Denetle"),
             BtnVariant::Secondary,
             Action::CheckUpdates,
          );
@@ -804,16 +628,11 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
    (
       status.unwrap_or_else(|| {
          development_note().map_or_else(
-            || {
-               format!(
-                  "4Cord {RELEASE} güncel (derleme {}).",
-                  update::VERSION
-               )
-            },
-            |note| format!("{note}. 4Cord {RELEASE} (derleme {}).", update::VERSION),
+            || tf("4Cord {} güncel (derleme {}).", &[&RELEASE, &update::VERSION]),
+            |note| tf("{}. 4Cord {} (derleme {}).", &[&note, &RELEASE, &update::VERSION]),
          )
       }),
-      "Güncellemeleri Denetle",
+      t("Güncellemeleri Denetle"),
       BtnVariant::Secondary,
       Action::CheckUpdates,
    )

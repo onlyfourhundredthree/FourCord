@@ -17,10 +17,10 @@ const BOUNDARY: &str = "fourcord-debug-report-boundary";
 /// network, so it runs off Phoenix's threads.
 pub fn send(channel: &str) {
    match post(channel) {
-      Ok(()) => crate::toast("Hata ayıklama raporu gönderildi"),
+      Ok(()) => crate::toast(crate::i18n::t("Hata ayıklama raporu gönderildi")),
       Err(err) => {
          log::error!("/debug: {err}");
-         crate::toast("Hata ayıklama raporu gönderilemedi");
+         crate::toast(crate::i18n::t("Hata ayıklama raporu gönderilemedi"));
       },
    }
 }

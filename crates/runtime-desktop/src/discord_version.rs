@@ -8,7 +8,13 @@ use std::{
    time::Duration,
 };
 
-use phoenix_runtime::update::Channel;
+use phoenix_runtime::{
+   i18n::{
+      t,
+      tf,
+   },
+   update::Channel,
+};
 
 use crate::{
    discord_pins,
@@ -28,10 +34,12 @@ const WARNING: u32 = 0xFFF0_B232;
 pub fn check() {
    #[cfg(target_os = "linux")]
    record_appimage();
-   // Prerelease asks for its own pin, whatever stable offered before.
-   if crate::channel_gate::on_prerelease() {
-      crate::channel_gate::check_on_start();
-      return;
+   // The prerelease channel is gone; an install left on it goes back to
+   // stable from the next start.
+   if crate::config::load().channel == Channel::Prerelease
+      && let Err(err) = crate::config::save_channel(Channel::Stable)
+   {
+      log::warn!("update channel: moving back to stable: {err}");
    }
    #[cfg(any(windows, target_os = "linux"))]
    if crate::discord_update::offer_on_start() {
@@ -60,16 +68,16 @@ pub fn check() {
    #[cfg(not(any(windows, target_os = "linux")))]
    let installable: Option<discord_pins::Pin> = None;
    let order = compare(&installed, &supported);
-   // A build stable isn't tested with yet may be prerelease's.
-   let prerelease = order == Some(Ordering::Greater)
-      && discord_pins::fetch_for(Channel::Prerelease).is_ok_and(|pins| pins.is_tested(&installed));
-   let (title, advice) = wording(order, prerelease, installable.is_some(), &supported);
+   let (title, advice) = wording(order, installable.is_some(), &supported);
    log::warn!("discord version: running {installed}, supported {supported}");
    if dismissed(&supported) {
       return;
    }
-   let body = format!("Çalışan sürüm {installed}, 4Cord {supported} ile test edildi. {advice}");
-   let actions = actions(prerelease, installable.as_ref(), supported);
+   let body = tf(
+      "Çalışan sürüm {}, 4Cord {} ile test edildi. {}",
+      &[&installed, &supported, &advice],
+   );
+   let actions = actions(installable.as_ref(), supported);
    // Stays until closed, and comes back each start until it is dismissed.
    let notice = Notice {
       source: "4Cord".to_owned(),
@@ -89,83 +97,53 @@ pub fn check() {
 
 /// The banner's title and advice for a Discord `order` against the tested
 /// build `supported`.
-fn wording(
-   order: Option<Ordering>,
-   prerelease: bool,
-   installable: bool,
-   supported: &str,
-) -> (&'static str, String) {
+fn wording(order: Option<Ordering>, installable: bool, supported: &str) -> (&'static str, String) {
    match order {
-      Some(Ordering::Greater) if prerelease => {
-         (
-            "Discord, 4Cord Kararlı'nın desteklediğinden daha yeni",
-            if installable {
-               format!(
-                  "4Cord Ön Sürüm bu derlemeyle test edildi. Ona geçin, ya da Kararlı'da \
-                   kalmak için Discord {supported} sürümünü kurun."
-               )
-            } else {
-               "4Cord Ön Sürüm bu derlemeyle test edildi. Her özelliği açık tutmak için ona \
-                geçin."
-                  .to_owned()
-            },
-         )
-      },
       Some(Ordering::Less) => {
          (
-            "Discord, 4Cord'un desteklediğinden daha eski",
+            t("Discord, 4Cord'un desteklediğinden daha eski"),
             if installable {
-               format!("Güncellemek için Discord {supported} sürümünü kurun.")
+               tf("Güncellemek için Discord {} sürümünü kurun.", &[&supported])
             } else {
-               "Discord'u güncelleyin.".to_owned()
+               t("Discord'u güncelleyin.").to_owned()
             },
          )
       },
       Some(Ordering::Greater) => {
          (
-            "Discord, 4Cord'un desteklediğinden daha yeni",
+            t("Discord, 4Cord'un desteklediğinden daha yeni"),
             if installable {
-               format!(
+               tf(
                   "Bu derlemede bazı özellikler çalışmayabilir. Test edilen sürüme dönmek için \
-                   Discord {supported} sürümünü kurun."
+                   Discord {} sürümünü kurun.",
+                  &[&supported],
                )
             } else {
-               "Bu derlemede bazı özellikler çalışmayabilir.".to_owned()
+               t("Bu derlemede bazı özellikler çalışmayabilir.").to_owned()
             },
          )
       },
       Some(Ordering::Equal) | None => {
          (
-            "Discord, 4Cord'un desteklediği bir derleme değil",
-            "Bazı özellikler çalışmayabilir.".to_owned(),
+            t("Discord, 4Cord'un desteklediği bir derleme değil"),
+            t("Bazı özellikler çalışmayabilir.").to_owned(),
          )
       },
    }
 }
 
-/// Switch to Prerelease when it is tested with this build, Install where
-/// FourCord can put the tested build in place, and Don't show again.
-fn actions(
-   prerelease: bool,
-   installable: Option<&discord_pins::Pin>,
-   supported: String,
-) -> Vec<NoticeAction> {
+/// Install where FourCord can put the tested build in place, and Don't show
+/// again.
+fn actions(installable: Option<&discord_pins::Pin>, supported: String) -> Vec<NoticeAction> {
    let mut actions = Vec::new();
-   if prerelease {
-      actions.push(NoticeAction::new(
-         "Ön Sürüme Geç",
-         true,
-         crate::channel_gate::switch_to_prerelease,
-      ));
-   }
    #[cfg(any(windows, target_os = "linux"))]
    if let Some(pin) = installable.cloned() {
-      let label = format!("{} Kur", pin.version);
-      actions.push(NoticeAction::new(&label, !prerelease, move || install(pin.clone())));
+      let label = tf("{} Kur", &[&pin.version]);
+      actions.push(NoticeAction::new(&label, true, move || install(pin.clone())));
    }
    #[cfg(not(any(windows, target_os = "linux")))]
    let _ = installable;
-   actions.push(NoticeAction::new("Bir daha gösterme", false, move || {
+   actions.push(NoticeAction::new(t("Bir daha gösterme"), false, move || {
       dismiss(&supported);
    }));
    actions
@@ -195,7 +173,7 @@ fn install(pin: discord_pins::Pin) {
    use crate::discord_update;
    crate::discord_prompt::follow();
    if !discord_update::download_distro(discord_update::Distro::replacing(pin)) {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast(t("Zaten bir Discord indirmesi devam ediyor."));
    }
 }
 
@@ -287,7 +265,7 @@ fn notify_if_behind(installed: &str) {
    {
       return;
    }
-   let title = "Discord Phoenix güncellemesi var";
+   let title = t("Discord Phoenix güncellemesi var");
    let body = format!("v{installed} → v{latest}");
    log::info!("discord latest build: {installed} -> {latest}");
    phoenix_ui_desktop::notify(title, Some(&body));
@@ -335,10 +313,11 @@ fn warn_if_unsupported_after_update(installed: &str) {
    if failed == 0 {
       return;
    }
-   let title = "Bu Phoenix sürümü henüz desteklenmiyor";
-   let body = format!(
-      "Discord v{installed} sürümüne güncellendi ve {failed} 4Cord yaması çalışmıyor. \
-       Bu özellikler kapalı kalacak; 4Cord güncellemesini bekleyin."
+   let title = t("Bu Phoenix sürümü henüz desteklenmiyor");
+   let body = tf(
+      "Discord v{} sürümüne güncellendi ve {} 4Cord yaması çalışmıyor. \
+       Bu özellikler kapalı kalacak; 4Cord güncellemesini bekleyin.",
+      &[&installed, &failed],
    );
    log::warn!("discord version: {installed} after an update: {failed} patches failed");
    phoenix_ui_desktop::notify(title, Some(&body));

@@ -463,7 +463,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    if notice.pressable
       && let Some(open) = gpui::build_raw_button(
          &format!("fourcord-notice-{slot}-open"),
-         "Aç",
+         phoenix_runtime::i18n::t("Aç"),
          BtnVariant::Primary,
          BtnSize::Small,
          &raw const BUTTON_VTBL,

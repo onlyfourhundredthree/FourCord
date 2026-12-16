@@ -474,6 +474,8 @@ pub struct InFlight {
    logged:  Option<u64>,
    /// Callers of [`await_response`] it answers.
    awaited: Vec<mpsc::Sender<i32>>,
+   /// The user whose FourCord badges go into this profile response.
+   badges:  Option<u64>,
 }
 
 /// Callers of [`await_response`] whose request has not gone out yet.
@@ -596,7 +598,8 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   let badges = crate::badges::wanted(method, path);
+   (!hooks.is_empty() || !awaited.is_empty() || badges.is_some()).then(|| {
       InFlight {
          method: method.to_owned(),
          path: path.to_owned(),
@@ -604,6 +607,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
          at: Instant::now(),
          logged: None,
          awaited,
+         badges,
       }
    })
 }
@@ -635,6 +639,7 @@ pub fn watch_logged(
          at:      Instant::now(),
          logged:  None,
          awaited: Vec::new(),
+         badges:  None,
       }
    });
    in_flight.logged = Some(id);
@@ -685,6 +690,10 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
    for awaited in &in_flight.awaited {
       let _ = awaited.send(status);
    }
+   let body = match in_flight.badges {
+      Some(user) if status == 200 && !body.is_empty() => crate::badges::inject(user, body),
+      _ => body,
+   };
    if in_flight.hooks.is_empty() || private_edit(&in_flight.path, &body) {
       return (status, body);
    }

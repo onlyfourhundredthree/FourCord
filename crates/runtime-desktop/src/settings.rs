@@ -82,7 +82,10 @@ const MAX_CLOSURE: usize = 0x40;
 
 /// The FourCord category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"FOURCORD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"4Cord Ayarları";
+/// The category's label in the sidebar, in the interface language.
+fn section_text() -> &'static str {
+   phoenix_runtime::i18n::t("4Cord Ayarları")
+}
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -1060,8 +1063,8 @@ fn push_fourcord(push: VecPusher, list: *mut c_void, rows: &Rows) {
          kind:     group.kind,
          key:      SECTION_KEY.as_ptr().cast(),
          key_len:  SECTION_KEY.count_bytes(),
-         text:     SECTION_TEXT.as_ptr().cast(),
-         text_len: SECTION_TEXT.count_bytes(),
+         text:     section_text().as_ptr().cast(),
+         text_len: section_text().len(),
          hash:     0x5355_4E42_4752_4F55,
       };
       // SAFETY: the native constructor fills an entry-sized slot from static
@@ -1213,6 +1216,8 @@ unsafe fn render_section(
    window: *mut c_void,
    cx: *mut c_void,
 ) -> bool {
+   // 4Cord speaks the language Discord shows, which may change while it runs.
+   crate::language::sync();
    let app = if cx.is_null() {
       ptr::null_mut()
    } else {

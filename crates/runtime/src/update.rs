@@ -33,6 +33,10 @@ use crate::{
    ChoiceSpec,
    Notice,
    atomic_file,
+   i18n::{
+      t,
+      tf,
+   },
    permissions::{
       Permission,
       Permissions,
@@ -452,19 +456,20 @@ fn allowed(plugin: &str, adds: &[Permission]) -> bool {
    };
    let reach = adds
       .iter()
-      .map(|permission| format!("{} ({})", permission.label(), permission.summary()))
+      .map(|permission| crate::community::describe(*permission))
       .collect::<Vec<_>>()
       .join(", ");
-   let message = format!(
-      "{plugin} güncellemesi ayrıca {reach} istiyor. Yalnızca {plugin}'e güveniyorsanız izin \
-       verin, aksi halde elinizdeki sürüm çalışmaya devam eder."
+   let message = tf(
+      "{} güncellemesi ayrıca şunları istiyor: {}. Yalnızca {} eklentisine güveniyorsanız izin \
+       verin, aksi halde elinizdeki sürüm çalışmaya devam eder.",
+      &[&plugin, &reach, &plugin],
    );
    let picked = platform.choose(
-      Some(&format!("{plugin} güncellemesine izin verilsin mi?")),
+      Some(&tf("{} güncellemesine izin verilsin mi?", &[&plugin])),
       Some(&message),
       &[
-         ChoiceSpec::new("İzin Ver ve Güncelle", true),
-         ChoiceSpec::new("Şimdi Değil", false),
+         ChoiceSpec::new(t("İzin Ver ve Güncelle"), true),
+         ChoiceSpec::new(t("Şimdi Değil"), false),
       ],
    );
    log::info!("{plugin}'s update asks for {adds:?}: {picked:?}");
@@ -797,9 +802,9 @@ pub fn check_and_notify() {
 /// Checks the site on demand for a user click, updating status and showing a
 /// toast on completion.
 pub fn check_now() {
-   let Some(slot) = begin("Güncellemeler kontrol ediliyor...") else {
+   let Some(slot) = begin(t("Güncellemeler kontrol ediliyor...")) else {
       log::info!("update check: already running");
-      crate::toast("Güncelleme kontrolü zaten sürüyor...");
+      crate::toast(t("Güncelleme kontrolü zaten sürüyor..."));
       return;
    };
    thread::spawn(move || {
@@ -811,23 +816,15 @@ pub fn check_now() {
          Ok(None) => {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
-                  (
-                     format!("4Cord {VERSION} güncel."),
-                     "4Cord güncel",
-                  )
+                  (tf("4Cord {} güncel.", &[&VERSION]), t("4Cord güncel"))
                },
-               |note| {
-                  (
-                     format!("{note}. Eklentiler güncel."),
-                     "Eklentiler güncel",
-                  )
-               },
+               |note| (tf("{}. Eklentiler güncel.", &[&note]), t("Eklentiler güncel")),
             );
             slot.finish(Some(line));
             crate::toast(toast);
          },
          Err(err) => {
-            let msg = format!("Güncelleme kontrolü başarısız: {err}");
+            let msg = tf("Güncelleme kontrolü başarısız: {}", &[&err]);
             slot.finish(Some(msg.clone()));
             crate::toast(&msg);
          },
@@ -840,9 +837,9 @@ pub fn check_now() {
 /// Updates changed plugins over-the-air first (hot-reloading them live), then
 /// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
-   let Some(slot) = begin("Güncellemeler kontrol ediliyor...") else {
+   let Some(slot) = begin(t("Güncellemeler kontrol ediliyor...")) else {
       log::info!("update apply: already running");
-      crate::toast("Güncelleme zaten sürüyor...");
+      crate::toast(t("Güncelleme zaten sürüyor..."));
       return;
    };
    thread::spawn(move || {
@@ -855,7 +852,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("4Cord güncel");
+         crate::toast(t("4Cord güncel"));
          return;
       };
       // The site's plugins are built against its loader and can call API this
@@ -867,10 +864,7 @@ pub fn apply() {
             platform.update_loader(slot, version, &update);
             return;
          }
-         let msg = format!(
-            "4Cord {version} mevcut, {}.",
-            platform.loader_update_hint()
-         );
+         let msg = tf("4Cord {} mevcut, {}.", &[version, &platform.loader_update_hint()]);
          slot.finish(Some(msg.clone()));
          crate::toast(&msg);
          return;
@@ -879,10 +873,7 @@ pub fn apply() {
       let mut failed = Vec::new();
       let mut declined = Vec::new();
       if !update.plugins.is_empty() {
-         slot.step(format!(
-            "{} eklenti güncelleniyor...",
-            update.plugins.len()
-         ));
+         slot.step(tf("{} eklenti güncelleniyor...", &[&update.plugins.len()]));
          for name in &update.plugins {
             let installed = download(name, &update)
                .and_then(|fetched| install_update(name, fetched, |adds| allowed(name, adds)));
@@ -906,15 +897,15 @@ pub fn apply() {
       // The slot is released either way, and the failure keeps its line.
       let mut lines = Vec::new();
       if !failed.is_empty() {
-         let msg = format!("Eklenti güncellemesi başarısız: {}", failed.join("; "));
+         let msg = tf("Eklenti güncellemesi başarısız: {}", &[&failed.join("; ")]);
          log::error!("{msg}");
          crate::toast(&msg);
          lines.push(msg);
       }
       if !declined.is_empty() {
-         lines.push(format!(
+         lines.push(tf(
             "Mevcut {} korundu, Güncelle tekrar sorar",
-            declined.join(", ")
+            &[&declined.join(", ")],
          ));
       }
       slot.finish((!lines.is_empty()).then(|| lines.join(". ")));

@@ -42,7 +42,10 @@ use std::{
 
 use phoenix_runtime::{
    fetch,
-   update::Channel,
+   i18n::{
+      t,
+      tf,
+   },
 };
 use sha2::{
    Digest as _,
@@ -111,15 +114,12 @@ pub struct Distro {
    sha256:      Option<String>,
    pub size:    u64,
    manual:      bool,
-   /// The update channel this build is staged for, which is switched to only
-   /// once it is ready (`channel_gate`).
-   switch:      Option<Channel>,
 }
 
 impl Distro {
-   /// `pin` as a download, staged for switching to `switch` when given.
+   /// `pin` as a download.
    #[must_use]
-   pub fn pinned(pin: discord_pins::Pin, switch: Option<Channel>) -> Self {
+   pub fn pinned(pin: discord_pins::Pin) -> Self {
       Self {
          label: format!("Discord {}", pin.version),
          version: pin.version,
@@ -127,7 +127,6 @@ impl Distro {
          sha256: Some(pin.sha256),
          size: pin.size,
          manual: false,
-         switch,
       }
    }
 
@@ -137,7 +136,7 @@ impl Distro {
    pub fn replacing(pin: discord_pins::Pin) -> Self {
       Self {
          manual: true,
-         ..Self::pinned(pin, None)
+         ..Self::pinned(pin)
       }
    }
 }
@@ -276,7 +275,7 @@ pub fn install_selected_manifest() {
       }
    };
    let Some(entry) = entry else {
-      phoenix_ui_desktop::toast("Seçili bir manifest derlemesi yok.");
+      phoenix_ui_desktop::toast(t("Seçili bir manifest derlemesi yok."));
       return;
    };
    install_manifest(entry);
@@ -401,7 +400,7 @@ fn pinned() -> Result<State, String> {
    if dir.join(&pinned_distro.version).is_dir() {
       return Ok(State::Ready(format!("Discord {}", pinned_distro.version)));
    }
-   Ok(State::Available(Distro::pinned(pinned_distro, None)))
+   Ok(State::Available(Distro::pinned(pinned_distro)))
 }
 
 /// Whether FourCord can download Discord here: on Linux only into a folder
@@ -409,36 +408,6 @@ fn pinned() -> Result<State, String> {
 #[must_use]
 pub fn can_download() -> bool {
    staging().is_ok()
-}
-
-/// Whether `version` is unpacked and waiting for the launcher.
-#[must_use]
-pub fn is_staged(version: &str) -> bool {
-   parts(version).is_some() && staging().is_ok_and(|dir| dir.join(version).is_dir())
-}
-
-/// Removes the pinned builds waiting for the launcher, leaving a developer's
-/// `manual` one, so a channel switched away from doesn't install the build
-/// it needed. Rechecks the row afterwards.
-pub fn discard_staged() {
-   let Ok(dir) = staging() else {
-      return;
-   };
-   for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-      let path = entry.path();
-      if path
-         .file_name()
-         .and_then(|name| name.to_str())
-         .is_some_and(|name| parts(name).is_some())
-      {
-         log::info!("discord update: discarding {}", path.display());
-         let _ = fs::remove_dir_all(&path);
-      }
-   }
-   if !busy() {
-      *lock() = State::Unchecked;
-      phoenix_runtime::refresh_settings();
-   }
 }
 
 /// Downloads and unpacks the build the last check found.
@@ -511,16 +480,8 @@ fn claim(distro: &Distro) -> bool {
 fn run(distro: Distro) -> Result<(), String> {
    let result = stage(&distro);
    let canceled = CANCEL.load(Ordering::Relaxed);
-   if let Some(channel) = distro.switch {
-      crate::channel_gate::staged(channel, &distro.version, &result, canceled);
-   }
    set(match result.clone() {
-      // A switch that couldn't be saved discarded the build.
-      Ok(()) if distro.switch.is_some() && !is_staged(&distro.version) => {
-         pinned().unwrap_or_else(State::Failed)
-      },
       Ok(()) => State::Ready(distro.label),
-      Err(_) if canceled && distro.switch.is_some() => pinned().unwrap_or_else(State::Failed),
       Err(_) if canceled => State::Available(distro),
       Err(err) => {
          log::warn!("discord update: {err}");
@@ -732,7 +693,6 @@ pub fn install_manifest(entry: ManifestEntry) {
             sha256:  entry.sha256,
             size,
             manual:  true,
-            switch:  None,
          };
          set(State::Downloading {
             distro:  distro.clone(),
@@ -765,9 +725,9 @@ fn head_size(url: &str, label: &str) -> Result<u64, String> {
    })
    .map_err(|err| format!("{label} kontrol edilemedi: {err}"))?;
    if !(200..300).contains(&response.status) {
-      return Err(format!(
-         "{label}, Discord'un sunucularında mevcut değil (HTTP {})",
-         response.status
+      return Err(tf(
+         "{}, Discord'un sunucularında mevcut değil (HTTP {})",
+         &[&label, &response.status],
       ));
    }
    let len = response
@@ -775,9 +735,9 @@ fn head_size(url: &str, label: &str) -> Result<u64, String> {
       .iter()
       .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
       .and_then(|(_, value)| value.trim().parse::<u64>().ok())
-      .ok_or_else(|| format!("Discord, {label} için paket boyutu bildirmedi"))?;
+      .ok_or_else(|| tf("Discord, {} için paket boyutu bildirmedi", &[&label]))?;
    if len == 0 || len > MAX_SIZE {
-      return Err(format!("Discord geçersiz bir paket boyutu bildirdi ({len} bayt)"));
+      return Err(tf("Discord geçersiz bir paket boyutu bildirdi ({} bayt)", &[&len]));
    }
    Ok(len)
 }
@@ -821,7 +781,7 @@ pub fn restart() {
    // An older launcher would start Discord without installing it.
    crate::recovery::refresh_launcher();
    if let Err(err) = crate::recovery::restart() {
-      phoenix_ui_desktop::toast(&format!("Discord yeniden başlatılamadı: {err}"));
+      phoenix_ui_desktop::toast(&tf("Discord yeniden başlatılamadı: {}", &[&err]));
    }
 }
 
@@ -838,12 +798,12 @@ pub fn channel_install() -> bool {
 #[cfg(windows)]
 fn staging() -> Result<PathBuf, String> {
    if channel_install() {
-      return Err("Discord'un kendi güncelleyicisi bu kurulumun derlemelerini seçiyor".to_owned());
+      return Err(t("Discord'un kendi güncelleyicisi bu kurulumun derlemelerini seçiyor").to_owned());
    }
    std::env::var_os("LOCALAPPDATA")
       .filter(|dir| !dir.is_empty())
       .map(|dir| PathBuf::from(dir).join("FourCord").join("discord"))
-      .ok_or_else(|| "LOCALAPPDATA tanımsız".to_owned())
+      .ok_or_else(|| t("LOCALAPPDATA tanımsız").to_owned())
 }
 
 /// Beside the folder `scripts/install-discord.sh` made, on its filesystem, so
@@ -944,7 +904,7 @@ fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
    let started = Instant::now();
    while done < distro.size {
       if CANCEL.load(Ordering::Relaxed) {
-         return Err("iptal edildi".to_owned());
+         return Err(t("iptal edildi").to_owned());
       }
       let range = format!("bytes={done}-{}", (done + CHUNK).min(distro.size) - 1);
       let mut tries = 1..=RETRIES;
@@ -960,7 +920,7 @@ fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
       .map_err(|err| format!("Discord'un paketi indirilemedi: {err}"))?;
       let len = chunk.len() as u64;
       if len == 0 || done + len > distro.size {
-         return Err(format!("Discord'un sunucusu {done} konumunda {len} bayt gönderdi"));
+         return Err(tf("Discord'un sunucusu {} konumunda {} bayt gönderdi", &[&done, &len]));
       }
       hash.update(&chunk);
       file.write_all(&chunk).map_err(|err| err.to_string())?;
@@ -975,7 +935,7 @@ fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
    if let Some(expected) = &distro.sha256
       && !hex(&hash.finalize()).eq_ignore_ascii_case(expected)
    {
-      return Err("Discord paketi beklenen SHA-256 özetiyle eşleşmiyor".to_owned());
+      return Err(t("Discord paketi beklenen SHA-256 özetiyle eşleşmiyor").to_owned());
    }
    Ok(())
 }
@@ -983,7 +943,7 @@ fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
 fn unpack(package: &Path, to: &Path) -> Result<(), String> {
    File::open(package)
       .and_then(|file| crate::distro::unpack(file, to))
-      .map_err(|err| format!("Discord paketi açılamadı: {err}"))
+      .map_err(|err| tf("Discord paketi açılamadı: {}", &[&err]))
 }
 
 /// The row's line, and the fraction downloaded while it downloads.
@@ -997,19 +957,20 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "4Cord'un desteklediği Discord sürümü kontrol ediliyor...".to_owned(),
+            t("4Cord'un desteklediği Discord sürümü kontrol ediliyor...").to_owned(),
             None,
          )
       },
-      State::Current if summary.is_empty() => (format!("Discord {installed} güncel."), None),
+      State::Current if summary.is_empty() => (tf("Discord {} güncel.", &[&installed]), None),
       State::Current => (summary, None),
       #[cfg(target_os = "linux")]
       State::Unmanaged => {
          (
-            format!(
-               "{summary} 4Cord, yalnızca `curl -fsSL \
+            tf(
+               "{} 4Cord, yalnızca `curl -fsSL \
                 https://assets.fourcord.tools/plugins/install-discord.sh | sh` ile kurulan \
-                Discord'u günceller. AppImage yerinde güncellenemez."
+                Discord'u günceller. AppImage yerinde güncellenemez.",
+               &[&summary],
             )
             .trim_start()
             .to_owned(),
@@ -1019,9 +980,10 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       #[cfg(windows)]
       State::ChannelInstall => {
          (
-            format!(
-               "{summary} Bu kurulumun sürümlerini Discord'un kendi güncelleyicisi seçer; bu yüzden \
-                4Cord test ettiği sürümde tutamaz."
+            tf(
+               "{} Bu kurulumun sürümlerini Discord'un kendi güncelleyicisi seçer; bu yüzden \
+                4Cord test ettiği sürümde tutamaz.",
+               &[&summary],
             )
                .trim_start()
                .to_owned(),
@@ -1030,10 +992,9 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       },
       State::Available(distro) => {
          (
-            format!(
-               "{summary} Discord {} indirmeye hazır ({:.0} MB).",
-               distro.version,
-               mb(distro.size)
+            tf(
+               "{} Discord {} indirmeye hazır ({} MB).",
+               &[&summary, &distro.version, &format!("{:.0}", mb(distro.size))],
             )
             .trim_start()
             .to_owned(),
@@ -1049,29 +1010,31 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
          #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
          let fraction = (mb(*done) / mb(distro.size).max(f64::EPSILON)) as f32;
          (
-            format!(
-               "{} indiriliyor: {:.1} / {:.1} MB ({:.1} MB/sn)",
-               distro.label,
-               mb(*done),
-               mb(distro.size),
-               mb(*done) / secs
+            tf(
+               "{} indiriliyor: {} / {} MB ({} MB/sn)",
+               &[
+                  &distro.label,
+                  &format!("{:.1}", mb(*done)),
+                  &format!("{:.1}", mb(distro.size)),
+                  &format!("{:.1}", mb(*done) / secs),
+               ],
             ),
             Some(fraction),
          )
       },
       State::Unpacking(distro) => {
          (
-            format!("Doğrulandı. {} paketi açılıyor...", distro.label),
+            tf("Doğrulandı. {} paketi açılıyor...", &[&distro.label]),
             Some(1.0),
          )
       },
       State::Ready(label) => {
          (
-            format!("{label} indirildi. Kurmak için Discord'u yeniden başlat."),
+            tf("{} indirildi. Kurmak için Discord'u yeniden başlat.", &[label]),
             None,
          )
       },
-      State::Failed(err) => (format!("Discord güncellemesi başarısız: {err}"), None),
+      State::Failed(err) => (tf("Discord güncellemesi başarısız: {}", &[err]), None),
    }
 }
 

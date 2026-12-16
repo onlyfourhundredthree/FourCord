@@ -14,6 +14,10 @@ use std::{
 use phoenix_runtime::{
    Chosen,
    Control,
+   i18n::{
+      t,
+      tf,
+   },
 };
 
 use super::{
@@ -118,11 +122,11 @@ fn page(name: &str) -> Option<PageModalSpec> {
    if let Some(desc) = &plugin.header.description {
       sections.push(ModalSection::Text {
          title: None,
-         text:  desc.clone(),
+         text:  t(desc).to_owned(),
       });
    }
    sections.push(ModalSection::Text {
-      title: Some("Hakkında".to_owned()),
+      title: Some(t("Hakkında").to_owned()),
       text:  about(&plugin),
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
@@ -138,8 +142,8 @@ fn page(name: &str) -> Option<PageModalSpec> {
       }
    } else {
       sections.push(ModalSection::Text {
-         title: Some("Ayarlar".to_owned()),
-         text:  "Ayarları değiştirmek için eklentiyi etkinleştir.".to_owned(),
+         title: Some(t("Ayarlar").to_owned()),
+         text:  t("Ayarları değiştirmek için eklentiyi etkinleştir.").to_owned(),
       });
    }
    Some(PageModalSpec {
@@ -151,32 +155,39 @@ fn page(name: &str) -> Option<PageModalSpec> {
 /// What the plugin is, reaches, supports on desktop, and last failed with.
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    let mut about = Vec::new();
-   match (&plugin.header.version, &plugin.header.author) {
-      (Some(version), Some(author)) => about.push(format!("v{version} · Geliştirici: {author}")),
+   // An author who is a Discord id shows by name once the site has told us
+   // it, and as the id until then.
+   let author = plugin.header.author.as_ref().map(|author| {
+      phoenix_runtime::authors::user_id(author)
+         .and_then(phoenix_runtime::authors::get)
+         .map_or_else(|| author.clone(), |found| found.name)
+   });
+   match (&plugin.header.version, &author) {
+      (Some(version), Some(author)) => about.push(tf("v{} · Geliştirici: {}", &[version, author])),
       (Some(version), None) => about.push(format!("v{version}")),
-      (None, Some(author)) => about.push(format!("Geliştirici: {author}")),
+      (None, Some(author)) => about.push(tf("Geliştirici: {}", &[author])),
       (None, None) => {},
    }
    if plugin.permissions.is_empty() {
-      about.push("İzin gerekmiyor".to_owned());
+      about.push(t("İzin gerekmiyor").to_owned());
    } else {
       let labels = plugin
          .permissions
          .iter()
-         .map(|permission| permission.label());
-      about.push(format!("Erişim izinleri: {}", labels.collect::<Vec<_>>().join(", ")));
+         .map(|permission| phoenix_runtime::community::describe(*permission));
+      about.push(tf("Erişim izinleri: {}", &[&labels.collect::<Vec<_>>().join(", ")]));
    }
    match DesktopCompat::of(&plugin.name, &plugin.header.platform) {
       DesktopCompat::Full => {},
-      DesktopCompat::Partial => about.push("Kısmi masaüstü desteği".to_owned()),
-      DesktopCompat::Unsupported => about.push("Bu platformda desteklenmiyor".to_owned()),
+      DesktopCompat::Partial => about.push(t("Kısmi masaüstü desteği").to_owned()),
+      DesktopCompat::Unsupported => about.push(t("Bu platformda desteklenmiyor").to_owned()),
    }
    let broken = crate::holds::missing(&plugin.name);
    if plugin.state.is_on() && !broken.is_empty() {
-      about.push(format!("Bu Discord sürümünde çalışmıyor: {}", broken.join(", ")));
+      about.push(tf("Bu Discord sürümünde çalışmıyor: {}", &[&broken.join(", ")]));
    }
    if let Some(err) = plugin.state.error() {
-      about.push(format!("Hata: {err}"));
+      about.push(tf("Hata: {}", &[&err]));
    }
    about.join("\n")
 }
@@ -187,7 +198,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    // A wasm plugin has no JS source to edit.
    if !phoenix_runtime::runs_wasm(&plugin.name) {
       let owned = plugin.name.clone();
-      actions.push(page_button("Kodu Düzenle", false, move || {
+      actions.push(page_button(t("Kodu Düzenle"), false, move || {
          // Edit Code does not touch the GPUI window or app context.
          run(
             Action::EditPluginCode(owned.clone()),
@@ -198,7 +209,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    }
    if plugin.state.is_on() && plugin.installed {
       let owned = plugin.name.clone();
-      actions.push(page_button("Yeniden Yükle", false, move || {
+      actions.push(page_button(t("Yeniden Yükle"), false, move || {
          phoenix_runtime::reload(&owned);
          refresh(&owned);
       }));
@@ -206,7 +217,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    if !plugin.state.is_on() && plugin.installed {
       let owned = plugin.name.clone();
       actions.push(ModalButton {
-         label:    "Kaldır".to_owned(),
+         label:    t("Kaldır").to_owned(),
          danger:   true,
          primary:  false,
          on_press: Arc::new(move || {
@@ -308,7 +319,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       // A secret is never drawn, so it is typed into the editor, which starts
       // empty.
       Control::Secret(value) => {
-         let shown = if value.is_empty() { "ayarlanmadı" } else { "ayarlı" };
+         let shown = if value.is_empty() { t("ayarlanmadı") } else { t("ayarlı") };
          let reopen = plugin.clone();
          let field = SettingField {
             plugin,
@@ -320,7 +331,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
          };
          ModalSection::Buttons {
             title:   title(Some(shown)),
-            buttons: vec![page_button("Düzenle", false, move || {
+            buttons: vec![page_button(t("Düzenle"), false, move || {
                crate::modal::open_setting_editor(field.clone());
             })],
          }
@@ -428,10 +439,10 @@ fn select_section(
       .collect();
    let shown = match (picked, labels.as_slice()) {
       (Picked::One(chosen), []) => chosen.to_owned(),
-      (Picked::Many(_), []) => "Hiçbiri".to_owned(),
+      (Picked::Many(_), []) => t("Hiçbiri").to_owned(),
       (_, [one]) => (*one).to_owned(),
       (_, [first, second]) => format!("{first}, {second}"),
-      (_, [first, rest @ ..]) => format!("{first} ve {} daha", rest.len()),
+      (_, [first, rest @ ..]) => tf("{} ve {} daha", &[first, &rest.len()]),
    };
    let many = matches!(picked, Picked::Many(_));
    let options = options

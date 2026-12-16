@@ -41,7 +41,10 @@ use sha2::{
    Sha256,
 };
 
-use crate::loaders::Package;
+use crate::{
+   loaders::Package,
+   windows::tr,
+};
 
 /// Discord's manifest arch for this launcher.
 const ARCH: &str = if cfg!(target_arch = "aarch64") {
@@ -124,7 +127,7 @@ pub fn builds(pins: Option<&str>, platform: &str) -> misstep::Result<Vec<Build>>
       && latest.iter().all(Option::is_none)
       && let Some(err) = first_error
    {
-      return Err(err.context(NETWORK_HELP));
+      return Err(err.context(network_help()));
    }
    let latest: [Option<Package>; 4] = latest.try_into().unwrap_or([None, None, None, None]);
    let found = pinned
@@ -154,19 +157,34 @@ pub const MANIFEST: &str = "https://discord.com/api/updates/distributions/phoeni
 
 /// The newest build `manifest` (a [`MANIFEST`]-style URL) lists on Discord
 /// `channel` (`stable`, `ptb`, `canary`, `development`) for this computer.
-/// An error says whether Discord couldn't be reached (with [`NETWORK_HELP`])
+/// An error says whether Discord couldn't be reached (with [`network_help`])
 /// or answered with something unreadable.
 pub fn latest_package(manifest: &str, channel: &str) -> misstep::Result<Package> {
    let url = format!("{manifest}?channel={channel}&platform=win&arch={ARCH}");
    let text = crate::http::text(&url, Duration::from_secs(10))
-      .map_err(|err| err.context(NETWORK_HELP))?;
-   crate::loaders::latest(&text)
-      .ok_or_else(|| misstep::report!("Discord, {channel} kanalı için beklenmeyen bir yanıt verdi."))
+      .map_err(|err| err.context(network_help()))?;
+   crate::loaders::latest(&text).ok_or_else(|| {
+      misstep::report!(
+         "{}",
+         trf!(
+            "Discord, {channel} kanalı için beklenmeyen bir yanıt verdi.",
+            "Discord gave an unexpected answer for the {channel} channel."
+         )
+      )
+   })
 }
 
 /// What to tell someone whose connection to Discord is blocked, as it is in
 /// Turkey: app-based tunnels only carry the programs they list.
-pub const NETWORK_HELP: &str = "Discord sunucularına (discord.com) bağlanılamadı. Türkiye'deki erişim engeli nedeniyle SplitWire, WireSock, GoodbyeDPI gibi bir araç kullanıyorsanız FourCord.exe'yi de izin verilen uygulamalara ekleyin.";
+pub fn network_help() -> &'static str {
+   tr(
+      "Discord sunucularına (discord.com) bağlanılamadı. Türkiye'deki erişim engeli nedeniyle \
+       SplitWire, WireSock, GoodbyeDPI gibi bir araç kullanıyorsanız FourCord.exe'yi de izin \
+       verilen uygulamalara ekleyin.",
+      "Couldn't reach Discord's servers (discord.com). If you use a tool like SplitWire, \
+       WireSock or GoodbyeDPI to get around a block, add FourCord.exe to its allowed apps too.",
+   )
+}
 
 /// Whether `package` is Discord's own, for this computer, with a SHA-256 to
 /// check it by.
@@ -181,17 +199,24 @@ pub fn usable(package: &Package) -> bool {
 /// holding Discord.
 pub fn stage(package: &Package, work: &Path, progress: &Progress) -> misstep::Result<PathBuf> {
    let _ = fs::remove_dir_all(work);
-   fs::create_dir_all(work).with_context(|| format!("{} oluşturulamadı", work.display()))?;
+   fs::create_dir_all(work)
+      .with_context(|| trf!("{} oluşturulamadı", "Couldn't create {}", work.display()))?;
    let file = work.join("full.distro");
    download(package, &file, progress)?;
-   progress.show(format!("Discord {} paketi açılıyor...", package.version), 1000);
+   progress.show(
+      trf!("Discord {} paketi açılıyor...", "Unpacking Discord {}...", package.version),
+      1000,
+   );
    let app = work.join("app");
    let unpacked = File::open(&file)
       .and_then(|file| crate::distro::unpack(Cancelable(file, &progress.cancel), &app));
    let _ = fs::remove_file(&file);
-   unpacked.context("Discord paketi açılamadı")?;
+   unpacked.context(tr("Discord paketi açılamadı", "Couldn't unpack the Discord package"))?;
    if crate::discord::phoenix(&app).is_none() {
-      misstep::bail!("Discord paketinde Discord Phoenix yok");
+      misstep::bail!(
+         "{}",
+         tr("Discord paketinde Discord Phoenix yok", "The Discord package has no Discord Phoenix")
+      );
    }
    Ok(app)
 }
@@ -215,7 +240,9 @@ pub fn replace(staged: &Path, app: &Path, aside: &Path) -> io::Result<()> {
 /// Downloads `package` to `to` in ranges, each within one response's cap,
 /// and checks its size and SHA-256.
 fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Result<()> {
-   let mut file = BufWriter::new(File::create(to).context("indirme dosyası oluşturulamadı")?);
+   let mut file = BufWriter::new(
+      File::create(to).context(tr("indirme dosyası oluşturulamadı", "couldn't create the download file"))?,
+   );
    let mut hash = Sha256::new();
    let mut chunk = Vec::new();
    let mut done = 0;
@@ -227,7 +254,7 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          chunk.clear();
          let got = crate::http::range(&package.url, done, end, Duration::from_secs(60), |bytes| {
             if progress.canceled() {
-               misstep::bail!("iptal edildi");
+               misstep::bail!("{}", tr("iptal edildi", "canceled"));
             }
             chunk.extend_from_slice(bytes);
             Ok(())
@@ -245,19 +272,34 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          || size > crate::distro::MAX_SIZE
          || package.size.is_some_and(|want| want != size)
       {
-         misstep::bail!("Discord'un sunucusu paketin {size} bayt olduğunu söylüyor");
+         misstep::bail!(
+            "{}",
+            trf!(
+               "Discord'un sunucusu paketin {size} bayt olduğunu söylüyor",
+               "Discord's server says the package is {size} bytes"
+            )
+         );
       }
       total = Some(size);
       let want = end.min(size - 1) + 1 - done;
       if chunk.len() as u64 != want {
-         misstep::bail!("Discord'un sunucusu {done} konumunda {} bayt gönderdi", chunk.len());
+         misstep::bail!(
+            "{}",
+            trf!(
+               "Discord'un sunucusu {done} konumunda {} bayt gönderdi",
+               "Discord's server sent {} bytes at {done}",
+               chunk.len()
+            )
+         );
       }
       hash.update(&chunk);
-      file.write_all(&chunk).context("indirme dosyasına yazılamadı")?;
+      file.write_all(&chunk)
+         .context(tr("indirme dosyasına yazılamadı", "couldn't write the download file"))?;
       done += want;
       progress.show(
-         format!(
+         trf!(
             "Discord {} indiriliyor: {} / {} MB",
+            "Downloading Discord {}: {} / {} MB",
             package.version,
             done >> 20,
             size >> 20
@@ -265,9 +307,16 @@ fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Resul
          u32::try_from(done * 1000 / size).unwrap_or(1000),
       );
    }
-   file.flush().context("indirme dosyasına yazılamadı")?;
+   file.flush()
+      .context(tr("indirme dosyasına yazılamadı", "couldn't write the download file"))?;
    if !crate::distro::hex(&hash.finalize()).eq_ignore_ascii_case(&package.sha256) {
-      misstep::bail!("Discord paketi kendi SHA-256 değeriyle eşleşmiyor");
+      misstep::bail!(
+         "{}",
+         tr(
+            "Discord paketi kendi SHA-256 değeriyle eşleşmiyor",
+            "The Discord package doesn't match its own SHA-256"
+         )
+      );
    }
    Ok(())
 }

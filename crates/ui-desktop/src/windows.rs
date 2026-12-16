@@ -447,7 +447,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "4Cord — Geliştirici Araçları için Tıkla");
+   fill_wide(&mut nid.sz_tip, crate::localize("4Cord — Geliştirici Araçları için Tıkla"));
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -641,12 +641,15 @@ unsafe extern "system" fn tray_wnd_proc(
                unsafe {
                   let menu = CreatePopupMenu();
                   if !menu.is_null() {
-                     let devtools_lbl = wide("Geliştirici Araçlarını Aç\tCtrl+Shift+X");
-                     let reload_lbl = wide("Tüm Eklentileri Yenile");
-                     let update_lbl = wide("Güncellemeleri Denetle");
-                     let copy_lbl = wide("Geliştirici URL'sini Kopyala");
-                     let folder_lbl = wide("Eklentiler Klasörünü Aç");
-                     let safe_lbl = wide("Eklentisiz Yeniden Başlat");
+                     let devtools_lbl = wide(&format!(
+                        "{}\tCtrl+Shift+X",
+                        crate::localize("Geliştirici Araçlarını Aç")
+                     ));
+                     let reload_lbl = wide(crate::localize("Tüm Eklentileri Yenile"));
+                     let update_lbl = wide(crate::localize("Güncellemeleri Denetle"));
+                     let copy_lbl = wide(crate::localize("Geliştirici URL'sini Kopyala"));
+                     let folder_lbl = wide(crate::localize("Eklentiler Klasörünü Aç"));
+                     let safe_lbl = wide(crate::localize("Eklentisiz Yeniden Başlat"));
 
                      AppendMenuW(menu, MF_STRING, ID_OPEN_DEVTOOLS, devtools_lbl.as_ptr());
                      AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
@@ -824,13 +827,13 @@ fn file_dialog(pick: &Pick, save: Option<&str>) -> Option<PathBuf> {
    let patterns = pick.patterns();
    let filter: Vec<u16> = format!(
       "{} ({})\0{}\0All Files (*.*)\0*.*\0\0",
-      pick.label,
+      crate::localize(pick.label),
       patterns.join(", "),
       patterns.join(";"),
    )
    .encode_utf16()
    .collect();
-   let title = wide(pick.title);
+   let title = wide(crate::localize(pick.title));
    let def_ext = wide(pick.extensions.first().copied().unwrap_or_default());
    #[expect(
       clippy::cast_possible_truncation,
@@ -1238,7 +1241,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "4Cord başlatıcısı kurulu değil".to_owned(),
+         message: crate::localize("4Cord başlatıcısı kurulu değil").to_owned(),
       }
    })
 }

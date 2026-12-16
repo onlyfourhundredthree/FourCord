@@ -1068,6 +1068,11 @@ fn api<'js>(
          crate::account::current_user().map(|id| id.to_string())
       })?,
    )?;
+   // The interface language, "tr" or "en", for plugins that draw text in both.
+   api.set(
+      "language",
+      Function::new(ctx.clone(), || crate::i18n::current().code()),
+   )?;
    if permissions.allows(Permission::Gateway) {
       api.set("stores", stores_object(ctx, plugin)?)?;
    }
@@ -1202,7 +1207,10 @@ pub fn load_plugins(
       Err(err) if err.kind() == ErrorKind::NotFound => Choices::default(),
       Err(err) => return Err(io_error(&choices_path)(err)),
    };
-   crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
+   // The staff unlock left the settings, so a saved "on" from before is
+   // ignored and the hook keeps Discord's staff bit cleared.
+   let _ = choices.staff;
+   crate::STAFF.store(false, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
    if let Some(platform) = crate::platform() {
       platform.staff(&state.image);

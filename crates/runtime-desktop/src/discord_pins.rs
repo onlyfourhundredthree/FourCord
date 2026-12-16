@@ -13,7 +13,13 @@ use std::{
    },
 };
 
-use phoenix_runtime::update::Channel;
+use phoenix_runtime::{
+   i18n::{
+      t,
+      tf,
+   },
+   update::Channel,
+};
 
 /// This OS's key in `distros`.
 pub const KEY: &str = match (
@@ -62,19 +68,6 @@ pub struct Pin {
    /// The build this pin replaced, still tested.
    #[serde(default)]
    pub previous: Option<Previous>,
-}
-
-impl Pin {
-   /// The package's size in MB, for showing.
-   #[must_use]
-   pub fn mb(&self) -> f64 {
-      #[expect(
-         clippy::cast_precision_loss,
-         reason = "a few hundred MB, shown rounded"
-      )]
-      let bytes = self.size as f64;
-      bytes / 1_048_576.0
-   }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -135,28 +128,30 @@ impl Pins {
       let tested = self.tested();
       let Some((first, rest)) = tested.split_first() else {
          return installed.map_or_else(String::new, |installed| {
-            format!("Discord {installed} kurulu.")
+            tf("Discord {} kurulu.", &[&installed])
          });
       };
       let list = if rest.is_empty() {
          (*first).to_owned()
       } else {
-         format!("{first} ve {}", rest.join(" ve "))
+         let and = t(" ve ");
+         format!("{first}{and}{}", rest.join(and))
       };
       match installed {
          Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} kurulu ve 4Cord {FOURCORD} bu sürümle test edilmiştir.")
+            tf("Discord {} kurulu ve 4Cord {} bu sürümle test edilmiştir.", &[&installed, &FOURCORD])
          },
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" 4Cord bunun üzerinde {} yükleyicisini çalıştırıyor.", kept.release)
+               tf(" 4Cord bunun üzerinde {} yükleyicisini çalıştırıyor.", &[&kept.release])
             });
-            format!(
-               "Discord {installed} kurulu. 4Cord {FOURCORD}, {list} ile test edilmiştir; bu \
-                nedenle bazı özellikler kapalı olabilir.{kept}"
+            tf(
+               "Discord {} kurulu. 4Cord {}, {} ile test edilmiştir; bu \
+                nedenle bazı özellikler kapalı olabilir.{}",
+               &[&installed, &FOURCORD, &list, &kept],
             )
          },
-         None => format!("4Cord {FOURCORD}, Discord {list} ile test edilmiştir."),
+         None => tf("4Cord {}, Discord {} ile test edilmiştir.", &[&FOURCORD, &list]),
       }
    }
 }

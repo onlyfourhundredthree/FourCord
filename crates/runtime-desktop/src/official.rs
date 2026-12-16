@@ -60,11 +60,11 @@ fn announce(
       Ok(installed) => {
          log::info!("fourcord: installed {installed}");
          phoenix_runtime::set_enabled(id, true);
-         phoenix_ui_desktop::toast(&format!("{name} açıldı"));
+         phoenix_ui_desktop::toast(&phoenix_runtime::i18n::tf("{} açıldı", &[&name]));
       },
       Err(err) => {
          log::warn!("fourcord: install {id}: {err}");
-         phoenix_ui_desktop::toast(&format!("{name} açılamadı: {err}"));
+         phoenix_ui_desktop::toast(&phoenix_runtime::i18n::tf("{} açılamadı: {}", &[&name, &err]));
       },
    }
    crate::settings::refresh();

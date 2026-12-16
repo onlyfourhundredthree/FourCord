@@ -634,12 +634,8 @@ enum Action {
    SetFilter(PluginFilter),
    ToggleFilterMenu,
    OpenPlugin(String),
-   ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
-   /// The Prerelease Channel switch, which `channel_gate` may hold back.
-   SetPrerelease,
-   ChannelStep(ChannelStep),
    ReloadAll,
    SetAllPlugins(bool),
    OpenDevTools,
@@ -653,6 +649,8 @@ enum Action {
    DiscordUpdate(DiscordStep),
    /// Fetches the maintainers' approved community list again.
    RefreshCommunity,
+   /// Opens a web page, like a community plugin author's Discord profile.
+   OpenLink(String),
    /// Developer mode's plugins folder button.
    OpenPluginsFolder,
    /// "+ Yeni Eklenti Oluştur": starts a draft plugin.
@@ -660,8 +658,6 @@ enum Action {
    /// Sends a draft to the site's review queue.
    SubmitDraft(String),
    DeleteDraft(String),
-   /// The General tab's language button.
-   SetLanguage(phoenix_runtime::i18n::Language),
    TogglePlugin(String),
    EditPluginCode(String),
    UninstallPlugin(String),
@@ -678,13 +674,6 @@ enum Action {
    ImportBackup,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
-}
-
-/// What the channel switch's prompt buttons do.
-#[derive(Clone, Copy)]
-enum ChannelStep {
-   Download,
-   Cancel,
 }
 
 /// What the Discord row's button does.
@@ -738,7 +727,6 @@ unsafe fn switch_callback(
          return;
       };
       match action {
-         Action::ToggleStaff => phoenix_runtime::set_staff_enabled(on),
          Action::ToggleDeveloperMode => {
             if on {
                general::confirm_developer_mode();
@@ -755,16 +743,6 @@ unsafe fn switch_callback(
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
-            // The channel switch shows a restart row once it differs.
-            crate::settings::refresh();
-         },
-         Action::SetPrerelease => {
-            crate::channel_gate::request(if on {
-               phoenix_runtime::update::Channel::Prerelease
-            } else {
-               phoenix_runtime::update::Channel::Stable
-            });
-            // Redrawn either way, so a held-back switch shows off again.
             crate::settings::refresh();
          },
          Action::TogglePlugin(name) => crate::official::set_enabled(&name, on),
@@ -839,17 +817,19 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
-         Action::RefreshCommunity => phoenix_runtime::community::refresh(),
+         Action::RefreshCommunity => {
+            phoenix_runtime::community::refresh();
+            phoenix_runtime::drafts::refresh_reviews();
+         },
+         Action::OpenLink(url) => {
+            if let Err(err) = phoenix_ui_desktop::open_url(&url) {
+               log::warn!("fourcord: open {url}: {err}");
+            }
+         },
          Action::OpenPluginsFolder => plugins::open_folder(),
          Action::NewDraft => crate::drafts::create(),
          Action::SubmitDraft(id) => crate::drafts::submit(id),
          Action::DeleteDraft(id) => crate::drafts::delete(id),
-         Action::SetLanguage(language) => {
-            phoenix_runtime::i18n::set(language);
-            crate::config::update(|config| config.language = language);
-            std::thread::spawn(crate::config::save_or_report);
-            crate::settings::refresh();
-         },
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
@@ -861,8 +841,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                log::warn!("fourcord: open support invite: {err}");
             }
          },
-         Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
-         Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartFourCord => crate::restart_after_update(),
@@ -874,7 +852,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::DiscordUpdate(step) => general::run_discord_step(step),
          Action::EditPluginCode(name) => {
             let Some(source) = phoenix_runtime::source(&name) else {
-               phoenix_ui_desktop::toast(&format!("{name} kaynağı okunamadı"));
+               phoenix_ui_desktop::toast(&phoenix_runtime::i18n::tf(
+                  "{} kaynağı okunamadı",
+                  &[&name],
+               ));
                return;
             };
             crate::modal::open_code_editor(name, source);

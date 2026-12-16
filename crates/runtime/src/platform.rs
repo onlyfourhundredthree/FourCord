@@ -913,7 +913,7 @@ pub trait Platform: Sync {
    /// How the user gets a newer loader when [`Self::loader_updates`] is
    /// [`LoaderUpdates::ByHand`].
    fn loader_update_hint(&self) -> &'static str {
-      "restart 4Cord to update"
+      crate::i18n::t("güncellemek için 4Cord'u yeniden başlat")
    }
 
    /// Installs the site's loader `version`, with `update`'s plugins, and

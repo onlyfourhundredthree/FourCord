@@ -1068,6 +1068,8 @@ declare namespace Phoenix {
     onAccountSwitch(handler: (userId: string) => void): void;
     /// The signed-in account in front, or null before Phoenix has one.
     currentUserId(): string | null;
+    /// The interface language FourCord shows, for plugins that show text in both.
+    language(): "tr" | "en";
     /// Reaches any host with `http`, and throws without it.
     fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
     /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.

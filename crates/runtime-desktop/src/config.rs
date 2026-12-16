@@ -10,10 +10,7 @@ use std::{
    },
 };
 
-use phoenix_runtime::{
-   i18n::Language,
-   update::Channel,
-};
+use phoenix_runtime::update::Channel;
 use phoenix_ui_desktop::Autostart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +35,6 @@ pub struct LauncherConfig {
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
-   /// The language 4Cord's settings show in.
-   pub language:           Language,
 }
 
 impl Default for LauncherConfig {
@@ -54,7 +49,6 @@ impl Default for LauncherConfig {
          patch_build_expiry: true,
          developer_mode:     false,
          channel:            Channel::Stable,
-         language:           Language::Turkish,
       }
    }
 }
@@ -70,10 +64,6 @@ impl LauncherConfig {
          };
          if key.trim() == "channel" {
             config.channel = Channel::parse(value).unwrap_or_default();
-            continue;
-         }
-         if key.trim() == "language" {
-            config.language = Language::parse(value).unwrap_or_default();
             continue;
          }
          let value = match value.trim() {
@@ -107,8 +97,6 @@ impl LauncherConfig {
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
-      text.push_str("\nlanguage=");
-      text.push_str(self.language.code());
       text.push('\n');
       text
    }
@@ -210,7 +198,10 @@ pub fn save_channel(channel: Channel) -> Result<(), String> {
 pub fn save_or_report() {
    if let Err(err) = save() {
       log::warn!("launcher.conf: {err}");
-      phoenix_ui_desktop::toast(&format!("4Cord'un başlangıç ayarları kaydedilemedi: {err}"));
+      phoenix_ui_desktop::toast(&phoenix_runtime::i18n::tf(
+         "4Cord'un başlangıç ayarları kaydedilemedi: {}",
+         &[&err],
+      ));
    }
 }
 
@@ -218,7 +209,6 @@ pub fn save_or_report() {
 mod tests {
    use super::{
       Channel,
-      Language,
       LauncherConfig,
    };
 
@@ -247,7 +237,6 @@ mod tests {
          patch_build_expiry: false,
          developer_mode:     true,
          channel:            Channel::Prerelease,
-         language:           Language::English,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
