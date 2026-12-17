@@ -300,6 +300,13 @@ fn inspecting() -> bool {
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
+/// Whether a plugin's file preview buttons need the layout hook, which puts
+/// them in the text previews' button rows.
+fn previews() -> bool {
+   crate::composer::buttons::previews_wanted()
+      && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+}
+
 /// Counts one layout of a container at `path`, its own ID last, while
 /// recording. Whether `path` is the one painted over.
 fn seen(path: &[&[u8]]) -> bool {
@@ -388,7 +395,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    [
-      (&layout::DIV, sheet.is_some_and(lays_out) || inspecting()),
+      (&layout::DIV, sheet.is_some_and(lays_out) || inspecting() || previews()),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
       (&layout::SVG, ending(Target::Svg)),
@@ -610,14 +617,18 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
-      let recording = inspecting();
+      let recording = inspecting() || previews();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
-         if recording != self.recording {
+         // Discord lays out again only when something moves, so a recording
+         // that just started saw nothing and one that stopped kept painting
+         // until then: either redraws now.
+         let toggled = recording != self.recording;
+         if toggled {
             self.recording = recording;
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit;
+         return fonts || lit || toggled;
       }
       self.recording = recording;
       self.generation += 1;

@@ -37,6 +37,8 @@ use crate::{
 };
 
 const MEMBER_ID: &[u8] = b"member-{}-{}";
+/// The role gradient the member name builder styles the name with.
+const NAME_GRADIENT: &[u8] = b"member-role-name-gradient";
 const DM_NAME_BOX: &[u8] = b"dm-name-bounds";
 const DM_STATUS: &[u8] = b"dm-status";
 /// Discord's text style for member and author names, which `header::name_style`
@@ -163,7 +165,7 @@ pub fn member_row(ix: &Index<'_>) -> Found<MemberRow> {
    crate::locate::one_decoded("member row", loaders(ix, &anchors), |func| {
       member_row_in(ix, func, &anchors, env_arg, id_arg)
    })
-   .or_else(|err| name_builder(ix, &anchors).map_err(|_| err))
+   .or_else(|err| name_builder(ix, &anchors).map_err(|builder| format!("{err}; {builder}")))
 }
 
 /// Locates [`MemberName::Builder`]: each row loads its user id from a frame
@@ -203,11 +205,11 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
       .into_iter()
       .filter(|&(rows, _)| rows == most && rows >= 2)
       .collect::<Vec<_>>();
-   let &[(_, builder)] = &leaders[..] else {
-      return Err(format!(
-         "member name builder matched {} times",
-         leaders.len()
-      ));
+   let builder = match &leaders[..] {
+      &[(_, builder)] => builder,
+      _ => gradient_builder(ix, &rows).ok_or_else(|| {
+         format!("member name builder matched {} times", leaders.len())
+      })?,
    };
    let func = ix.func(builder)?;
    let sites = func.flat_call_sites();
@@ -250,6 +252,29 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
       },
       window: None,
    })
+}
+
+/// The name builder when the id slot leaves several candidates: the one
+/// function styling the name with Discord's role gradient, called only from
+/// `rows` and from at least two of them. On 2.0.101652 `member-{}-{}` became an
+/// element id key formatted long after the name, from other slots.
+fn gradient_builder(ix: &Index<'_>, rows: &[Func<'_>]) -> Option<usize> {
+   let starts = rows.iter().map(|row| row.start).collect::<Vec<_>>();
+   let anchors = ix.text(NAME_GRADIENT);
+   let mut found = loaders(ix, &anchors)
+      .into_iter()
+      .filter(|func| {
+         let callers = func.flat_callers();
+         callers.len() >= 2 && callers.iter().all(|caller| starts.contains(&caller.start))
+      })
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   match found[..] {
+      [builder] => Some(builder),
+      _ => None,
+   }
 }
 
 /// The functions `row` calls with the id it formats `member-{}-{}` from, by

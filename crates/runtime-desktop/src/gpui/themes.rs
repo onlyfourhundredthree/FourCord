@@ -298,6 +298,54 @@ pub(super) fn edit(file: String) {
    std::thread::spawn(move || gpui_theme::edit_file(&path));
 }
 
+/// The theme "Kendi Temanı Oluştur" makes: Discord's dark colors, each a
+/// color picker in its settings, and how round corners are.
+const CUSTOM_THEME: &str = "/**
+ * @name Özel Tema
+ * @author 4Cord
+ * @description Renkleri ve köşeleri dişli simgesinden istediğin gibi ayarla.
+ * @param bgfloor color #1e1f22 Arka plan (en koyu)
+ * @param bgside color #2b2d31 Kenar çubuğu
+ * @param bgmain color #313338 Sohbet alanı
+ * @param bgraised color #383a40 Açılır pencereler
+ * @param text color #f2f3f5 Yazı
+ * @param muted color #b5bac1 Soluk yazı
+ * @param accent color #5865f2 Vurgu rengi
+ * @param round number 1 0..2 Köşe yuvarlaklığı
+ **/
+:root {
+  --bg-1: var(--param-bgfloor);
+  --bg-2: var(--param-bgside);
+  --bg-3: var(--param-bgmain);
+  --bg-4: var(--param-bgraised);
+  --text-1: var(--param-text);
+  --text-3: var(--param-muted);
+  --brand-500: var(--param-accent);
+  --radius-scale: var(--param-round);
+}
+";
+const CUSTOM_NAME: &str = "ozel.theme.css";
+
+/// Makes the color-picker theme if it isn't there, turns it on and opens its
+/// settings, where every color is picked.
+pub(super) fn custom_theme() {
+   std::thread::spawn(|| {
+      let file = match import::prepare(CUSTOM_NAME, CUSTOM_THEME.as_bytes()) {
+         Ok(theme) => theme.file,
+         Err(err) => return report(Err(tf("Tema oluşturulamadı: {}", &[&err]))),
+      };
+      if !looks::themes_dir().join(&file).is_file()
+         && let Err(err) = save(CUSTOM_NAME, CUSTOM_THEME.as_bytes())
+      {
+         return report(Err(err));
+      }
+      if looks::active_file().as_deref() != Some(file.as_str()) {
+         report(looks::apply_file(Owner::Settings, &file).map(|()| tf("{} teması açıldı", &[&file])));
+      }
+      open_settings(file);
+   });
+}
+
 pub(super) fn open_folder() {
    let dir = looks::themes_dir();
    std::thread::spawn(move || gpui_theme::open_dir(&dir));
@@ -829,6 +877,18 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
          Action::ImportThemeUrl,
       ),
       (
+         "fourcord-theme-custom",
+         t("Kendi Temanı Oluştur"),
+         BtnVariant::Secondary,
+         Action::CustomTheme,
+      ),
+      (
+         "fourcord-theme-quick-css",
+         t("Hızlı CSS"),
+         BtnVariant::Secondary,
+         Action::EditQuickCss,
+      ),
+      (
          "fourcord-theme-folder",
          t("Klasörü Aç"),
          BtnVariant::Secondary,
@@ -923,6 +983,14 @@ mod tests {
       written,
       written_decimals,
    };
+
+   #[test]
+   fn the_custom_theme_imports_with_a_picker_for_each_setting() {
+      let theme = phoenix_themes::import::prepare(super::CUSTOM_NAME, super::CUSTOM_THEME.as_bytes())
+         .expect("the custom theme imports");
+      assert_eq!(theme.spec.meta.params.len(), 8);
+      assert!(theme.spec.is_active());
+   }
 
    #[test]
    fn fields_write_huge_and_tiny_numbers_short() {

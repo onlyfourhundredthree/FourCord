@@ -1582,7 +1582,8 @@ declare namespace Phoenix {
     priority?: number;
     onPress(ctx: UiContext): void;
     /// Desktop, for `addComposerButton` and `addAccountButton`: runs on a right click, which then
-    /// does not run `onPress`. Without it a right click does nothing.
+    /// does not run `onPress`. Without it a right click does nothing. `ui.popupMenu` called from
+    /// here opens at the clicked spot.
     onContextMenu?(ctx: UiContext): void;
   }
 
@@ -1855,6 +1856,14 @@ declare namespace Phoenix {
     /// accessibility id of a message menu row to borrow its icon, like `"message.actions.delete"`.
     /// With `message`: a dialog with the text and up to three buttons (`options[0]` is the main
     /// one). Resolves to the index picked, or -1 when it was dismissed.
+    /// Desktop: a small menu like Discord's context menus at the spot a plugin button was just
+    /// right clicked (from its `onContextMenu`), above it. A row with `checked` ends in a
+    /// checkbox. Without a recent right click, a `choose` dialog of the same rows. Resolves to
+    /// the index picked, or -1 when the menu closed otherwise.
+    popupMenu?(options: {
+      title?: string;
+      items: { label: string; checked?: boolean; danger?: boolean }[];
+    }): Promise<number>;
     choose(options: {
       title?: string;
       message?: string;

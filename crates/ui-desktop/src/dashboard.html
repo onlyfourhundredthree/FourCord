@@ -1312,7 +1312,11 @@ function renderElements() {
   const matches = (node) => !query || node.name.toLowerCase().includes(query)
     || [...node.children.values()].some(matches);
   const walk = (node, depth) => {
-    const children = [...node.children.values()].filter(matches).sort((a, b) => b.total - a.total);
+    // Counts climb on every poll while recording, so ordering by them would
+    // move rows under the pointer; by name they stay put until it stops.
+    const children = [...node.children.values()].filter(matches).sort(recorded.recording
+      ? (a, b) => a.name.localeCompare(b.name)
+      : (a, b) => b.total - a.total);
     for (const child of children) {
       const key = child.path.join(KEY);
       const expanded = query || open.has(key) || (!shut.has(key) && (expandAll || depth < 2));
@@ -1371,6 +1375,21 @@ function renderElements() {
       : 'Kaydet\'e basın, sonra Discord\'u kullanın: yerleştirdiği kapsayıcıların kimlikleri burada bir ağaç olarak görünür. Birine tıklayarak Discord\'da kırmızıya boyayın.';
 }
 
+// While recording, counts change on every poll and the tree is drawn again.
+// A row drawn again between a press and its release never gets the click, so
+// polls wait while the pointer is down on the tree and draw once it's up.
+let pressing = false;
+let pendingRender = false;
+$('el-tree').addEventListener('pointerdown', () => { pressing = true; });
+window.addEventListener('pointerup', () => {
+  pressing = false;
+  if (pendingRender) {
+    pendingRender = false;
+    // After the click that this release makes has run.
+    setTimeout(renderElements, 0);
+  }
+});
+
 async function elements(path, body) {
   try {
     const opts = body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
@@ -1378,7 +1397,8 @@ async function elements(path, body) {
     if (text === lastElements) return;
     lastElements = text;
     recorded = JSON.parse(text);
-    renderElements();
+    if (pressing && !body) pendingRender = true;
+    else renderElements();
   } catch (err) {
     note('Öğeler: ' + err.message);
   }

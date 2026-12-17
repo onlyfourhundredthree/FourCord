@@ -275,7 +275,7 @@ pub struct Choice {
 }
 
 impl Choice {
-   const fn new() -> Self {
+   pub(crate) const fn new() -> Self {
       Self {
          picked: Mutex::new(None),
          done:   Condvar::new(),
@@ -1489,6 +1489,26 @@ unsafe fn swallow_press(
    });
 }
 
+/// Ends a press GPUI dispatched over `hitbox`, so nothing under it sees it,
+/// and says whether it was over it.
+///
+/// # Safety
+/// GPUI's live `&Hitbox`, `&Window` and `&mut App` from a mouse listener.
+pub unsafe fn stop_press(hitbox: *const c_void, window: *const c_void, app: *mut u8) -> bool {
+   let Some(sym) = DISMISS_SYM.get() else {
+      return false;
+   };
+   // SAFETY: as the caller promises; `propagate_event` is a `bool` in `App`,
+   // located by `sigs`.
+   unsafe {
+      if app.is_null() || !(sym.is_hovered)(hitbox, window) {
+         return false;
+      }
+      app.add(sym.propagate_event).write(0);
+   }
+   true
+}
+
 /// Keeps a press on `div` from reaching what is drawn under it. Children
 /// bubble first, so their own listeners still run. Settings closes on a press
 /// on its backdrop, which lies under anything drawn over it.
@@ -1964,6 +1984,16 @@ pub fn close_page(id: u64) {
 }
 
 /// Opens a native GPUI multiline code editor modal for `plugin`.
+/// What the code editor edits in place of a plugin when it edits the quick
+/// CSS: no plugin can be named this.
+const QUICK_CSS: &str = "\u{0}quick-css";
+
+/// Opens the code editor on the quick CSS, which saving applies over the
+/// theme showing.
+pub fn open_quick_css(initial: String) {
+   open_code_editor(QUICK_CSS.to_owned(), initial);
+}
+
 pub fn open_code_editor(plugin: String, initial_source: String) {
    resolve_pending_choice();
    let under = page_shown();
@@ -2085,6 +2115,16 @@ fn toggle_preview(app: *mut c_void) {
 /// Parses `code` before it replaces `plugin`'s, so a typo shows where it is
 /// without reloading anything, then saves and reloads it.
 fn save_code(plugin: &str, code: &str) {
+   if plugin == QUICK_CSS {
+      match crate::mana_theme::set_quick_css(code) {
+         Ok(()) => {
+            close_active();
+            phoenix_ui_desktop::toast(t("Hızlı CSS kaydedildi"));
+         },
+         Err(err) => set_editor_status(FieldStatus::Failed(tr("Kaydetme başarısız: {}", &[&err]))),
+      }
+      return;
+   }
    let saved = phoenix_runtime::installer::check(plugin, code)
       .and_then(|()| phoenix_runtime::save_source(plugin, code.to_owned()));
    let err = match saved {
@@ -2796,6 +2836,13 @@ unsafe extern "C" fn overlay_render_detour(
    }
    gpui::with_app(app, || {
       push_modal(sret, window, cx);
+      if !sret.is_null() {
+         let _ = std::panic::catch_unwind(|| {
+            if let Some(menu) = crate::popup_menu::build() {
+               push_overlay(sret, menu);
+            }
+         });
+      }
       // Banners go here even while Settings is open and draws its own copy over
       // itself: this one lies right under it, and is already there the moment
       // Settings closes instead of after `SETTINGS_RECENT_MS`.
@@ -4468,6 +4515,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          (spec.title, None, 2, body, footer)
       },
       Snapshot::CodeEditor(ed) => {
+         let quick = ed.plugin == QUICK_CSS;
          let mut body = gpui::v_stack(10.0);
          if let Some(ref mut b) = body {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
@@ -4548,13 +4596,17 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ),
             footer_button(
                "fourcord-edit-save",
-               t("Kaydet ve Yenile"),
+               if quick { t("Kaydet") } else { t("Kaydet ve Yenile") },
                BtnVariant::Primary,
                ModalAction::SaveCode(ed.plugin.clone()),
             ),
          ];
          (
-            tr("Eklentiyi Düzenle · {}", &[&ed.plugin]),
+            if quick {
+               t("Hızlı CSS'i Düzenle").to_owned()
+            } else {
+               tr("Eklentiyi Düzenle · {}", &[&ed.plugin])
+            },
             None,
             3,
             body,

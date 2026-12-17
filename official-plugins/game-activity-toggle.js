@@ -1,5 +1,5 @@
 // @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
-// @version 1.1.0
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -13,8 +13,7 @@ const L = (tr, en) => (EN ? en : tr);
 
 // Vencord's button sits next to Mute/Deafen (PANEL) or in its Vencord Toolbox (TOOLBOX), and a
 // right click on it opens a "Share Spotify Activity" menu. Here the toolbox is the channel
-// header's toolbar, and the right click opens a one-row choice dialog, since Phoenix has no
-// popout menu a plugin can anchor to a button.
+// header's toolbar, and the right click opens the same one-row menu over the button.
 
 const settings = phoenix.settings.define({
   oldIcon: {
@@ -326,10 +325,11 @@ async function openSpotifyMenu() {
     if (accounts.length !== 1 || unloaded) return;
     const [account] = accounts;
     const shared = account.show_activity ?? false;
-    const picked = await phoenix.ui.choose({
-      title: "Spotify",
-      options: [`${shared ? "\u2611" : "\u2610"} ${L("Spotify Etkinliğini Paylaş", "Share Spotify Activity")}`],
-    });
+    const label = L("Spotify Etkinliğini Paylaş", "Share Spotify Activity");
+    const picked =
+      typeof phoenix.ui.popupMenu === "function"
+        ? await phoenix.ui.popupMenu({ title: "Spotify", items: [{ label, checked: shared }] })
+        : await phoenix.ui.choose({ title: "Spotify", options: [`${shared ? "\u2611" : "\u2610"} ${label}`] });
     if (picked !== 0 || unloaded) return;
     const result = await phoenix.discord.patch(
       `/users/@me/connections/${account.type}/${encodeURIComponent(account.id)}`,

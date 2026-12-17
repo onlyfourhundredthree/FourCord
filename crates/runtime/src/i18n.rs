@@ -937,6 +937,15 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ),
    ("\"{}\" adında bir taslağın zaten var", "You already have a draft named \"{}\""),
    ("Site beklenmeyen bir cevap verdi (HTTP {})", "The site gave an unexpected answer (HTTP {})"),
+   ("Kendi Temanı Oluştur", "Make Your Own Theme"),
+   ("Hızlı CSS", "Quick CSS"),
+   ("Tema oluşturulamadı: {}", "Couldn't make the theme: {}"),
+   ("Hızlı CSS kaydedildi", "Quick CSS saved"),
+   ("Hızlı CSS'i Düzenle", "Edit Quick CSS"),
+   (
+      "Bulut yedekleme şu an sitede yayında değil (HTTP 404). Daha sonra tekrar deneyin.",
+      "Cloud backup isn't live on the site right now (HTTP 404). Try again later.",
+   ),
    ("\"{}\" bir taslak değil", "\"{}\" isn't a draft"),
    ("Taslağın kodu okunamadı, önce açıp kaydet", "Couldn't read the draft's code, open and save it first"),
    (

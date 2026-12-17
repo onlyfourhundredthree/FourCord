@@ -114,7 +114,10 @@ pub fn release(owner: &Owner) {
 /// shader-background imports none of it and reads `themes.json` itself.
 const THEME_PLUGINS: [&str; 2] = ["desktop-themes", "shader-background"];
 
-/// Whether the Themes tab shows, which it does while a theme plugin is on.
+/// Saved themes show whether or not a theme plugin is on.
+const THEMES_ALWAYS: bool = true;
+
+/// Whether the Themes tab shows: always, see [`follow_theme_plugins`].
 pub fn themes_shown() -> bool {
    mana_theme::saved_shown()
 }
@@ -135,11 +138,15 @@ const fn saved_showing(theme: Option<&Owner>) -> bool {
 /// a theme plugin is on, so a theme never stays with no switch to take it
 /// off. Runs at start and whenever a plugin is switched, installed or removed.
 pub fn follow_theme_plugins() {
-   let themed = any_theme_plugin(
-      phoenix_runtime::plugins()
-         .iter()
-         .map(|plugin| (plugin.name.as_str(), plugin.state.is_on())),
-   );
+   // The Themes tab is FourCord's own, like Vencord's, and none of the theme
+   // plugins ships any more, so saved themes always show; the plugins only
+   // matter to the log line.
+   let themed = THEMES_ALWAYS
+      || any_theme_plugin(
+         phoenix_runtime::plugins()
+            .iter()
+            .map(|plugin| (plugin.name.as_str(), plugin.state.is_on())),
+      );
    if !mana_theme::show_saved(themed) {
       return;
    }

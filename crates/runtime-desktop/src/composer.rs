@@ -235,15 +235,22 @@ pub mod buttons {
       Option<std::collections::HashMap<(u64, u64, u32), (Option<String>, Option<&'static str>)>>,
    > = Mutex::new(None);
 
-   /// The message and attachment index of a text preview's button row, which
-   /// Discord names `chat-row-<message>.<path>.ktext-<attachment>.1`.
-   pub(crate) fn preview_target(id: &[u8]) -> Option<(u64, u32)> {
-      let rest = id.strip_prefix(b"chat-row-")?;
-      let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-      let message = std::str::from_utf8(&rest[..digits]).ok()?.parse::<u64>().ok()?;
-      let rest = rest[digits..].strip_suffix(b".1")?;
-      let at = rest.windows(7).rposition(|window| window == b".ktext-")?;
-      let index = std::str::from_utf8(&rest[at + 7..]).ok()?.parse::<u32>().ok()?;
+   /// The message and attachment index of a text preview's button row, from
+   /// the named IDs on the window's stack as it lays the row out: Discord
+   /// names the path `chat-row-<message>` … `ktext-<attachment>` `1`. `Div::id`
+   /// only sees the row's own `1`, so the layout reads the whole path.
+   pub(crate) fn preview_target(names: &[&[u8]]) -> Option<(u64, u32)> {
+      let [.., ktext, own] = names else {
+         return None;
+      };
+      if *own != b"1" {
+         return None;
+      }
+      let index = std::str::from_utf8(ktext.strip_prefix(b"ktext-")?).ok()?.parse::<u32>().ok()?;
+      let message = names.iter().find_map(|name| {
+         let digits = name.strip_prefix(b"chat-row-")?;
+         std::str::from_utf8(digits).ok()?.parse::<u64>().ok()
+      })?;
       Some((message, index))
    }
 
@@ -277,13 +284,19 @@ pub mod buttons {
          .copied()
    }
 
-   /// Puts the preview buttons in the row `Div::id` just named for
-   /// `message`'s attachment `index`, ahead of Discord's own.
-   fn join_preview(row: *mut RawDiv, message: u64, index: u32) {
+   /// Whether a plugin added a file preview button, so element layouts look
+   /// for the preview rows.
+   pub fn previews_wanted() -> bool {
+      !PREVIEW.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+   }
+
+   /// The preview buttons for `message`'s attachment `index`, a row the
+   /// layout puts first in Discord's own button row.
+   pub fn preview_buttons(message: u64, index: u32) -> Option<RawAnyElement> {
       const ALIGN_CENTER: u8 = 4;
       let buttons = PREVIEW.lock().unwrap_or_else(PoisonError::into_inner);
       if buttons.is_empty() {
-         return;
+         return None;
       }
       let overrides = PREVIEW_OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner);
       let mut targets = PREVIEW_TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -291,9 +304,7 @@ pub mod buttons {
       if targets.len() > MOST_TARGETS {
          targets.clear();
       }
-      let Some(mut ours) = h_row(0.0, false) else {
-         return;
-      };
+      let mut ours = h_row(0.0, false)?;
       style_div(&mut ours, |s| {
          s.lengths(&s.at.gap, gpui_rems(0.5));
          s.set(s.at.align_items, ALIGN_CENTER);
@@ -319,10 +330,7 @@ pub mod buttons {
          }
       }
       drop(buttons);
-      // SAFETY: `row` holds the div `Div::id` just returned, and gets back the
-      // div it becomes.
-      let div = unsafe { ptr::read(row) };
-      unsafe { ptr::write(row, push_div(div, ours)) };
+      gpui::div_any(ours)
    }
 
    type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> RawAnyElement;
@@ -338,7 +346,13 @@ pub mod buttons {
       }
       drop(buttons);
       match place {
-         Place::Composer | Place::Preview => invalidate_composers(),
+         Place::Composer => invalidate_composers(),
+         Place::Preview => {
+            // The element layout hook draws them, which the next theme flush
+            // puts in.
+            crate::mana_theme::request_apply();
+            accessories::invalidate_discord_windows();
+         },
          Place::Account => accessories::invalidate_discord_windows(),
       }
    }
@@ -374,6 +388,9 @@ pub mod buttons {
             .as_mut()
       {
          map.retain(|(button, ..), _| !ids.contains(button));
+      }
+      if preview_changed {
+         crate::mana_theme::request_apply();
       }
       if account_changed {
          accessories::invalidate_discord_windows();
@@ -817,9 +834,7 @@ pub mod buttons {
       if in_box && id == b"autocomplete-listbox" {
          super::input::LIST_DRAWN.set(true);
       }
-      if let Some((message, index)) = preview_target(id) {
-         let _ = panic::catch_unwind(AssertUnwindSafe(|| join_preview(out, message, index)));
-      } else if in_bar && id == ANCHOR {
+      if in_bar && id == ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
       } else if in_panel && crate::user_panel::is_anchor(id) {
          crate::user_panel::join(out);
@@ -1123,6 +1138,8 @@ pub mod buttons {
             // SAFETY: GPUI passes the live `MouseDownEvent`.
             let button = unsafe { event.add(crate::double_click::BUTTON).read() };
             if button == crate::double_click::RIGHT {
+               // SAFETY: as above.
+               unsafe { crate::popup_menu::note_right_click(event) };
                // A right click opens the button's own menu, never a press.
                let _ = worker().send(id | CONTEXT_MENU);
                return;
@@ -1300,16 +1317,22 @@ pub mod buttons {
 mod preview_tests {
    use super::buttons::preview_target;
 
+   fn names(path: &str) -> Vec<&[u8]> {
+      path.split('.').map(str::as_bytes).collect()
+   }
+
    #[test]
    fn reads_the_message_and_attachment_of_a_text_preview_row() {
+      // What the debug shell recorded on 2.0.101652, prefixed by the list.
       assert_eq!(
-         preview_target(b"chat-row-1473709625919672361.2.0.0.0.0.ktext-0.1"),
+         preview_target(&names("chat-list.chat-row-1473709625919672361.2.0.0.0.0.ktext-0.1")),
          Some((1473709625919672361, 0))
       );
-      assert_eq!(preview_target(b"chat-row-42.1.ktext-3.1"), Some((42, 3)));
-      assert_eq!(preview_target(b"chat-row-42.2.0.ktext-0.0"), None, "the text, not the row");
-      assert_eq!(preview_target(b"chat-row-42.2.0.0.0.0.ktext-0.1x"), None);
-      assert_eq!(preview_target(b"composer-field"), None);
-      assert_eq!(preview_target(b"chat-row-.ktext-0.1"), None);
+      assert_eq!(preview_target(&names("chat-row-42.1.ktext-3.1")), Some((42, 3)));
+      assert_eq!(preview_target(&names("chat-row-42.2.0.ktext-0.0")), None, "the text, not the row");
+      assert_eq!(preview_target(&names("chat-row-42.2.0.0.0.0.ktext-0.1.1")), None, "inside the row");
+      assert_eq!(preview_target(&names("composer-field")), None);
+      assert_eq!(preview_target(&names("chat-row-.ktext-0.1")), None);
+      assert_eq!(preview_target(&names("other.ktext-0.1")), None, "no message");
    }
 }

@@ -20,8 +20,8 @@
     "name": "Platform Göstergeleri",
     "description": "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
     "tags": ["Sosyal", "Görünüm"],
-    "version": "1.2.0",
-    "sha256": "f3e829e1fa2d49c74829d25bb02931e6379a8728b17988683c2ee82b7bd5ff65"
+    "version": "1.2.1",
+    "sha256": "30dc91abf86b5fb602645e3bd34becd26a69e7ff6513a9047b3e6e4211dfb264"
   },
   {
     "id": "always-expand-roles",
@@ -68,7 +68,7 @@
     "name": "Oyun Etkinliği Düğmesi",
     "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.1.0",
-    "sha256": "6478b9255f82608afe50d40eaf6a692dc035933ff95caf74382328f82f25857e"
+    "version": "1.2.0",
+    "sha256": "2589125d8a18aad3f9eb9c536c74f18b5e74337b9477d9fae650f57265222754"
   }
 ]

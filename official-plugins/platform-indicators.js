@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.2.0
+// @version 1.2.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -334,14 +334,23 @@ phoenix.onUnload(() => {
 });
 
 /// Hooks a gateway event when this build has it.
+/// Events seen per name, logged once each so a log shows where presences come from.
+const seen = new Set();
 function listen(name, handler) {
   const sig = phoenix.gateway?.[name];
-  if (!sig) return;
+  if (!sig) {
+    phoenix.log.info(`platform-indicators: bu sürümde ${name} olayı yok`);
+    return;
+  }
   phoenix.on(sig, (payload) => {
     try {
       handler(payload);
     } catch (e) {
       phoenix.log.warn(`platform-indicators: ${name}`, e);
+    }
+    if (!seen.has(name)) {
+      seen.add(name);
+      phoenix.log.info(`platform-indicators: ilk ${name}, bilinen kullanıcı: ${presences.size}`);
     }
   });
 }
@@ -391,6 +400,26 @@ listen("guildMembersChunk", (chunk) => {
   noteBots(chunk?.members);
   redrawIf(ingestAll(chunk?.presences));
 });
+/// One member list entry's member, whose `presence` carries the platforms. Discord fills the
+/// member list it shows (and the presences behind it) with these, not with PRESENCE_UPDATEs.
+function ingestMember(member) {
+  if (!member || typeof member !== "object") return false;
+  noteBots([member]);
+  const presence = member.presence;
+  if (!presence || typeof presence !== "object") return false;
+  const user = presence.user?.id ? presence.user : member.user;
+  return ingestPresence({ ...presence, user }) !== null;
+}
+listen("guildMemberListUpdate", (update) => {
+  let changed = false;
+  for (const op of Array.isArray(update?.ops) ? update.ops : []) {
+    const items = Array.isArray(op?.items) ? op.items : op?.item ? [op.item] : [];
+    for (const item of items) changed = ingestMember(item?.member) || changed;
+  }
+  redrawIf(changed);
+});
+listen("guildMemberAdd", (member) => redrawIf(ingestMember(member)));
+listen("guildMemberUpdate", (member) => redrawIf(ingestMember(member)));
 listen("messageCreate", (message) => {
   const author = message?.author;
   if (author?.bot === true && typeof author.id === "string" && !bots.has(author.id)) {

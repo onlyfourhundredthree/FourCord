@@ -656,6 +656,11 @@ enum Action {
    /// Opens a theme's `@param` settings.
    ThemeSettings(String),
    OpenThemesFolder,
+   /// Makes the color-picker theme if it isn't there, turns it on and opens
+   /// its settings.
+   CustomTheme,
+   /// Opens the quick CSS editor, layered over whichever theme shows.
+   EditQuickCss,
    ExportBackup,
    ImportBackup,
    /// Bulut Yedekleme: links this computer through Discord's authorize screen.
@@ -872,6 +877,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::EditTheme(file) => themes::edit(file),
          Action::ThemeSettings(file) => themes::open_settings(file),
          Action::OpenThemesFolder => themes::open_folder(),
+         Action::CustomTheme => themes::custom_theme(),
+         Action::EditQuickCss => crate::modal::open_quick_css(crate::mana_theme::quick_css()),
          Action::ExportBackup => backup_tab::export(),
          Action::ImportBackup => backup_tab::import(),
          Action::CloudConnect => crate::cloud::connect(),

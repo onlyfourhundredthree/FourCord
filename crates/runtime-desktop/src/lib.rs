@@ -76,14 +76,15 @@ mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
 mod modal;
-mod onboarding;
 mod notice_bar;
 mod notices;
 mod observers;
 mod drafts;
+mod durable;
 mod official;
 mod os;
 mod pending_delete;
+mod popup_menu;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -629,6 +630,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   // Before anything reads the settings, so a home that lost them has them back.
+   durable::adopt(&home);
    config::init(&home);
    safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
@@ -1316,6 +1319,7 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      durable::start(state.home.clone());
       cloud::start();
       #[cfg(any(windows, target_os = "linux"))]
       std::thread::spawn(discord_version::check_latest);
@@ -1338,8 +1342,6 @@ impl Platform for Desktop {
       }
       if !health::snapshot().critical_failures().is_empty() {
          recovery::start();
-      } else if !config.onboarded {
-         onboarding::start();
       }
    }
 

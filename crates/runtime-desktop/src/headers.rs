@@ -590,6 +590,22 @@ fn drawn(symbols: &Symbols, site: usize, frame: *const u8) -> Vec<RenderedAccess
    drawn_for_message(message_id)
 }
 
+/// Notes that the message whose header the builder at `site` is drawing has
+/// one, for [`has_header`].
+fn note_header(symbols: &Symbols, site: usize, frame: *const u8) {
+   let Some(&slot) = symbols.slots.get(site) else {
+      return;
+   };
+   // SAFETY: the builder keeps the message id at `[frame+slot]` at the call.
+   let message_id = unsafe { frame.add(slot).cast::<u64>().read_unaligned() };
+   if message_id >= MIN_SNOWFLAKE
+      && !has_header(message_id)
+      && let Ok(mut seen) = WITH_HEADER.write()
+   {
+      seen.insert(message_id, ());
+   }
+}
+
 /// Appends `icons` to `node`, each in a `size` px box.
 fn append_icons(
    mut node: *mut c_void,
@@ -675,7 +691,13 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    };
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (symbols.nodes.child_node)(node, child) };
-   if !active() || node.is_null() || frame.is_null() {
+   if node.is_null() || frame.is_null() {
+      return node;
+   }
+   // Rows read this whether or not anything decorates headers, to put their
+   // `above` lines under a header rather than over it.
+   let _ = std::panic::catch_unwind(|| note_header(symbols, SITE, frame));
+   if !active() {
       return node;
    }
    let Ok(drawn) = std::panic::catch_unwind(|| drawn(symbols, SITE, frame)) else {

@@ -936,8 +936,15 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
          markup: item.markup,
       }
    };
-   let above = above.into_iter().map(line).collect::<Vec<_>>();
-   let lines = lines.into_iter().map(line).collect::<Vec<_>>();
+   let mut above = above.into_iter().map(line).collect::<Vec<_>>();
+   let mut lines = lines.into_iter().map(line).collect::<Vec<_>>();
+   // Lines above a row that starts a group would sit over its author's name,
+   // where they read as the previous message's. Such a row draws them first
+   // under its content instead.
+   if !above.is_empty() && crate::headers::has_header(message_id) {
+      above.append(&mut lines);
+      lines = std::mem::take(&mut above);
+   }
    if lines.is_empty()
       && above.is_empty()
       && header.is_empty()

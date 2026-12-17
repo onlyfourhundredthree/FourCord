@@ -1622,18 +1622,37 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    const CALLERS: usize = 4;
    const REPEATS: usize = 50;
 
-   let mut found = Vec::new();
-   for func in ix.source("ops/settings.rs") {
+   /// A dotted key only the setter's branches name. 2.0.101652 no longer
+   /// names `ops/settings.rs` in the setter's panics, so the functions loading
+   /// it stand in for that file's.
+   const KEY: &[u8] = b"appearance.client_theme_settings.backgro";
+
+   let setter_like = |func: &Func<'_>| {
       if func.callers().len() < CALLERS {
-         continue;
+         return false;
       }
       let mut counts = HashMap::<usize, usize>::new();
       for (_, callee) in func.calls_at() {
          *counts.entry(callee).or_default() += 1;
       }
-      if counts.values().copied().max().unwrap_or(0) >= REPEATS {
-         found.push(func.start);
-      }
+      counts.values().copied().max().unwrap_or(0) >= REPEATS
+   };
+   let mut found = ix
+      .source("ops/settings.rs")
+      .into_iter()
+      .filter(|func| setter_like(func))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   if found.is_empty() {
+      found = ix
+         .text(KEY)
+         .into_iter()
+         .flat_map(|key| ix.loaders(key..key + 1))
+         .filter(|func| setter_like(func))
+         .map(|func| func.start)
+         .collect();
+      found.sort_unstable();
+      found.dedup();
    }
    let setter = one("user settings setter", &found)?;
    Abi::sret(&[Arg::Ptr, Arg::Ptr, Arg::Scalar, Arg::Ptr])

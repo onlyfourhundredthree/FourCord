@@ -2950,6 +2950,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          super::tabs::show_tabs(&ctx, &options)
       })?,
    )?;
+   let popup_owner = plugin.to_owned();
+   ui.set(
+      "popupMenu",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         popup_menu(&ctx, &popup_owner, &options)
+      })?,
+   )?;
    let sheet_owner = plugin.to_owned();
    ui.set(
       "showSheet",
@@ -2979,6 +2986,48 @@ fn choose_dialog<'js>(
    let body = message.map(|text| ModalSection::Text { title: None, text });
    let title = title.unwrap_or_else(|| "4Cord".to_owned());
    in_background(ctx, plugin, move || answer(title, body, items))
+}
+
+/// `phoenix.ui.popupMenu`: a small menu at the spot a plugin button was just
+/// right clicked, or a choose dialog of the same rows when there is none. The
+/// picked index, or -1 when it closed otherwise.
+fn popup_menu<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<rquickjs::Promise<'js>> {
+   let title = options.get::<_, Option<String>>("title")?;
+   let mut items = Vec::new();
+   for item in options.get::<_, Option<Vec<Object<'js>>>>("items")?.unwrap_or_default() {
+      items.push(crate::popup_menu::Item {
+         label:   item.get::<_, String>("label")?,
+         checked: item.get::<_, Option<bool>>("checked")?,
+         danger:  item.get::<_, Option<bool>>("danger")?.unwrap_or_default(),
+      });
+   }
+   if items.is_empty() {
+      return Err(Exception::throw_type(ctx, "popupMenu needs items"));
+   }
+   in_background(ctx, plugin, move || {
+      let fallback = items
+         .iter()
+         .map(|item| {
+            let mark = match item.checked {
+               Some(true) => "\u{2611} ",
+               Some(false) => "\u{2610} ",
+               None => "",
+            };
+            modal::ChoiceOption {
+               label:  format!("{mark}{}", item.label),
+               danger: item.danger,
+            }
+         })
+         .collect::<Vec<_>>();
+      match crate::popup_menu::ask(items, Duration::from_secs(600)) {
+         Some(picked) => Settlement::Int(Ok(picked)),
+         None => answer(title.unwrap_or_else(|| "4Cord".to_owned()), None, fallback),
+      }
+   })
 }
 
 /// `phoenix.ui.showSheet` as a native Mana modal with the code viewer.

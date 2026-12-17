@@ -55,6 +55,7 @@ use crate::{
       guard,
       inspecting,
       lays_out,
+      previews,
       path::{
          self,
          DEEPEST,
@@ -290,12 +291,17 @@ unsafe fn enter(call: &Call) -> Leave {
    let mut leave = Leave::default();
    let inspecting = inspecting();
    let styling = sheet(lays_out).is_some();
-   if adding() || !(inspecting || styling) {
+   let previewing = previews();
+   if adding() || !(inspecting || styling || previewing) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
    // SAFETY: the closure whose first word is the `Div` being laid out.
    let div = if env == 0 { ptr::null_mut() } else { unsafe { *(env as *const *mut u8) } };
+   if previewing {
+      // SAFETY: Discord's live window and the `Div` it is laying out.
+      guard("adding file preview buttons", || unsafe { preview_row(window, div) });
+   }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
    if styling {
@@ -349,6 +355,52 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
       // SAFETY: Discord's live window and the `Div` being laid out.
       unsafe { style(found, window, div, depth) };
    }
+}
+
+/// Puts the plugins' file preview buttons into `div` when it is the button
+/// row of a text attachment's preview (`chat-row-<id>.….ktext-<n>.1`).
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn preview_row(window: usize, div: *mut u8) {
+   let Some(found) = FOUND.get() else {
+      return;
+   };
+   if div.is_null() {
+      return;
+   }
+   // SAFETY: as `style` reads them, from the `Div` being laid out.
+   let has_id = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
+   };
+   if !has_id {
+      return;
+   }
+   // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   if stack.len().checked_sub(1).and_then(|last| stack.name(last)) != Some(&b"1"[..]) {
+      return;
+   }
+   let mut path = [&[][..]; DEEPEST];
+   let mut len = 0;
+   for name in stack.names(0) {
+      let Some(slot) = path.get_mut(len) else {
+         return;
+      };
+      *slot = name;
+      len += 1;
+   }
+   let Some((message, index)) = crate::composer::buttons::preview_target(&path[..len]) else {
+      return;
+   };
+   let Some(row) = crate::composer::buttons::preview_buttons(message, index) else {
+      return;
+   };
+   // SAFETY: the live `Div` being laid out, before it lays out its children.
+   unsafe { crate::views::fill(div, vec![row], Vec::new(), false) };
 }
 
 /// Counts the ID path of `div`, if it has an ID, for the debug shell, and

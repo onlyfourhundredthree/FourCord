@@ -238,7 +238,16 @@ impl Reply {
             let lines: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
          });
-      errors.unwrap_or_else(|| tf("Site beklenmeyen bir cevap verdi (HTTP {})", &[&self.status]))
+      // A 404 that isn't the site's own JSON is a site without the cloud
+      // pages: a deploy that didn't go out, not anything on this computer.
+      let missing = self.status == 404 && serde_json::from_slice::<Value>(&self.body).is_err();
+      errors.unwrap_or_else(|| {
+         if missing {
+            t("Bulut yedekleme şu an sitede yayında değil (HTTP 404). Daha sonra tekrar deneyin.").to_owned()
+         } else {
+            tf("Site beklenmeyen bir cevap verdi (HTTP {})", &[&self.status])
+         }
+      })
    }
 }
 
