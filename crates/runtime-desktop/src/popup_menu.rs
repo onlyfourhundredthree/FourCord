@@ -43,15 +43,27 @@ pub struct Item {
 }
 
 struct Open {
-   items:  Vec<Item>,
+   items:   Vec<Item>,
    /// Window pixels the menu's bottom-left corner sits at.
-   at:     (f32, f32),
-   choice: Arc<Choice>,
+   at:      (f32, f32),
+   /// Opened from an account row button: the menu goes in the user area,
+   /// right above the account row, since the channel list's foot paints over
+   /// the window's overlays there.
+   account: bool,
+   choice:  Arc<Choice>,
+}
+
+/// Where a plugin button was right clicked, whether it is in the account row,
+/// and when.
+struct RightClick {
+   at:      (f32, f32),
+   account: bool,
+   when:    Instant,
 }
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
-/// Where and when a plugin button was last right clicked, in window pixels.
-static LAST_RIGHT_CLICK: Mutex<Option<((f32, f32), Instant)>> = Mutex::new(None);
+/// The last right click on a plugin button, in window pixels.
+static LAST_RIGHT_CLICK: Mutex<Option<RightClick>> = Mutex::new(None);
 /// A right click older than this opens no menu at it: the plugin answered
 /// something else.
 const CLICK_FRESH: Duration = Duration::from_secs(15);
@@ -65,11 +77,12 @@ const ALIGN_CENTER: u8 = 4;
 const CURSOR_POINTING_HAND: u8 = 5;
 
 /// Notes where a plugin button was right clicked, from GPUI's
-/// `MouseDownEvent`, whose `position` leads it.
+/// `MouseDownEvent`, whose `position` leads it; `account` when the button is
+/// in the account row.
 ///
 /// # Safety
 /// `event` is GPUI's live `MouseDownEvent`.
-pub unsafe fn note_right_click(event: *const u8) {
+pub unsafe fn note_right_click(event: *const u8, account: bool) {
    if event.is_null() {
       return;
    }
@@ -82,7 +95,11 @@ pub unsafe fn note_right_click(event: *const u8) {
    };
    let sane = |v: f32| v.is_finite() && (0.0..100_000.0).contains(&v);
    if sane(x) && sane(y) {
-      *LAST_RIGHT_CLICK.lock().unwrap_or_else(PoisonError::into_inner) = Some(((x, y), Instant::now()));
+      *LAST_RIGHT_CLICK.lock().unwrap_or_else(PoisonError::into_inner) = Some(RightClick {
+         at: (x, y),
+         account,
+         when: Instant::now(),
+      });
    }
 }
 
@@ -94,12 +111,12 @@ pub fn ask(items: Vec<Item>, timeout: Duration) -> Option<i32> {
    if items.is_empty() || !crate::modal::hooked() {
       return None;
    }
-   let at = LAST_RIGHT_CLICK
+   let click = LAST_RIGHT_CLICK
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .take()
-      .filter(|(_, when)| when.elapsed() < CLICK_FRESH)
-      .map(|(at, _)| at)?;
+      .filter(|click| click.when.elapsed() < CLICK_FRESH)?;
+   let account = click.account && crate::user_panel::hooked();
    let choice = Arc::new(Choice::new());
    {
       let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -108,7 +125,8 @@ pub fn ask(items: Vec<Item>, timeout: Duration) -> Option<i32> {
       }
       *open = Some(Open {
          items,
-         at,
+         at: click.at,
+         account,
          choice: Arc::clone(&choice),
       });
    }
@@ -141,6 +159,8 @@ fn finish(index: i32) {
 /// else to draw the workspace, which left the menu unseen until then.
 fn redraw() {
    crate::modal::refresh_overlays();
+   // The user area, where an account row button's menu goes.
+   crate::accessories::invalidate_discord_windows();
    crate::modal::force_redraw();
 }
 
@@ -196,8 +216,28 @@ unsafe fn catcher_press(
    app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE {
+         return;
+      }
+      let in_user_area = OPEN
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         .is_some_and(|menu| menu.account);
+      if in_user_area {
+         // The menu's rows are in another layer, which may get the press after
+         // this one: the press goes on, and the menu closes a moment later
+         // unless a row picked first.
+         if crate::modal::hovered(hitbox, window) {
+            std::thread::spawn(|| {
+               std::thread::sleep(Duration::from_millis(60));
+               finish(-1);
+            });
+         }
+         return;
+      }
       // SAFETY: GPUI's live hitbox, window and app.
-      if phase == crate::modal::PHASE_BUBBLE && unsafe { crate::modal::stop_press(hitbox, window, app) } {
+      if unsafe { crate::modal::stop_press(hitbox, window, app) } {
          finish(-1);
       }
    });
@@ -248,7 +288,8 @@ fn row(index: usize, item: &Item) -> Option<RawDiv> {
    }
    gpui::style_div(&mut row, |s| {
       s.pad_xy(8.0, 6.0);
-      s.length(s.at.min_size[1], gpui_px(32.0));
+      // Fixed, so the room the user area makes for the menu fits it exactly.
+      s.length(s.at.size[1], gpui_px(ROW_PX));
       s.lengths(&s.at.corner_radii, gpui_px(4.0));
       s.set(s.at.align_items, ALIGN_CENTER);
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
@@ -262,13 +303,21 @@ fn row(index: usize, item: &Item) -> Option<RawDiv> {
    crate::modal::listen_mouse_down(&mut row, (index + 1) as *mut u8, &ROW_VTBL).then_some(row)
 }
 
-/// Whether a menu of `rows` rows fits above a pointer `y` pixels down the
-/// window: each row is at least 32 tall with 2 between, plus the card's 6 of
-/// padding and 1 of border each side.
-fn opens_above(y: f32, rows: usize) -> bool {
+/// A row's height, and the room between rows.
+const ROW_PX: f32 = 32.0;
+const ROW_GAP_PX: f32 = 2.0;
+
+/// How tall a menu of `rows` rows draws: its rows, the room between them, and
+/// the card's 6 of padding and 1 of border each side.
+fn menu_height(rows: usize) -> f32 {
    let rows = rows as f32;
-   let height = rows * 32.0 + (rows - 1.0).max(0.0) * 2.0 + 14.0;
-   y - 4.0 >= height
+   rows.mul_add(ROW_PX, (rows - 1.0).max(0.0) * ROW_GAP_PX) + 14.0
+}
+
+/// Whether a menu of `rows` rows fits above a pointer `y` pixels down the
+/// window.
+fn opens_above(y: f32, rows: usize) -> bool {
+   y - 4.0 >= menu_height(rows)
 }
 
 #[cfg(test)]
@@ -283,16 +332,13 @@ mod tests {
    }
 }
 
-/// The open menu, over the whole window, or `None` when none is open.
-pub fn build() -> Option<RawDiv> {
-   let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-   let menu = open.as_ref()?;
+/// The menu's card: its rows on the menu background, in a thin border.
+fn card(menu: &Open, min_width: f32) -> Option<RawDiv> {
    let pal = fourcord_palette();
-
-   let mut card = gpui::v_stack(2.0)?;
+   let mut card = gpui::v_stack(ROW_GAP_PX)?;
    gpui::style_div(&mut card, |s| {
       s.lengths(&s.at.padding, gpui_px(6.0));
-      s.length(s.at.min_size[0], gpui_px(188.0));
+      s.length(s.at.min_size[0], gpui_px(min_width));
       s.lengths(&s.at.corner_radii, gpui_px(8.0));
       s.lengths(&s.at.border_widths, gpui_px(1.0));
       s.hsla(s.at.border_color, color_to_hsla(pal.border, None));
@@ -303,6 +349,37 @@ pub fn build() -> Option<RawDiv> {
    }
    // Presses on the card's padding stop there rather than closing it.
    crate::modal::swallow_presses(&mut card);
+   Some(card)
+}
+
+/// An account row button's open menu, for the user area to lay right above
+/// the account row, and how tall it is. `None` while no such menu is open.
+pub fn account_card() -> Option<(f32, RawDiv)> {
+   let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+   let menu = open.as_ref().filter(|menu| menu.account)?;
+   Some((menu_height(menu.items.len()), card(menu, 0.0)?))
+}
+
+/// The open menu, over the whole window, or `None` when none is open.
+/// `over_settings` is Settings' own layer, which covers the user area, so an
+/// account row button's menu floats there too; on the workspace that one
+/// sits in the user area ([`account_card`]) and only the closing catcher is
+/// drawn here.
+pub fn build(over_settings: bool) -> Option<RawDiv> {
+   let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+   let menu = open.as_ref()?;
+
+   let mut catcher = gpui::raw_div()?;
+   gpui::style_div(&mut catcher, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.lengths(&s.at.size, gpui::W_FULL);
+   });
+   crate::modal::listen_mouse_down(&mut catcher, std::ptr::dangling_mut::<u8>(), &CATCHER_VTBL);
+   if menu.account && !over_settings {
+      return Some(catcher);
+   }
+   let card = card(menu, 188.0)?;
 
    // A column as tall as the space above the pointer, its card at the bottom;
    // with too little room above, the card hangs below the pointer instead.
@@ -321,13 +398,5 @@ pub fn build() -> Option<RawDiv> {
       }
    });
    column = gpui::push_div(column, card);
-
-   let mut catcher = gpui::raw_div()?;
-   gpui::style_div(&mut catcher, |s| {
-      s.set(s.at.position, POSITION_ABSOLUTE);
-      s.lengths(&s.at.inset, gpui_px(0.0));
-      s.lengths(&s.at.size, gpui::W_FULL);
-   });
-   crate::modal::listen_mouse_down(&mut catcher, std::ptr::dangling_mut::<u8>(), &CATCHER_VTBL);
    Some(gpui::push_div(catcher, column))
 }

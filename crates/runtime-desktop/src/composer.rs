@@ -1139,7 +1139,13 @@ pub mod buttons {
             let button = unsafe { event.add(crate::double_click::BUTTON).read() };
             if button == crate::double_click::RIGHT {
                // SAFETY: as above.
-               unsafe { crate::popup_menu::note_right_click(event) };
+               let account = ACCOUNT
+                  .lock()
+                  .unwrap_or_else(PoisonError::into_inner)
+                  .iter()
+                  .any(|button| button.id == id);
+               // SAFETY: as above.
+               unsafe { crate::popup_menu::note_right_click(event, account) };
                // A right click opens the button's own menu, never a press.
                let _ = worker().send(id | CONTEXT_MENU);
                return;

@@ -355,6 +355,14 @@ pub fn join(stack: *mut RawDiv) {
          }
       }
       drop(panels);
+      // An account row button's popup menu, last, so it sits right above the
+      // account row like one of Discord's own settings menus.
+      if let Some((px, menu)) = crate::popup_menu::account_card()
+         && let Some(holder) = menu_holder(menu, top, px)
+      {
+         room.push(px);
+         cards.push(holder);
+      }
       if cards.is_empty() {
          return;
       }
@@ -370,6 +378,21 @@ pub fn join(stack: *mut RawDiv) {
       unsafe { ptr::write(stack, div) };
       CARDS.with_borrow_mut(|held| held.extend(cards));
    }));
+}
+
+/// Lays a popup menu's card over its spacer, `top` down the stack and `px`
+/// tall, with a little room at its sides.
+fn menu_holder(menu: RawDiv, top: f32, px: f32) -> Option<RawDiv> {
+   let mut holder = v_stack(0.0)?;
+   style_div(&mut holder, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui_px(top));
+      s.length(s.at.inset[1], gpui_px(0.0));
+      s.length(s.at.inset[3], gpui_px(0.0));
+      s.length(s.at.size[1], gpui_px(px));
+      s.pad_xy(8.0, 0.0);
+   });
+   Some(push_div(holder, menu))
 }
 
 /// The room one panel takes in the stack.

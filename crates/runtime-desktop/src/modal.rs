@@ -2838,7 +2838,7 @@ unsafe extern "C" fn overlay_render_detour(
       push_modal(sret, window, cx);
       if !sret.is_null() {
          let _ = std::panic::catch_unwind(|| {
-            if let Some(menu) = crate::popup_menu::build() {
+            if let Some(menu) = crate::popup_menu::build(false) {
                push_overlay(sret, menu);
             }
          });
@@ -2990,7 +2990,7 @@ unsafe extern "C" fn settings_layer_detour(
          let notices = unsafe { crate::notices::build(window, app) };
          // A plugin's popup menu goes over Settings too, which covers the
          // workspace's overlays.
-         let popup = crate::popup_menu::build();
+         let popup = crate::popup_menu::build(true);
          (scrim, notices, popup)
       });
       if scrim.is_none() && notices.is_none() && popup.is_none() {

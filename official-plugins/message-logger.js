@@ -1,5 +1,5 @@
 // @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
-// @version 1.1.0
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -11,18 +11,9 @@
 const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
+// Vencord's "Delete Style" has two choices; here a deleted message always gets the red
+// overlay, since the red text style could not color every part of a message the same way.
 const settings = phoenix.settings.define({
-  deleteStyle: {
-    type: "select",
-    title: L("Silme Stili", "Delete Style"),
-    description: L("Silinen mesajların görünümü", "The style of deleted messages"),
-    options: [
-      { value: "text", label: L("Kırmızı yazı", "Red text") },
-      { value: "overlay", label: L("Kırmızı kaplama", "Red overlay") },
-    ],
-    default: "text",
-    onChange: () => accessory.update(),
-  },
   logDeletes: {
     type: "switch",
     title: L("Silinenleri Kaydet", "Log Deletes"),
@@ -111,8 +102,6 @@ const LOG_LIMIT = 2000;
 const EPHEMERAL = 64;
 /// Older versions and deleted attachments are drawn in Discord's muted grey.
 const MUTED = 0xff949ba4;
-/// Vencord's text style: `--text-default` and the other text colors of a deleted message.
-const DELETED_TEXT = 0xfff04747;
 /// Vencord's overlay style: `hsl(var(--red-430-hsl)) / 15%` behind the whole message.
 const DELETED_OVERLAY = 0x26f04747;
 /// The bot Vencord ignores in its support channels, and their category.
@@ -382,8 +371,8 @@ function note(ctx) {
 }
 
 /// Vencord renders the older versions inside the message, before its current content (`above`),
-/// and styles a deleted message through its CSS: the overlay is a red background behind the whole
-/// row (`background`), the text style recolors the text alone (`textColor`). `collapse` folds a
+/// and styles a deleted message through its CSS: here always its overlay style, a red background
+/// behind the whole row (`background`). `collapse` folds a
 /// deleted message into one line like a blocked one, until it is pressed.
 const main = phoenix.ui.addMessageAccessory({
   placement: "content",
@@ -402,10 +391,7 @@ const main = phoenix.ui.addMessageAccessory({
     const folded = entry.deleted && settings.collapseDeleted;
     if (!lines.length && !shown && !folded) return null;
     const result = { text: lines.join("\n"), markup: true, color: MUTED, above: true };
-    if (shown) {
-      if (settings.deleteStyle === "overlay") result.background = DELETED_OVERLAY;
-      else result.textColor = DELETED_TEXT;
-    }
+    if (shown) result.background = DELETED_OVERLAY;
     if (folded) {
       result.collapse = L("1 silinmiş mesaj", "1 deleted message");
       result.collapseOpen = L("Silinen mesajı gizle", "Hide deleted message");

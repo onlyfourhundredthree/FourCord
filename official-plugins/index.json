@@ -4,8 +4,8 @@
     "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.1.0",
-    "sha256": "e67265c33a741dea7b09427000d20045a7b6a4c38421ba55383d528f8724c6c8"
+    "version": "1.2.0",
+    "sha256": "b1e0c5b02e8d150ae1ec09adbded3652d0db0b8d530968d2453a2406e843af4a"
   },
   {
     "id": "relationship-notifier",
