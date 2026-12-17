@@ -203,13 +203,8 @@ pub fn platforms_from(event: &str, json: &str) {
       "GUILD_CREATE" | "GUILD_MEMBERS_CHUNK" => take_all(map, value.get("presences")),
       "GUILD_MEMBER_LIST_UPDATE" => {
          for op in value.get("ops").and_then(Value::as_array).into_iter().flatten() {
-            let items = op
-               .get("items")
-               .and_then(Value::as_array)
-               .cloned()
-               .or_else(|| op.get("item").map(|item| vec![item.clone()]))
-               .unwrap_or_default();
-            for item in &items {
+            let many = op.get("items").and_then(Value::as_array).into_iter().flatten();
+            for item in many.chain(op.get("item")) {
                if let Some(member) = item.get("member") {
                   take_member(map, member);
                }

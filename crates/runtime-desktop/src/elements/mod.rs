@@ -925,6 +925,8 @@ mod tests {
 
    #[test]
    fn a_recording_counts_each_path_most_often_first_up_to_its_limit_and_lights_one() {
+      // Recording changes what a theme flush does, which the theme tests count.
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
       let clear = || super::SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
       clear();
       super::RECORDING.store(true, std::sync::atomic::Ordering::Release);

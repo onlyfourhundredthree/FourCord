@@ -262,6 +262,27 @@ fn row(index: usize, item: &Item) -> Option<RawDiv> {
    crate::modal::listen_mouse_down(&mut row, (index + 1) as *mut u8, &ROW_VTBL).then_some(row)
 }
 
+/// Whether a menu of `rows` rows fits above a pointer `y` pixels down the
+/// window: each row is at least 32 tall with 2 between, plus the card's 6 of
+/// padding and 1 of border each side.
+fn opens_above(y: f32, rows: usize) -> bool {
+   let rows = rows as f32;
+   let height = rows * 32.0 + (rows - 1.0).max(0.0) * 2.0 + 14.0;
+   y - 4.0 >= height
+}
+
+#[cfg(test)]
+mod tests {
+   use super::opens_above;
+
+   #[test]
+   fn a_menu_near_the_top_opens_below_the_pointer() {
+      assert!(opens_above(700.0, 3));
+      assert!(!opens_above(40.0, 1));
+      assert!(!opens_above(90.0, 3));
+   }
+}
+
 /// The open menu, over the whole window, or `None` when none is open.
 pub fn build() -> Option<RawDiv> {
    let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -283,15 +304,21 @@ pub fn build() -> Option<RawDiv> {
    // Presses on the card's padding stop there rather than closing it.
    crate::modal::swallow_presses(&mut card);
 
-   // A column as tall as the space above the pointer, its card at the bottom.
+   // A column as tall as the space above the pointer, its card at the bottom;
+   // with too little room above, the card hangs below the pointer instead.
    let (x, y) = menu.at;
+   let above = opens_above(y, menu.items.len());
    let mut column = gpui::v_stack(0.0)?;
    gpui::style_div(&mut column, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], gpui_px(0.0));
       s.length(s.at.inset[3], gpui_px(x));
-      s.length(s.at.size[1], gpui_px((y - 4.0).max(0.0)));
-      s.set(s.at.justify_content, JUSTIFY_FLEX_END);
+      if above {
+         s.length(s.at.inset[0], gpui_px(0.0));
+         s.length(s.at.size[1], gpui_px((y - 4.0).max(0.0)));
+         s.set(s.at.justify_content, JUSTIFY_FLEX_END);
+      } else {
+         s.length(s.at.inset[0], gpui_px(y + 4.0));
+      }
    });
    column = gpui::push_div(column, card);
 

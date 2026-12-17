@@ -26,8 +26,11 @@ use std::{
    },
 };
 
-/// The file whose time says how new a home's settings are.
-const STAMP: &str = "plugins.json";
+/// The files the user's own settings live in. `launcher.conf` is left out:
+/// the launcher writes it whether or not anything was set.
+const SETTINGS_FILES: [&str; 2] = ["plugins.json", "themes.json"];
+/// The folders whose files are the user's own settings and plugin data.
+const SETTINGS_FOLDERS: [&str; 2] = ["storage", "themes"];
 /// Notes which left-behind folder a home already took settings from.
 const ADOPTED: &str = "adopted-from.txt";
 /// How often the mirror is brought up to date.
@@ -35,6 +38,22 @@ const MIRROR_EVERY: Duration = Duration::from_secs(60);
 
 fn modified(path: &Path) -> Option<SystemTime> {
    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+/// When `dir`'s settings last changed, or `None` when it holds none: a
+/// setting never changed leaves no `plugins.json`, but plugin data and themes
+/// are settings too.
+fn settings_time(dir: &Path) -> Option<SystemTime> {
+   let files = SETTINGS_FILES.iter().filter_map(|name| modified(&dir.join(name)));
+   let in_folders = SETTINGS_FOLDERS.iter().flat_map(|folder| {
+      fs::read_dir(dir.join(folder))
+         .into_iter()
+         .flatten()
+         .flatten()
+         .filter(|entry| entry.path().is_file())
+         .filter_map(|entry| entry.metadata().and_then(|meta| meta.modified()).ok())
+   });
+   files.chain(in_folders).max()
 }
 
 /// The data folder's name, like `Discord-PhoenixData`, which tells channels
@@ -86,13 +105,13 @@ fn left_behind(home: &Path) -> Vec<PathBuf> {
          }
       }
    }
-   found.retain(|dir| dir.join(STAMP).is_file());
+   found.retain(|dir| settings_time(dir).is_some());
    found
 }
 
-/// What a home took settings from: the folder and its stamp's time.
+/// What a home took settings from: the folder and its settings' time.
 fn mark(dir: &Path) -> String {
-   let time = modified(&dir.join(STAMP))
+   let time = settings_time(dir)
       .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
       .map_or(0, |time| time.as_secs());
    format!("{}|{time}", dir.display())
@@ -101,12 +120,12 @@ fn mark(dir: &Path) -> String {
 /// Fills `home` from the newest settings it is missing, before anything reads
 /// them. Runs once at start.
 pub fn adopt(home: &Path) {
-   let ours = modified(&home.join(STAMP));
+   let ours = settings_time(home);
    let adopted = fs::read_to_string(home.join(ADOPTED)).unwrap_or_default();
    let newest = left_behind(home)
       .into_iter()
       .filter(|dir| !adopted.lines().any(|line| line == mark(dir)))
-      .filter_map(|dir| Some((modified(&dir.join(STAMP))?, dir)))
+      .filter_map(|dir| Some((settings_time(&dir)?, dir)))
       .filter(|(time, _)| ours.is_none_or(|ours| *time > ours))
       .max_by_key(|(time, _)| *time);
    if let Some((_, dir)) = newest {
@@ -134,14 +153,17 @@ pub fn adopt(home: &Path) {
    let Some(mirror) = mirror_path(home) else {
       return;
    };
-   let Ok(text) = fs::read_to_string(&mirror) else {
-      return;
-   };
-   match crate::backup::restore(home, &text) {
-      Ok(restored) => {
-         log::info!("settings: restored {} files from {}", restored.files, mirror.display());
-      },
-      Err(err) => log::warn!("settings: couldn't restore {}: {err}", mirror.display()),
+   for source in [mirror.clone(), mirror.with_extension("prev.json")] {
+      let Ok(text) = fs::read_to_string(&source) else {
+         continue;
+      };
+      match crate::backup::restore(home, &text) {
+         Ok(restored) => {
+            log::info!("settings: restored {} files from {}", restored.files, source.display());
+            return;
+         },
+         Err(err) => log::warn!("settings: couldn't restore {}: {err}", source.display()),
+      }
    }
 }
 
@@ -156,6 +178,11 @@ fn mirror(home: &Path, last: &mut Option<String>) {
    let print = crate::backup::fingerprint(&text);
    if print.is_some() && *last == print {
       return;
+   }
+   if last.is_none() && path.is_file() {
+      // The first write of a run keeps the mirror it replaces, so a start that
+      // couldn't restore from it doesn't also lose it.
+      let _ = fs::copy(&path, path.with_extension("prev.json"));
    }
    let written = path
       .parent()
@@ -213,6 +240,19 @@ mod tests {
       adopt(&home);
       assert_eq!(fs::read_to_string(home.join("plugins.json")).unwrap(), r#"{"enabled":["b"]}"#);
       let _ = fs::remove_dir_all(&local);
+   }
+
+   #[test]
+   fn plugin_data_alone_counts_as_settings() {
+      let home = temp("data-only");
+      assert!(settings_time(&home).is_none());
+      // The launcher's own file is no setting of the user's.
+      fs::write(home.join("launcher.conf"), "auto_start=true\n").unwrap();
+      assert!(settings_time(&home).is_none());
+      fs::create_dir_all(home.join("storage")).unwrap();
+      fs::write(home.join("storage").join("relationship-notifier.json"), "{}").unwrap();
+      assert!(settings_time(&home).is_some());
+      let _ = fs::remove_dir_all(&home);
    }
 
    #[test]

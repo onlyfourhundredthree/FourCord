@@ -42,7 +42,7 @@ const CACHE: &str = "official.json";
 /// Plugins that were official once and are not listed any more. A copy of one
 /// that an older loader installed is removed even though no index this
 /// loader read ever listed it.
-const RETIRED: &[&str] = &["call-timer"];
+const RETIRED: &[&str] = &["call-timer", "copy-file-contents"];
 
 /// The index this loader was built with: a bare list of entries, unlike the
 /// site's `{ schema, plugins }`.

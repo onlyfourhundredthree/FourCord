@@ -347,6 +347,30 @@ fn for_cloud(home: &Path, files: Vec<(String, String)>) -> Vec<(String, String)>
 }
 
 /// [`restore`], for a backup that came from the cloud when `cloud` is set.
+/// How many of the settings saved before a restore are kept, newest first.
+const KEEP_BEFORE_RESTORE: usize = 10;
+
+/// Removes all but the newest [`KEEP_BEFORE_RESTORE`] `before-restore-*.json`
+/// files in `backups`, so restores don't pile them up. Other files there,
+/// the user's own, are left alone.
+fn prune_before_restore(backups: &Path) {
+   let Ok(entries) = fs::read_dir(backups) else {
+      return;
+   };
+   let mut saved: Vec<(u64, std::path::PathBuf)> = entries
+      .flatten()
+      .filter_map(|entry| {
+         let name = entry.file_name().to_string_lossy().into_owned();
+         let stamp = name.strip_prefix("before-restore-")?.strip_suffix(".json")?.parse().ok()?;
+         Some((stamp, entry.path()))
+      })
+      .collect();
+   saved.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+   for (_, path) in saved.into_iter().skip(KEEP_BEFORE_RESTORE) {
+      let _ = fs::remove_file(path);
+   }
+}
+
 pub fn restore_with(home: &Path, text: &str, cloud: bool) -> Result<Restored, String> {
    let mut files = parse(text)?;
    if cloud {
@@ -362,6 +386,7 @@ pub fn restore_with(home: &Path, text: &str, cloud: bool) -> Result<Restored, St
       fs::create_dir_all(&backups)
          .and_then(|()| fs::write(&saved_to, current))
          .map_err(|err| tf("Mevcut ayarlar yedeklenemedi, geri yükleme iptal edildi: {}", &[&err]))?;
+      prune_before_restore(&backups);
    }
    let mut launcher_conf = None;
    for (key, content) in &files {
@@ -403,6 +428,21 @@ mod tests {
       ));
       fs::create_dir_all(&dir).unwrap();
       dir
+   }
+
+   #[test]
+   fn only_the_newest_saved_settings_are_kept() {
+      let backups = temp();
+      for stamp in 1..=13 {
+         fs::write(backups.join(format!("before-restore-{stamp}.json")), "{}").unwrap();
+      }
+      fs::write(backups.join("my-own.json"), "{}").unwrap();
+      prune_before_restore(&backups);
+      assert!(!backups.join("before-restore-3.json").exists());
+      assert!(backups.join("before-restore-4.json").exists());
+      assert!(backups.join("before-restore-13.json").exists());
+      assert!(backups.join("my-own.json").exists());
+      let _ = fs::remove_dir_all(&backups);
    }
 
    fn seed(home: &Path) {
