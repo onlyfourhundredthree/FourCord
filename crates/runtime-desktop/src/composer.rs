@@ -206,17 +206,22 @@ pub mod buttons {
       /// The row under a text file attachment's preview, ahead of Discord's
       /// own buttons there.
       Preview,
+      /// The inbox's header, ahead of its friend requests and mark all read
+      /// buttons.
+      Inbox,
    }
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static PREVIEW: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   static INBOX: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
    fn list(place: Place) -> &'static Mutex<Vec<Button>> {
       match place {
          Place::Composer => &BUTTONS,
          Place::Account => &ACCOUNT,
          Place::Preview => &PREVIEW,
+         Place::Inbox => &INBOX,
       }
    }
 
@@ -353,7 +358,7 @@ pub mod buttons {
             crate::mana_theme::request_apply();
             accessories::invalidate_discord_windows();
          },
-         Place::Account => accessories::invalidate_discord_windows(),
+         Place::Account | Place::Inbox => accessories::invalidate_discord_windows(),
       }
    }
 
@@ -374,8 +379,8 @@ pub mod buttons {
 
    /// Stops drawing the buttons `ids`, wherever they are.
    pub fn remove(ids: &[u64]) {
-      let [composer_changed, account_changed, preview_changed] =
-         [Place::Composer, Place::Account, Place::Preview].map(|place| {
+      let [composer_changed, account_changed, preview_changed, inbox_changed] =
+         [Place::Composer, Place::Account, Place::Preview, Place::Inbox].map(|place| {
             let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
             let before = buttons.len();
             buttons.retain(|button| !ids.contains(&button.id));
@@ -392,7 +397,7 @@ pub mod buttons {
       if preview_changed {
          crate::mana_theme::request_apply();
       }
-      if account_changed {
+      if account_changed || inbox_changed {
          accessories::invalidate_discord_windows();
       } else if composer_changed || preview_changed {
          invalidate_composers();
@@ -764,6 +769,8 @@ pub mod buttons {
    /// The account row's microphone button and its menu chevron, which the
    /// account buttons go ahead of.
    const ACCOUNT_ANCHOR: &[u8] = b"account-input-pair";
+   /// The inbox header's row of buttons (friend requests, mark all read).
+   const INBOX_ANCHOR: &[u8] = b"inbox-controls-focus";
    /// The account row's buttons are 2rem boxes around 1.25rem icons.
    const ACCOUNT_PAD_REMS: f32 = 0.375;
    const ACCOUNT_GAP_REMS: f32 = 0.5;
@@ -840,8 +847,38 @@ pub mod buttons {
          crate::user_panel::join(out);
       } else if in_panel && id == ACCOUNT_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
+      } else if id == INBOX_ANCHOR {
+         let _ = panic::catch_unwind(AssertUnwindSafe(|| join_inbox(out)));
       }
       out
+   }
+
+   /// Puts the inbox buttons first in the inbox header's controls, ahead of
+   /// Discord's friend requests and mark all read buttons, in boxes their size.
+   fn join_inbox(controls: *mut RawDiv) {
+      const ALIGN_CENTER: u8 = 4;
+      let buttons = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+      if buttons.is_empty() {
+         return;
+      }
+      let Some(mut ours) = h_row(0.0, false) else {
+         return;
+      };
+      style_div(&mut ours, |s| {
+         s.lengths(&s.at.gap, gpui_rems(ACCOUNT_GAP_REMS));
+         s.set(s.at.align_items, ALIGN_CENTER);
+      });
+      for button in buttons.iter() {
+         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
+            ours = push_cell(ours, cell, button, "fourcord-inbox");
+         }
+      }
+      drop(buttons);
+      // SAFETY: `controls` holds the div `Div::id` just returned, and gets
+      // back the div it becomes.
+      let div = unsafe { ptr::read(controls) };
+      // SAFETY: as above.
+      unsafe { ptr::write(controls, push_div(div, ours)) };
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws

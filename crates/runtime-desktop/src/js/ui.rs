@@ -1761,6 +1761,10 @@ fn add_composer_button<'js>(
       log::warn!("[{plugin}] addFilePreviewButton: Div::id isn't hooked on this build");
       return noop_handle(ctx);
    }
+   if place == buttons::Place::Inbox && !buttons::ids_hooked() {
+      log::warn!("[{plugin}] addInboxButton: Div::id isn't hooked on this build");
+      return noop_handle(ctx);
+   }
    // A promise job of an unloaded plugin can still get here.
    if granted(ctx, plugin).is_none() {
       return noop_handle(ctx);
@@ -2908,6 +2912,18 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
             &account_owner,
             &options,
             composer::buttons::Place::Account,
+         )
+      })?,
+   )?;
+   let inbox_owner = plugin.to_owned();
+   ui.set(
+      "addInboxButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_composer_button(
+            &ctx,
+            &inbox_owner,
+            &options,
+            composer::buttons::Place::Inbox,
          )
       })?,
    )?;

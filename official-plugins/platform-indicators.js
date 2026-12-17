@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.3.0
+// @version 1.3.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -73,8 +73,9 @@ const PLATFORMS = {
     short: L("Mobil", "Mobile"),
     icon: svg(
       "M 187 0 L 813 0 C 916.277 0 1000 83.723 1000 187 L 1000 1313 C 1000 1416.277 916.277 1500 813 1500 L 187 1500 C 83.723 1500 0 1416.277 0 1313 L 0 187 C 0 83.723 83.723 0 187 0 Z M 125 1000 L 875 1000 L 875 250 L 125 250 Z M 500 1125 C 430.964 1125 375 1180.964 375 1250 C 375 1319.036 430.964 1375 500 1375 C 569.036 1375 625 1319.036 625 1250 C 625 1180.964 569.036 1125 500 1125 Z",
-      // Square and padded like the 24x24 icons, so the phone is no taller than they are.
-      "-570 -320 2140 2140",
+      // Square, so it draws in the same box as the 24x24 icons, the phone about as tall as
+      // the monitor with little room beside it.
+      "-325 -75 1650 1650",
     ),
   },
   embedded: {
@@ -220,10 +221,18 @@ function fromRuntime(userId) {
   }
 }
 
+/// A user's platforms in one fixed order, so the same person always draws the same way.
+const ORDER = ["desktop", "web", "mobile", "embedded", "vr"];
+const rank = (platform) => {
+  const at = ORDER.indexOf(platform);
+  return at < 0 ? ORDER.length : at;
+};
+const entriesOf = (status) =>
+  status ? Object.entries(status).sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)) : [];
+
 /// What a member list or message header shows after a name.
 function indicator(userId) {
-  const status = statusOf(userId);
-  const entries = status ? Object.entries(status) : [];
+  const entries = entriesOf(statusOf(userId));
   if (!entries.length) return null;
   return {
     // Shown where the client can't draw icons.
@@ -255,8 +264,7 @@ const badged = new Set();
 /// Sets, or takes away, one user's badges.
 function syncBadge(userId) {
   if (!setBadges || !userId) return;
-  const status = settings.badges ? statusOf(userId) : null;
-  const entries = status ? Object.entries(status) : [];
+  const entries = settings.badges ? entriesOf(statusOf(userId)) : [];
   try {
     if (!entries.length) {
       if (badged.delete(userId)) setBadges(userId, null);
@@ -306,10 +314,9 @@ function redraw(userId) {
 
 /// Spells out what the badges' tooltips say, one line per platform.
 function describe(userId) {
-  const status = statusOf(userId);
-  const lines = status
-    ? Object.entries(status).map(([platform, state]) => `${platformName(platform)}: ${statusName(state)}`)
-    : [];
+  const lines = entriesOf(statusOf(userId)).map(
+    ([platform, state]) => `${platformName(platform)}: ${statusName(state)}`,
+  );
   return lines.join("\n");
 }
 

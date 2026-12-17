@@ -1,5 +1,5 @@
-// @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.
-// @version 1.1.0
+// @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi gelen kutusundaki düğmeden görülebilir.
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord
@@ -200,11 +200,41 @@ function drop(st, cat, id) {
 // Notifications
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// History of every notification, kept across starts
+// ---------------------------------------------------------------------------
+
+const HISTORY_KEY = "history";
+/// Notifications kept; the oldest go first.
+const HISTORY_LIMIT = 1000;
+
+/// [{ t: time, k: "friend" | "request" | "guild" | "group", m: text, u: account }], oldest first.
+const history = (() => {
+  try {
+    const saved = phoenix.storage.get(HISTORY_KEY);
+    return Array.isArray(saved) ? saved.filter((item) => item && typeof item.m === "string") : [];
+  } catch (e) {
+    phoenix.log.warn("relationship-notifier: geçmiş okunamadı", e);
+    return [];
+  }
+})();
+
+function record(key, text) {
+  history.push({ t: Date.now(), k: String(key).split(":")[0], m: text, u: state?.uid });
+  if (history.length > HISTORY_LIMIT) history.splice(0, history.length - HISTORY_LIMIT);
+  try {
+    phoenix.storage.set(HISTORY_KEY, history);
+  } catch (e) {
+    phoenix.log.warn("relationship-notifier: geçmiş yazılamadı", e);
+  }
+}
+
 function notify(key, text, image, shape) {
   const now = Date.now();
   for (const [k, t] of recent) if (now - t > DUPLICATE_TTL) recent.delete(k);
   if (recent.has(key)) return;
   recent.set(key, now);
+  record(key, text);
 
   if (settings.notices) {
     try {
@@ -581,6 +611,80 @@ phoenix.onAccountSwitch((uid) => {
     phoenix.log.warn("relationship-notifier: hesap değişimi işlenemedi", e);
   }
 });
+
+// ---------------------------------------------------------------------------
+// The history, from a button in the inbox's header
+// ---------------------------------------------------------------------------
+
+const fmtTime = (ms) => {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+function showHistory() {
+  // The account in front's, and those from before accounts were recorded.
+  const uid = state?.uid ?? phoenix.currentUserId();
+  const mine = history.filter((item) => !item.u || !uid || item.u === String(uid)).reverse();
+  const text = (kinds) =>
+    mine
+      .filter((item) => kinds.includes(item.k))
+      .map((item) => `[${fmtTime(item.t)}] ${item.m}`)
+      .join("\n") || L("Henüz kayıt yok.", "Nothing recorded yet.");
+  const count = (kinds) => mine.filter((item) => kinds.includes(item.k)).length;
+  const tabs = [
+    [L("Tümü", "All"), ["friend", "request", "guild", "group"]],
+    [L("Arkadaşlar", "Friends"), ["friend"]],
+    [L("İstekler", "Requests"), ["request"]],
+    [L("Sunucular", "Servers"), ["guild"]],
+    [L("Gruplar", "Groups"), ["group"]],
+  ].map(([label, kinds]) => ({ label: `${label} (${count(kinds)})`, text: text(kinds) }));
+  phoenix.ui.showTabs({ title: L("İlişki Geçmişi", "Relationship History"), tabs, selected: 0 });
+}
+
+async function clearHistory() {
+  const picked = await phoenix.ui.choose({
+    title: L("İlişki Geçmişini Temizle", "Clear Relationship History"),
+    message: L(
+      `Kayıttaki ${history.length} bildirimin hepsi silinsin mi?`,
+      `Delete all ${history.length} recorded notifications?`,
+    ),
+    options: [{ label: L("Temizle", "Clear"), danger: true }, L("Vazgeç", "Cancel")],
+  });
+  if (picked !== 0) return;
+  history.length = 0;
+  try {
+    phoenix.storage.set(HISTORY_KEY, history);
+  } catch (e) {
+    phoenix.log.warn("relationship-notifier: geçmiş yazılamadı", e);
+  }
+}
+
+if (phoenix.ui.addInboxButton && phoenix.ui.showTabs) {
+  phoenix.ui.addInboxButton({
+    label: L("İlişki Geçmişi", "Relationship History"),
+    // A person with a minus, for who left.
+    icon:
+      '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M14 8c0-2.21-1.79-4-4-4S6 5.79 6 8s1.79 4 4 4 4-1.79 4-4zm3 2v2h6v-2h-6zM2 18v2h16v-2c0-2.66-5.33-4-8-4s-8 1.34-8 4z"/></svg>',
+    onPress() {
+      try {
+        showHistory();
+      } catch (e) {
+        phoenix.log.warn("relationship-notifier: geçmiş gösterilemedi", e);
+      }
+    },
+    async onContextMenu() {
+      const picked = await phoenix.ui.popupMenu?.({
+        items: [
+          { label: L("Geçmişi Göster", "Show History") },
+          { label: L("Geçmişi Temizle", "Clear History"), danger: true },
+        ],
+      });
+      if (picked === 0) showHistory();
+      else if (picked === 1) await clearHistory();
+    },
+  });
+}
 
 // The plugin may start long after Discord connected, so READY is not coming.
 if (phoenix.currentUserId()) {

@@ -1713,6 +1713,10 @@ declare namespace Phoenix {
     /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
     /// elsewhere it does nothing.
     addAccountButton(options: ButtonOptions): ButtonRemover;
+    /// In the inbox's header, left of its friend requests and mark all read buttons, drawn like
+    /// `addAccountButton`'s with `label` as its tooltip. Desktop Phoenix only; absent on older
+    /// runtimes, and on builds where element ids aren't hooked it logs a warning and does nothing.
+    addInboxButton?(options: ButtonOptions): ButtonRemover;
     /// A button in the row under each text file preview of a message (next to Discord's expand and
     /// download buttons), drawn like `addAccountButton`'s with `label` as its tooltip. Desktop
     /// Phoenix only. On builds where element ids aren't hooked it logs a warning and does

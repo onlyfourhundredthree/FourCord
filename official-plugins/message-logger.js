@@ -1,5 +1,5 @@
-// @description Silinen ve düzenlenen mesajları geçici olarak kaydeder.
-// @version 1.2.0
+// @description Silinen ve düzenlenen mesajları kaydeder; hepsi gelen kutusundaki düğmeden görülebilir.
+// @version 1.3.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -196,6 +196,31 @@ function entryFor(id, channel, guild) {
   return entry;
 }
 
+/// The longest content kept for the history page, so the log file stays small.
+const SAVED_TEXT = 4000;
+
+/// "Global Name (username)", or the username alone.
+function authorName(author) {
+  if (!author) return "";
+  const user = author.username ?? "";
+  return author.global_name && author.global_name !== user ? `${author.global_name} (${user})` : user;
+}
+
+/// What the history page shows of a logged message: who wrote it, what it said and when this
+/// was logged. Taken when it is logged, since the message itself can be gone by then.
+function snapshot(entry, message) {
+  entry.at = Date.now();
+  if (!message) return;
+  const name = authorName(message.author);
+  if (name) entry.author = name;
+  if (typeof message.content === "string") entry.content = message.content.slice(0, SAVED_TEXT);
+  const sent = Date.parse(message.timestamp);
+  if (!Number.isNaN(sent)) entry.sent = sent;
+  if (Array.isArray(message.attachments) && message.attachments.length) {
+    entry.files = message.attachments.map((a) => a.filename).filter(Boolean);
+  }
+}
+
 /// Decides what a delete of `id` does. True when the message is kept on screen.
 function keepDeleted(id, channel, guild) {
   const message = recall(id, channel);
@@ -206,7 +231,9 @@ function keepDeleted(id, channel, guild) {
     cache.delete(id);
     return false;
   }
-  entryFor(id, channel ?? message.channel_id, guild ?? message.guild_id).deleted = true;
+  const entry = entryFor(id, channel ?? message.channel_id, guild ?? message.guild_id);
+  entry.deleted = true;
+  snapshot(entry, message);
   save();
   accessory.update(id);
   return true;
@@ -340,7 +367,10 @@ phoenix.hook(phoenix.gateway.messageUpdate, {
         (entry.edits ??= []).push({ t: Date.parse(p.edited_timestamp), c: old.content });
         logChanged = true;
       }
-      if (logChanged) save();
+      if (logChanged) {
+        snapshot(log.get(p.id), { ...old, ...p, author: p.author ?? old.author });
+        save();
+      }
     }
     remember({ ...(old ?? {}), ...p });
     if (changed) return p;
@@ -424,7 +454,7 @@ const accessory = {
 
 /// Takes a message out of the log. A deleted one is really deleted now, and one that lost
 /// attachments gets them back off its attachment list.
-function clearHistory(id, message) {
+function clearHistory(id, message, batch) {
   const entry = log.get(id);
   if (!entry) return;
   if (entry.deleted) {
@@ -453,7 +483,8 @@ function clearHistory(id, message) {
   }
   log.delete(id);
   hidden.delete(id);
-  save();
+  // Clearing many at once writes the log once, after the last.
+  if (!batch) save();
   accessory.update(id);
 }
 
@@ -518,6 +549,128 @@ phoenix.ui.addMessageAction({
   onPress: (ctx) => clearHistory(ctx.messageId, ctx.message),
 });
 
+// ---------------------------------------------------------------------------
+// The whole log, from a button in the inbox's header
+// ---------------------------------------------------------------------------
+
+/// Entries the history page lists per tab, newest first.
+const PAGE_ENTRIES = 300;
+
+/// "#name" for each channel id, read from Phoenix's cache; a DM or an unknown channel gets none.
+async function channelNames(channelIds) {
+  const names = new Map();
+  const sql = phoenix.stores?.sql;
+  if (!sql) return names;
+  for (const channelId of [...channelIds].slice(0, 80)) {
+    try {
+      const rows = await sql(
+        "SELECT v FROM channels WHERE k LIKE ? LIMIT 1",
+        "%:" + String(channelId).padStart(20, "0"),
+      );
+      let v = rows?.[0]?.v;
+      if (typeof v === "string") v = JSON.parse(v);
+      if (v?.name) names.set(channelId, `#${v.name}`);
+      else if (v?.type === 1) names.set(channelId, L("Özel mesaj", "Direct message"));
+    } catch {}
+  }
+  return names;
+}
+
+/// One entry's heading: when, where and who.
+function heading(entry, when, names) {
+  const place = names.get(entry.channel) ?? `#${entry.channel}`;
+  const who = entry.author ? ` — ${entry.author}` : "";
+  return `[${fmtTime(when)}] ${place}${who}`;
+}
+
+async function showHistory() {
+  const entries = [...log].map(([id, entry]) => {
+    // Logged by an older version, which kept no text: what this start has seen of it, if anything.
+    const seen = cache.get(id);
+    return {
+      id,
+      entry,
+      content: entry.content ?? seen?.content,
+      author: entry.author ?? authorName(seen?.author),
+    };
+  });
+  const lastEdit = (e) => e.entry.edits?.[e.entry.edits.length - 1]?.t ?? 0;
+  const deleted = entries
+    .filter((e) => e.entry.deleted)
+    .sort((a, b) => (b.entry.at ?? 0) - (a.entry.at ?? 0))
+    .slice(0, PAGE_ENTRIES);
+  const edited = entries
+    .filter((e) => e.entry.edits?.length)
+    .sort((a, b) => (b.entry.at ?? lastEdit(b)) - (a.entry.at ?? lastEdit(a)))
+    .slice(0, PAGE_ENTRIES);
+  const names = await channelNames(new Set([...deleted, ...edited].map((e) => e.entry.channel)));
+  const missing = L("(içerik kaydedilmemiş)", "(content was not logged)");
+
+  const deletedText = deleted
+    .map(({ entry, content, author }) => {
+      const lines = [heading({ ...entry, author }, entry.at ?? entry.sent ?? 0, names)];
+      lines.push(content || (entry.files?.length ? "" : missing));
+      if (entry.files?.length) lines.push(`${L("Ekler", "Attachments")}: ${entry.files.join(", ")}`);
+      return lines.filter(Boolean).join("\n");
+    })
+    .join("\n\n");
+  const editedText = edited
+    .map(({ entry, content, author }) => {
+      const lines = [heading({ ...entry, author }, lastEdit({ entry }), names)];
+      for (const edit of entry.edits) lines.push(`  ${fmtTime(edit.t)}  ${edit.c}`);
+      lines.push(`  → ${content ?? missing}`);
+      return lines.join("\n");
+    })
+    .join("\n\n");
+
+  const empty = L("Henüz kayıt yok.", "Nothing logged yet.");
+  phoenix.ui.showTabs({
+    title: L("Mesaj Kaydı", "Message Log"),
+    tabs: [
+      { label: `${L("Silinenler", "Deleted")} (${deleted.length})`, text: deletedText || empty },
+      { label: `${L("Düzenlenenler", "Edited")} (${edited.length})`, text: editedText || empty },
+    ],
+    selected: 0,
+  });
+}
+
+/// Clears every logged message, after asking.
+async function clearAll() {
+  const picked = await phoenix.ui.choose({
+    title: L("Mesaj Kaydını Temizle", "Clear Message Log"),
+    message: L(
+      `Kayıttaki ${log.size} mesajın hepsi temizlensin mi? Silinen mesajlar ekrandan da kalkar.`,
+      `Clear all ${log.size} logged messages? Deleted messages also leave the screen.`,
+    ),
+    options: [{ label: L("Temizle", "Clear"), danger: true }, L("Vazgeç", "Cancel")],
+  });
+  if (picked !== 0) return;
+  for (const id of [...log.keys()]) clearHistory(id, undefined, true);
+  save();
+}
+
+if (phoenix.ui.addInboxButton && phoenix.ui.showTabs) {
+  phoenix.ui.addInboxButton({
+    label: L("Mesaj Kaydı", "Message Log"),
+    // A clock turning back, for the history of messages.
+    icon:
+      '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>',
+    onPress() {
+      showHistory().catch((e) => phoenix.log.warn("message-logger: kayıt gösterilemedi", e));
+    },
+    async onContextMenu() {
+      const picked = await phoenix.ui.popupMenu?.({
+        items: [
+          { label: L("Kaydı Göster", "Show Log") },
+          { label: L("Kaydı Temizle", "Clear Log"), danger: true },
+        ],
+      });
+      if (picked === 0) await showHistory();
+      else if (picked === 1) await clearAll();
+    },
+  });
+}
+
 /// Vencord adds it to the channel, thread, DM and group DM menus. Phoenix's user menu carries no
 /// channel, so only the channel menu (which also serves threads) gets it.
 phoenix.ui.addMenuAction?.({
@@ -532,6 +685,7 @@ phoenix.ui.addMenuAction?.({
   onPress(ctx) {
     const channel = ctx.channelId ?? ctx.id;
     const found = [...log].filter(([, entry]) => entry.channel === channel).map(([id]) => id);
-    for (const id of found) clearHistory(id);
+    for (const id of found) clearHistory(id, undefined, true);
+    save();
   },
 });

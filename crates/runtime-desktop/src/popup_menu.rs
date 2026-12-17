@@ -357,7 +357,39 @@ fn card(menu: &Open, min_width: f32) -> Option<RawDiv> {
 pub fn account_card() -> Option<(f32, RawDiv)> {
    let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
    let menu = open.as_ref().filter(|menu| menu.account)?;
-   Some((menu_height(menu.items.len()), card(menu, 0.0)?))
+   let mut card = card(menu, 0.0)?;
+   // GPUI hands every mouse-down listener every press in the window, so the
+   // card itself sees a press anywhere else, and closes the menu on it.
+   crate::modal::listen_mouse_down(&mut card, std::ptr::dangling_mut::<u8>(), &OUTSIDE_VTBL);
+   Some((menu_height(menu.items.len()), card))
+}
+
+/// The user area card's listener, which closes the menu on a press outside it.
+static OUTSIDE_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     outside_press as *const c_void,
+   call_mut:      outside_press as *const c_void,
+   call:          outside_press as *const c_void,
+   extra:         std::ptr::null(),
+};
+
+/// Rust ABI like the `Fn::call` slot it fills. In the capture phase, which
+/// every listener gets before anything can stop the press.
+unsafe fn outside_press(
+   _data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_CAPTURE && !crate::modal::hovered(hitbox, window) {
+         finish(-1);
+      }
+   });
 }
 
 /// The open menu, over the whole window, or `None` when none is open.

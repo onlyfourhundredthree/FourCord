@@ -2307,6 +2307,7 @@ mod windows {
                url:     format!("{root}/loaders/{}/{LOADER_ASSET}", old.release),
                version: old.version,
                crc:     old.crc,
+               manifest: None,
             }
          } else {
             let version = loader_version(&manifest)
@@ -2324,6 +2325,7 @@ mod windows {
             }
             Source {
                url: format!("{site}/plugins/{LOADER_ASSET}"),
+               manifest: Some(format!("{site}/version.json")),
                version,
                crc: listed_crc(&manifest, LOADER_ASSET)
                   .context(tr(
@@ -2482,9 +2484,21 @@ mod windows {
    /// The loader this start wants: the site's newest, or the one it keeps for
    /// a Discord build the newest no longer runs on.
    struct Source<'a> {
-      url:     String,
-      version: &'a str,
-      crc:     u32,
+      url:      String,
+      version:  &'a str,
+      crc:      u32,
+      /// The `version.json` that listed it, when it is the newest loader.
+      manifest: Option<String>,
+   }
+
+   /// `url` with a query no cache has seen, so GitHub's CDN, which keeps each
+   /// file for five minutes on its own, answers with what the branch holds.
+   fn fresh_url(url: &str) -> String {
+      let stamp = std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+         .map_or(0, |time| time.as_millis());
+      let joint = if url.contains('?') { '&' } else { '?' };
+      format!("{url}{joint}fourcord={stamp}")
    }
 
    /// Downloads `phoenix.dll` when the wanted loader's version differs from
@@ -2518,7 +2532,36 @@ mod windows {
       // A captive portal, a wrong deploy or a cut-off transfer still writes
       // its body here, and Discord then can't load it and shows the access
       // gate with no error.
-      if !fs::read(&fresh).is_ok_and(|bytes| is_loader(&bytes, expected)) {
+      // Right after a release the CDN can still hand out the old manifest with
+      // the new loader, or the other way round, for up to five minutes. Both
+      // come again past its cache before this counts as a broken download.
+      let mut version = version.to_owned();
+      let mut verified = fs::read(&fresh).is_ok_and(|bytes| is_loader(&bytes, expected));
+      for attempt in 0..3 {
+         if verified {
+            break;
+         }
+         if attempt > 0 {
+            thread::sleep(Duration::from_secs(3));
+         }
+         if crate::http::download(&fresh_url(url), &fresh, Duration::from_secs(60)).is_err() {
+            continue;
+         }
+         let Ok(bytes) = fs::read(&fresh) else { continue };
+         verified = is_loader(&bytes, expected);
+         // The loader is newer than the manifest this start read.
+         if !verified
+            && let Some(manifest) = source.manifest.as_deref()
+            && let Ok(text) = crate::http::text(&fresh_url(manifest), Duration::from_secs(20))
+            && let Some(crc) = listed_crc(&text, LOADER_ASSET)
+            && let Some(listed) = loader_version(&text)
+            && is_loader(&bytes, crc)
+         {
+            version = listed.to_owned();
+            verified = true;
+         }
+      }
+      if !verified {
          let _ = fs::remove_file(&fresh);
          misstep::bail!(
             "{}",
@@ -2543,7 +2586,7 @@ mod windows {
             )
          );
       }
-      fs::write(stamp, version)?;
+      fs::write(stamp, &version)?;
       Ok(())
    }
 
