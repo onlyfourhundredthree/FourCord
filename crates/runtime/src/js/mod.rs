@@ -1075,6 +1075,32 @@ fn api<'js>(
    )?;
    if permissions.allows(Permission::Gateway) {
       api.set("stores", stores_object(ctx, plugin)?)?;
+      // The platforms the gateway said each user is on, kept from the first
+      // frame on, so a plugin that starts after READY still knows them.
+      let presence = Object::new(ctx.clone())?;
+      presence.set(
+         "platforms",
+         Function::new(ctx.clone(), |ctx: Ctx<'js>, user: String| -> rquickjs::Result<Value<'js>> {
+            let Some(platforms) = user.parse().ok().and_then(crate::presence::platforms) else {
+               return Ok(Value::new_null(ctx));
+            };
+            let object = Object::new(ctx)?;
+            for (platform, status) in platforms {
+               object.set(platform, status)?;
+            }
+            Ok(object.into_value())
+         })?,
+      )?;
+      presence.set(
+         "known",
+         Function::new(ctx.clone(), || {
+            crate::presence::known_users()
+               .into_iter()
+               .map(|id| id.to_string())
+               .collect::<Vec<_>>()
+         })?,
+      )?;
+      api.set("presence", presence)?;
    }
    api.set("discord", discord_object(ctx, plugin, permissions)?)?;
    let granted = Arc::clone(permissions);

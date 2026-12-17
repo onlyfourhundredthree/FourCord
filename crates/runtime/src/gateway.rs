@@ -909,6 +909,9 @@ unsafe fn run_detour(
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
       _ => {},
    }
+   if let Some(json) = data() {
+      crate::presence::platforms_from(name, json);
+   }
 
    let owners = gateway.owners(id);
    let (true, Some(state), false) = (owners != 0, STATE.get(), IN_JS.get()) else {

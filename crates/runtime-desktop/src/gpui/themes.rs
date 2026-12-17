@@ -854,13 +854,14 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
 /// action's result.
 fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
-   let mut row = b.h_row(10.0, true);
+   // The text on its own line and the buttons under it, so neither is
+   // squeezed however narrow the page is.
    if let Some(about) = b.text_line(
       t("Aynı anda tek tema görünür. Kapatmak Discord'un kendi renklerini geri getirir."),
       b.theme.muted,
       13.0,
    ) {
-      row = b.push_div(row, about);
+      bar = b.push_div(bar, about);
    }
    let mut actions = b.h_row(6.0, false);
    for (id, label, variant, action) in [
@@ -897,8 +898,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    ] {
       actions = b.push_button(actions, id, label, variant, BtnSize::Small, action);
    }
-   row = b.push_div(row, actions);
-   bar = b.push_div(bar, row);
+   bar = b.push_div(bar, actions);
 
    let notice = NOTICE
       .lock()

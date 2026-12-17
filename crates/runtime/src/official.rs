@@ -61,7 +61,6 @@ pub fn compiled(id: &str) -> Option<&'static str> {
       "platform-indicators" => Some(include_str!("../../../official-plugins/platform-indicators.js")),
       "always-expand-roles" => Some(include_str!("../../../official-plugins/always-expand-roles.js")),
       "character-counter" => Some(include_str!("../../../official-plugins/character-counter.js")),
-      "copy-file-contents" => Some(include_str!("../../../official-plugins/copy-file-contents.js")),
       "disable-call-idle" => Some(include_str!("../../../official-plugins/disable-call-idle.js")),
       "fix-images-quality" => Some(include_str!("../../../official-plugins/fix-images-quality.js")),
       "game-activity-toggle" => Some(include_str!("../../../official-plugins/game-activity-toggle.js")),
@@ -432,7 +431,6 @@ mod tests {
       assert!(allowed("platform-indicators"));
       assert!(allowed("always-expand-roles"));
       assert!(allowed("character-counter"));
-      assert!(allowed("copy-file-contents"));
       assert!(allowed("disable-call-idle"));
       assert!(allowed("fix-images-quality"));
       assert!(allowed("game-activity-toggle"));

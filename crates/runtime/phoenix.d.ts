@@ -1059,6 +1059,13 @@ declare namespace Phoenix {
     /// Read-only SQL over Phoenix's own cache (`files/store/<account>/cache.sqlite`), at most
     /// 10000 rows. Arguments bind to `?` as text. Present with `gateway`.
     readonly stores: Stores;
+    /// `gateway` permission: the platforms (`client_status`) the gateway last said each user is
+    /// on, kept by the runtime from the first frame on, READY's included, so a plugin that starts
+    /// later knows them too. Offline users are left out.
+    readonly presence?: {
+      platforms(userId: string): Record<string, string> | null;
+      known(): string[];
+    };
     /// Runs when the plugin is turned off, reloaded or removed. Hooks and settings go away on their
     /// own, anything else the plugin started is its to undo here.
     onUnload(cleanup: () => void): void;

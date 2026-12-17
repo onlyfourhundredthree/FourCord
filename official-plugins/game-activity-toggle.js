@@ -1,5 +1,5 @@
 // @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
-// @version 1.2.0
+// @version 1.2.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -322,7 +322,24 @@ async function openSpotifyMenu() {
     const accounts = (response.json() ?? []).filter(
       (account) => account.type === "spotify" && !account.revoked,
     );
-    if (accounts.length !== 1 || unloaded) return;
+    if (unloaded) return;
+    if (accounts.length !== 1) {
+      // Vencord shows no menu then; a right click that does nothing reads as broken, so the
+      // menu says why there is nothing to switch.
+      if (typeof phoenix.ui.popupMenu === "function") {
+        await phoenix.ui.popupMenu({
+          title: "Spotify",
+          items: [
+            {
+              label: accounts.length
+                ? L("Birden fazla Spotify hesabı bağlı", "Several Spotify accounts are connected")
+                : L("Bağlı Spotify hesabı yok", "No Spotify account is connected"),
+            },
+          ],
+        });
+      }
+      return;
+    }
     const [account] = accounts;
     const shared = account.show_activity ?? false;
     const label = L("Spotify Etkinliğini Paylaş", "Share Spotify Activity");

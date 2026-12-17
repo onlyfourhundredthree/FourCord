@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.2.1
+// @version 1.3.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -73,7 +73,8 @@ const PLATFORMS = {
     short: L("Mobil", "Mobile"),
     icon: svg(
       "M 187 0 L 813 0 C 916.277 0 1000 83.723 1000 187 L 1000 1313 C 1000 1416.277 916.277 1500 813 1500 L 187 1500 C 83.723 1500 0 1416.277 0 1313 L 0 187 C 0 83.723 83.723 0 187 0 Z M 125 1000 L 875 1000 L 875 250 L 125 250 Z M 500 1125 C 430.964 1125 375 1180.964 375 1250 C 375 1319.036 430.964 1375 500 1375 C 569.036 1375 625 1319.036 625 1250 C 625 1180.964 569.036 1125 500 1125 Z",
-      "0 0 1000 1500",
+      // Square and padded like the 24x24 icons, so the phone is no taller than they are.
+      "-570 -320 2140 2140",
     ),
   },
   embedded: {
@@ -206,7 +207,17 @@ function statusOf(userId) {
   if (!userId || bots.has(userId)) return null;
   const me = phoenix.currentUserId?.();
   if (userId === me && sessions.has(me)) return sessions.get(me);
-  return presences.get(userId) ?? null;
+  return presences.get(userId) ?? fromRuntime(userId);
+}
+
+/// What the runtime kept from the gateway, which saw every presence from the first frame on,
+/// also the READY ones this plugin starts too late for.
+function fromRuntime(userId) {
+  try {
+    return cleanStatus(phoenix.presence?.platforms?.(userId));
+  } catch {
+    return null;
+  }
 }
 
 /// What a member list or message header shows after a name.
@@ -433,3 +444,21 @@ listen("sessionsReplace", (list) => {
 });
 
 phoenix.onAccountSwitch?.(() => redraw());
+
+// Everyone the runtime already knows, drawn once at start: rows drawn before this plugin
+// loaded asked for indicators nobody had yet.
+try {
+  const known = phoenix.presence?.known?.() ?? [];
+  for (const id of known) {
+    if (presences.has(id)) continue;
+    const status = fromRuntime(id);
+    if (status) {
+      presences.set(id, status);
+      dirty.add(id);
+    }
+  }
+  phoenix.log.info(`platform-indicators: başlangıçta bilinen kullanıcı: ${known.length}`);
+  redraw();
+} catch (e) {
+  phoenix.log.warn("platform-indicators: başlangıç durumları okunamadı", e);
+}

@@ -112,7 +112,7 @@ pub fn ask(items: Vec<Item>, timeout: Duration) -> Option<i32> {
          choice: Arc::clone(&choice),
       });
    }
-   crate::modal::refresh_overlays();
+   redraw();
    let picked = choice.wait(timeout).unwrap_or(-1);
    close(&choice);
    Some(picked)
@@ -124,7 +124,7 @@ fn close(choice: &Arc<Choice>) {
    if open.as_ref().is_some_and(|menu| Arc::ptr_eq(&menu.choice, choice)) {
       *open = None;
       drop(open);
-      crate::modal::refresh_overlays();
+      redraw();
    }
 }
 
@@ -133,8 +133,15 @@ fn finish(index: i32) {
    let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner).take();
    if let Some(menu) = open {
       menu.choice.pick(index);
-      crate::modal::refresh_overlays();
+      redraw();
    }
+}
+
+/// Draws the window again now. The overlays' own redraw waits for something
+/// else to draw the workspace, which left the menu unseen until then.
+fn redraw() {
+   crate::modal::refresh_overlays();
+   crate::modal::force_redraw();
 }
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
