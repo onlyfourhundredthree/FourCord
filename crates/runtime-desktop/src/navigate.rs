@@ -21,7 +21,10 @@ use std::{
    },
 };
 
-use phoenix_runtime::UiRefusal;
+use phoenix_runtime::{
+   UiRefusal,
+   navigation::Server,
+};
 
 /// The shortest time between two starts, so a plugin cannot flood the
 /// machine with processes.
@@ -29,10 +32,10 @@ const MIN_GAP: Duration = Duration::from_millis(750);
 
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// The `discord://` link to `channel` in `guild`, or in the DMs without one.
-/// Without a channel it opens the server, or Home.
-fn link(guild: Option<u64>, channel: Option<u64>) -> String {
-   let place = guild.map_or_else(|| "@me".to_owned(), |guild| guild.to_string());
+/// The `discord://` link to `channel` in `server`. Without a channel it opens
+/// the server, or Home.
+fn link(server: Server, channel: Option<u64>) -> String {
+   let place = server.segment();
    match channel {
       Some(channel) => format!("discord://-/channels/{place}/{channel}"),
       None => format!("discord://-/channels/{place}"),
@@ -48,8 +51,8 @@ fn admit(last: &mut Option<Instant>, now: Instant) -> bool {
    true
 }
 
-/// Opens `channel` in `guild` in the front window.
-pub fn open(guild: Option<u64>, channel: Option<u64>) -> Result<(), UiRefusal> {
+/// Opens `channel` in `server` in the front window.
+pub fn open(server: Server, channel: Option<u64>) -> Result<(), UiRefusal> {
    if !admit(&mut LAST.lock().unwrap_or_else(PoisonError::into_inner), Instant::now()) {
       log::warn!("navigation: a link is already on its way, this one was dropped");
       return Err(UiRefusal::Failed);
@@ -61,7 +64,7 @@ pub fn open(guild: Option<u64>, channel: Option<u64>) -> Result<(), UiRefusal> {
    // Ids only, never shell text: `Command` passes each argument on its own.
    let mut command = Command::new(exe);
    command
-      .args(["--url", "--", &link(guild, channel)])
+      .args(["--url", "--", &link(server, channel)])
       // A second instance must hand the link over, never stay up.
       .env_remove("DISCORD_DESKTOP_MULTI_INSTANCE");
    match command.spawn() {
@@ -79,10 +82,11 @@ mod tests {
 
    #[test]
    fn links_name_the_server_or_the_dms() {
-      assert_eq!(link(Some(1), Some(2)), "discord://-/channels/1/2");
-      assert_eq!(link(Some(1), None), "discord://-/channels/1");
-      assert_eq!(link(None, Some(3)), "discord://-/channels/@me/3");
-      assert_eq!(link(None, None), "discord://-/channels/@me");
+      assert_eq!(link(Server::Guild(1), Some(2)), "discord://-/channels/1/2");
+      assert_eq!(link(Server::Guild(1), None), "discord://-/channels/1");
+      assert_eq!(link(Server::Dms, Some(3)), "discord://-/channels/@me/3");
+      assert_eq!(link(Server::Dms, None), "discord://-/channels/@me");
+      assert_eq!(link(Server::Favorites, Some(4)), "discord://-/channels/@favorites/4");
    }
 
    #[test]

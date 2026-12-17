@@ -160,10 +160,11 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 23] = [
+const GRANTED: [(&str, Option<Permission>); 24] = [
    ("types", None),
    ("entities", None),
    ("host", None),
+   ("navigation", None),
    ("log", None),
    ("storage", None),
    ("settings", None),
@@ -260,6 +261,7 @@ pub struct Exports {
    gif:           Option<handlers::gif_handler::Guest>,
    voice:         Option<handlers::voice_join_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
+   navigation:    Option<handlers::navigation_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
 }
 
@@ -297,6 +299,7 @@ impl Exports {
          gif:           optional!(gif_handler),
          voice:         optional!(voice_join_handler),
          account:       optional!(account_handler),
+         navigation:    optional!(navigation_handler),
          gateway_send:  optional!(gateway_send_handler),
       })
    }
@@ -1196,6 +1199,26 @@ impl Host {
             Box::pin(async move {
                match instance.account.as_ref() {
                   Some(handler) => handler.call_switched(accessor, user).await,
+                  None => Ok(()),
+               }
+            })
+         }));
+      }
+   }
+
+   /// Tells every running plugin that exports `navigation-handler` that the
+   /// front window shows `location` now.
+   pub fn channel_selected(&self, location: crate::navigation::Location) {
+      let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
+      for session in plugins.iter().filter_map(|plugin| plugin.session()) {
+         session.run(Box::new(move |accessor, instance| {
+            Box::pin(async move {
+               let place = bindings::sunbird::plugin::types::Place {
+                  channel: Some(location.channel),
+                  guild:   location.guild,
+               };
+               match instance.navigation.as_ref() {
+                  Some(handler) => handler.call_channel_selected(accessor, place).await,
                   None => Ok(()),
                }
             })

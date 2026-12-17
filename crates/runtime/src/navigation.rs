@@ -20,6 +20,38 @@ pub struct Location {
    pub channel: u64,
 }
 
+/// Where `transitionToGuild` goes: a server, the DMs (`@me`) or Favorites
+/// (`@favorites`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+   Dms,
+   Favorites,
+   Guild(u64),
+}
+
+impl Server {
+   /// The `/channels/<server>` segment of a Discord link.
+   #[must_use]
+   pub fn segment(self) -> String {
+      match self {
+         Self::Dms => "@me".to_owned(),
+         Self::Favorites => "@favorites".to_owned(),
+         Self::Guild(id) => id.to_string(),
+      }
+   }
+
+   /// A `guildId` as plugins pass it: an id, `@me`, `@favorites`, or none for
+   /// the DMs.
+   #[must_use]
+   pub fn parse(text: Option<&str>) -> Option<Self> {
+      match text {
+         None | Some("@me") => Some(Self::Dms),
+         Some("@favorites") => Some(Self::Favorites),
+         Some(id) => id.parse().ok().filter(|id| *id != 0).map(Self::Guild),
+      }
+   }
+}
+
 /// What the handlers were last told.
 static CURRENT: Mutex<Option<Location>> = Mutex::new(None);
 
@@ -83,9 +115,13 @@ fn worker() -> &'static mpsc::Sender<u64> {
                   channel,
                };
                let changed = settle(&mut CURRENT.lock().unwrap_or_else(PoisonError::into_inner), next);
-               if let Some(location) = changed
-                  && let Some(engine) = crate::engine()
-               {
+               let Some(location) = changed else {
+                  continue;
+               };
+               if let Some(host) = crate::wasm::host() {
+                  host.channel_selected(location);
+               }
+               if let Some(engine) = crate::engine() {
                   engine.channel_selected(location);
                }
             }
@@ -97,6 +133,17 @@ fn worker() -> &'static mpsc::Sender<u64> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn servers_parse_as_plugins_name_them() {
+      assert_eq!(Server::parse(None), Some(Server::Dms));
+      assert_eq!(Server::parse(Some("@me")), Some(Server::Dms));
+      assert_eq!(Server::parse(Some("@favorites")), Some(Server::Favorites));
+      assert_eq!(Server::parse(Some("42")), Some(Server::Guild(42)));
+      assert_eq!(Server::parse(Some("0")), None);
+      assert_eq!(Server::parse(Some("1 --x")), None);
+      assert_eq!(Server::Favorites.segment(), "@favorites");
+   }
 
    #[test]
    fn only_a_new_location_is_told() {

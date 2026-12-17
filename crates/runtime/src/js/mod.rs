@@ -1060,24 +1060,29 @@ fn navigation_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obje
       Function::new(
          ctx.clone(),
          |ctx: Ctx<'js>, guild: Value<'js>, channel: Opt<Value<'js>>| -> rquickjs::Result<bool> {
-            let id = |value: &Value<'js>, what: &str| -> rquickjs::Result<Option<u64>> {
-               if value.is_null() || value.is_undefined() {
-                  return Ok(None);
-               }
-               value
-                  .as_string()
-                  .and_then(|text| text.to_string().ok())
-                  .and_then(|text| text.parse::<u64>().ok())
-                  .filter(|id| *id != 0)
-                  .map(Some)
-                  .ok_or_else(|| Exception::throw_type(&ctx, &format!("{what} must be an id string")))
+            let text = |value: &Value<'js>| -> Option<String> {
+               value.as_string().and_then(|text| text.to_string().ok())
             };
-            let guild = id(&guild, "guildId")?;
-            let channel = match channel.0 {
-               Some(channel) => id(&channel, "channelId")?,
+            let server = if guild.is_null() || guild.is_undefined() {
+               Some(crate::navigation::Server::Dms)
+            } else {
+               text(&guild).and_then(|text| crate::navigation::Server::parse(Some(&text)))
+            }
+            .ok_or_else(|| {
+               Exception::throw_type(&ctx, "guildId must be an id string, \"@me\" or \"@favorites\"")
+            })?;
+            let channel = match channel.0.filter(|value| !value.is_null() && !value.is_undefined()) {
+               Some(value) => {
+                  Some(
+                     text(&value)
+                        .and_then(|text| text.parse::<u64>().ok())
+                        .filter(|id| *id != 0)
+                        .ok_or_else(|| Exception::throw_type(&ctx, "channelId must be an id string"))?,
+                  )
+               },
                None => None,
             };
-            Ok(crate::platform().is_some_and(|platform| platform.navigate(guild, channel).is_ok()))
+            Ok(crate::platform().is_some_and(|platform| platform.navigate(server, channel).is_ok()))
          },
       )?,
    )?;

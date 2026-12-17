@@ -528,6 +528,23 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "navigation-handler",
+         grant:   None,
+         methods: &["channel_selected"],
+         items:   quote! {
+            /// The front window shows another channel, `place`, as
+            /// `CHANNEL_SELECT` does on web. Desktop only.
+            async fn channel_selected(_place: #imports::types::Place) {}
+         },
+         forward: quote! {
+            impl #handlers::navigation_handler::Guest for SunbirdExports {
+               async fn channel_selected(place: #imports::types::Place) {
+                  <#ty as Plugin>::channel_selected(place).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "commands-handler",
          grant:   None,
          methods: &["command"],

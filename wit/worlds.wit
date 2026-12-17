@@ -11,6 +11,7 @@ interface lifecycle {
 /// Every plugin. A plugin adds a grant by including its world, so its imports are its grants.
 world base {
    import host;
+   import navigation;
    import log;
    import storage;
    import settings;
@@ -87,5 +88,6 @@ world plugin {
    export gif-handler;
    export voice-join-handler;
    export account-handler;
+   export navigation-handler;
    export gateway-send-handler;
 }

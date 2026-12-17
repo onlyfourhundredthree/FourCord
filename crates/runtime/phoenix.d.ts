@@ -1046,12 +1046,13 @@ declare namespace Phoenix {
     onChannelSelect(handler: (location: ChannelLocation) => void): Remover;
     /// Whether Phoenix's cache holds `channelId`, like `ChannelStore.hasChannel`.
     channelExists(channelId: string): boolean;
-    /// Opens `channelId` in server `guildId` (`null` for the DMs) in the front window, or the
-    /// server itself (Home for `null`) without a channel, as a `discord://` link does. Phoenix
+    /// Opens `channelId` in server `guildId` (`null` or `"@me"` for the DMs, `"@favorites"` for
+    /// Favorites) in the front window, or the server itself (Home for the DMs) without a channel,
+    /// as a `discord://` link does. Phoenix
     /// brings its window to the front. Returns whether the link went out; a second call within
     /// 750 ms is dropped. Throws when an id isn't an id string. Desktop Phoenix on Windows and
     /// Linux.
-    transitionToGuild(guildId: string | null, channelId?: string): boolean;
+    transitionToGuild(guildId: string | "@me" | "@favorites" | null, channelId?: string): boolean;
   }
 
   interface Api {

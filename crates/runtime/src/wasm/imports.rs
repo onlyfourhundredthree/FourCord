@@ -102,6 +102,7 @@ use crate::{
             log as guest_log,
             messages,
             native,
+            navigation,
             rewrite,
             settings,
             storage,
@@ -208,6 +209,34 @@ impl host::Host for Guest {
       session.run(Box::new(move |accessor, exports| {
          Box::pin(async move { exports.lifecycle.call_deferred(accessor, tag, id).await })
       }));
+   }
+}
+
+impl navigation::Host for Guest {
+   fn current(&mut self) -> Option<Place> {
+      crate::navigation::current().map(|location| {
+         Place {
+            channel: Some(location.channel),
+            guild:   location.guild,
+         }
+      })
+   }
+
+   fn channel_exists(&mut self, channel: u64) -> bool {
+      crate::navigation::channel_exists(channel)
+   }
+
+   fn transition_to(&mut self, server: navigation::Server, channel: Option<u64>) -> bool {
+      let server = match server {
+         navigation::Server::Dms => crate::navigation::Server::Dms,
+         navigation::Server::Favorites => crate::navigation::Server::Favorites,
+         navigation::Server::Guild(0) => return false,
+         navigation::Server::Guild(id) => crate::navigation::Server::Guild(id),
+      };
+      if channel == Some(0) {
+         return false;
+      }
+      crate::platform().is_some_and(|platform| platform.navigate(server, channel).is_ok())
    }
 }
 

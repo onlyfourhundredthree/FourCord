@@ -48,6 +48,37 @@ interface account-handler {
    switched: async func(user: snowflake);
 }
 
+/// Where the user is, and opening a place. Desktop only; elsewhere `current` is none, nothing
+/// exists and nothing opens.
+interface navigation {
+   use types.{place, snowflake};
+
+   /// A server, the DMs (`@me`) or Favorites (`@favorites`).
+   variant server {
+      dms,
+      favorites,
+      guild(snowflake),
+   }
+
+   /// The channel the front window shows and its server, `guild` none for a DM. Desktop follows
+   /// channels with a message box: text channels, threads and DMs.
+   current: func() -> option<place>;
+   /// Whether Phoenix's cache holds `channel`.
+   channel-exists: func(channel: snowflake) -> bool;
+   /// Opens `channel` in `server` in the front window, or the server itself (Home for the DMs)
+   /// without one, as a `discord://` link does, and brings Discord to the front. Whether the
+   /// link went out; a second call within 750 ms is dropped. Windows and Linux.
+   transition-to: func(server: server, channel: option<snowflake>) -> bool;
+}
+
+/// Exported by a plugin that follows the channel the user is in.
+interface navigation-handler {
+   use types.{place};
+
+   /// The front window shows another channel, `place`, as `CHANNEL_SELECT` does on web.
+   channel-selected: async func(place: place);
+}
+
 interface log {
    enum level { debug, info, warn, error }
 
