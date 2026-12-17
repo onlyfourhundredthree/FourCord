@@ -98,9 +98,9 @@ fn parse_float(raw: Option<&str>, range: std::ops::RangeInclusive<f32>) -> Optio
    range.contains(&v).then_some(v)
 }
 
-/// The file in `url("file")` (or `url(file)`, single quotes too): a path
-/// relative to the themes folder, with `/` between folders, that names a
-/// picture and doesn't leave the folder.
+/// The file in `url("file")` (or `url(file)`, single quotes too): an
+/// `https://` address, or a path relative to the themes folder, with `/`
+/// between folders, that names a picture and doesn't leave the folder.
 fn background_file(value: &str) -> Option<String> {
    let inner = value.trim().strip_prefix("url(")?.strip_suffix(')')?.trim();
    let file = inner
@@ -108,6 +108,13 @@ fn background_file(value: &str) -> Option<String> {
       .and_then(|rest| rest.strip_suffix('"'))
       .or_else(|| inner.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
       .unwrap_or(inner);
+   // An address on the web, which Discord's image loader fetches itself.
+   if let Some(rest) = file.strip_prefix("https://") {
+      let fine = !rest.is_empty()
+         && file.len() <= 2048
+         && !file.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\'));
+      return fine.then(|| file.to_owned());
+   }
    let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
       .iter()
       .any(|ext| file.to_ascii_lowercase().ends_with(ext));
@@ -288,11 +295,15 @@ mod tests {
       // Through a variable, as a theme's own settings would give it.
       let through = ":root { --pic: url(\"d.png\"); --background-image: var(--pic); }";
       assert_eq!(image(through).as_deref(), Some("d.png"));
+      let web = r#":root { --background-image: url("https://i.imgur.com/abc.png?x=1"); }"#;
+      assert_eq!(image(web).as_deref(), Some("https://i.imgur.com/abc.png?x=1"));
       for bad in [
          "url(\"../secret.png\")",
          "url(\"C:/x.png\")",
          "url(\"/x.png\")",
-         "url(\"https://x.test/a.png\")",
+         "url(\"http://x.test/a.png\")",
+         "url(\"https://\")",
+         "url(\"file:///C:/x.png\")",
          "url(\"notes.txt\")",
          "url(\"a\\\\b.png\")",
          "#fff",

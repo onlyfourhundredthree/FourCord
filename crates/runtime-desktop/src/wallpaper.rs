@@ -1,7 +1,8 @@
-//! A theme's background picture (`--background-image: url("file.png")` in
-//! its `:root`), drawn behind the whole window.
+//! A theme's background picture (`--background-image: url("file.png")` or
+//! `url("https://…")` in its `:root`), drawn behind the whole window.
 //!
-//! GPUI draws a picture from an address, so the file, in the themes folder,
+//! An `https://` address goes to Discord's image loader as it is. GPUI draws
+//! a picture from an address, so a file, in the themes folder,
 //! is served on a loopback listener like [`crate::badge_art`]'s badges. The
 //! address carries the file's time, so a changed picture is fetched anew.
 //! The layout hook puts it first, under everything else, in each window's
@@ -50,6 +51,13 @@ const READ_WAIT: Duration = Duration::from_secs(2);
 /// thread at the theme flush.
 pub fn set(file: Option<String>) -> bool {
    let next = file.and_then(|file| {
+      // An address on the web goes to Discord's image loader as it is.
+      if file.starts_with("https://") {
+         return Some(Showing {
+            url: file.clone(),
+            file,
+         });
+      }
       let path = in_themes(&file)?;
       let time = std::fs::metadata(&path)
          .and_then(|meta| meta.modified())
