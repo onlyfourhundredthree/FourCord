@@ -22,6 +22,7 @@ use phoenix_hook::{
 };
 use phoenix_sigs::locate::{
    WINDOWS_RESTART_SCRIPT,
+   gpui_restart_script,
    windows_restart_script,
 };
 
@@ -90,10 +91,22 @@ fn redirect_script(image: &Image<'static>) {
    const {
       assert!(RESTART_SCRIPT.len() <= WINDOWS_RESTART_SCRIPT.len());
    }
+   // 2.0.101917 names the variables `GPUI_RESTART_*`, which the script reads
+   // then, in the same room since both names grow alike.
+   let gpui = gpui_restart_script();
+   let (original, ours) = if image.read(addr, gpui.len()) == Some(gpui.as_bytes()) {
+      (gpui.len(), RESTART_SCRIPT.replace("ZED_RESTART", "GPUI_RESTART"))
+   } else {
+      (WINDOWS_RESTART_SCRIPT.len(), RESTART_SCRIPT.to_owned())
+   };
+   if ours.len() > original {
+      log::warn!("could not redirect Discord restart: the script outgrew Discord's");
+      return;
+   }
    // GPUI passes the script as a Rust string slice, so keep its original
    // length.
-   let mut script = [b' '; WINDOWS_RESTART_SCRIPT.len()];
-   script[..RESTART_SCRIPT.len()].copy_from_slice(RESTART_SCRIPT.as_bytes());
+   let mut script = vec![b' '; original];
+   script[..ours.len()].copy_from_slice(ours.as_bytes());
    // SAFETY: the locator matched the script and Discord has yet to start.
    if let Err(err) = unsafe { image.write_code(addr, &script) } {
       log::warn!("could not redirect Discord restart: {err}");

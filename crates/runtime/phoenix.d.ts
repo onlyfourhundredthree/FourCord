@@ -1032,6 +1032,28 @@ declare namespace Phoenix {
     cancelRestart(): void;
   }
 
+  /// A channel and its server; `guildId` is null for a DM or when the server isn't cached.
+  interface ChannelLocation {
+    guildId: string | null;
+    channelId: string;
+  }
+
+  interface Navigation {
+    /// The channel the front window shows, else the one Phoenix saved as selected, or null.
+    /// Desktop follows channels with a message box: text channels, threads and DMs.
+    current(): ChannelLocation | null;
+    /// Runs when the front window shows another channel, as `CHANNEL_SELECT` does on web.
+    onChannelSelect(handler: (location: ChannelLocation) => void): Remover;
+    /// Whether Phoenix's cache holds `channelId`, like `ChannelStore.hasChannel`.
+    channelExists(channelId: string): boolean;
+    /// Opens `channelId` in server `guildId` (`null` for the DMs) in the front window, or the
+    /// server itself (Home for `null`) without a channel, as a `discord://` link does. Phoenix
+    /// brings its window to the front. Returns whether the link went out; a second call within
+    /// 750 ms is dropped. Throws when an id isn't an id string. Desktop Phoenix on Windows and
+    /// Linux.
+    transitionToGuild(guildId: string | null, channelId?: string): boolean;
+  }
+
   interface Api {
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
@@ -1075,6 +1097,8 @@ declare namespace Phoenix {
     onAccountSwitch(handler: (userId: string) => void): void;
     /// The signed-in account in front, or null before Phoenix has one.
     currentUserId(): string | null;
+    /// Where the user is, like Discord's `SelectedChannelStore` and `CHANNEL_SELECT`.
+    readonly navigation: Navigation;
     /// The interface language FourCord shows, for plugins that show text in both.
     language(): "tr" | "en";
     /// Reaches any host with `http`, and throws without it.
@@ -1857,11 +1881,15 @@ declare namespace Phoenix {
     }): Remover;
     /// A tab of its own on profiles, after Phoenix's tabs. `render` runs when the profile opens
     /// (not when the tab is picked), and its page stays until `update`.
+    /// Desktop: the tab sits in the full profile's tab list, ahead of Phoenix's tabs, and opens
+    /// its page over the profile when pressed (`render` runs then). Builds without that hook
+    /// put it in the message menu instead, for the message's author.
+    /// `update()` or `update(userId)` redraws the open page; `update({ title })` renames the tab.
     addProfileTab(options: {
       title: string;
       priority?: number;
       render(ctx: ProfileContext): ProfileBlock[] | Promise<ProfileBlock[]>;
-    }): Remover;
+    }): Remover & { update(arg?: string | { title?: string }): void };
     /// Without `message`: a bottom sheet of `options` like Discord's message menu (a plain list
     /// dialog until that menu has been opened once). An option's `icon` is a drawable, or the
     /// accessibility id of a message menu row to borrow its icon, like `"message.actions.delete"`.

@@ -1014,6 +1014,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Opens `channel` in `guild` in the front window, the DMs without a
+   /// guild, and the server itself (or Home) without a channel.
+   fn navigate(&self, _guild: Option<u64>, _channel: Option<u64>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Holds `tweak` for plugin `plugin`.
    fn take(&self, _plugin: &str, _tweak: Tweak) -> Result<Holding, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)

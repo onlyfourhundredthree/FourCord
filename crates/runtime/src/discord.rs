@@ -546,6 +546,7 @@ pub fn observe_request(
    let Some(path) = api_path(url) else {
       return Observed::Now(RequestAction::Pass);
    };
+   crate::badges::note_profile_fetch(method, path);
    // The query can hold search terms, so the trace keeps the path only.
    crate::remote::record(&crate::remote::Trace::Http {
       method,

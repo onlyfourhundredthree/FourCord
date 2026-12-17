@@ -179,6 +179,16 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
          }
       }
    };
+   // 2.0.101917 moves the stack `Div`'s address in from a callee-saved
+   // register set before earlier calls.
+   let saved_local = |at: usize, reg: Reg| {
+      match last_write(setup(at), reg) {
+         Some((_, Op::Move { src, .. })) if isa.caller_saved() & 1 << src == 0 => {
+            local(&steps[..at], src)
+         },
+         _ => false,
+      }
+   };
    let sites = steps
       .iter()
       .enumerate()
@@ -187,7 +197,7 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
          matches!(call.op, Op::Call(_))
             && (isa == Isa::Aarch64 || CALL_LENS.contains(&call.len))
             && held[at]
-            && local(setup, div_reg)
+            && (local(setup, div_reg) || saved_local(at, div_reg))
             && local(setup, rc_reg)
       })
       .filter_map(|(_, call)| {

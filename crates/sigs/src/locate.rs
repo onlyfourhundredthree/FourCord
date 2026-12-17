@@ -1480,7 +1480,7 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          mana_theme::mana_theme(ix).and_then(|found| {
             Ok(format!(
-               "set_global {}, pool {:#x}, pool_set {}, sync {:#x}, drop {:#x}, size {:#x}, \
+               "set_global {}, pool {:#x}, pool_set {}, sync {:x?}, drop {:#x}, size {:#x}, \
                 get_mut {:#x}, colors {:#x}, {:x?}",
                hookable(ix, found.set_global)?,
                found.sync_pool,
@@ -2196,13 +2196,21 @@ pub const WINDOWS_RESTART_SCRIPT: &str = r#"
             }
             "#;
 
-/// Where [`WINDOWS_RESTART_SCRIPT`] sits, read from the image alone.
+/// [`WINDOWS_RESTART_SCRIPT`] as 2.0.101917 and later have it, its variables
+/// named `GPUI_RESTART_*`.
+#[cfg(desktop_locators)]
+#[must_use]
+pub fn gpui_restart_script() -> String {
+   WINDOWS_RESTART_SCRIPT.replace("ZED_RESTART", "GPUI_RESTART")
+}
+
+/// Where [`WINDOWS_RESTART_SCRIPT`], or [`gpui_restart_script`], sits, read
+/// from the image alone.
 #[cfg(desktop_locators)]
 pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
-   crate::one(
-      "Windows restart script",
-      &image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes()),
-   )
+   let mut found = image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes());
+   found.extend(image.find_data(gpui_restart_script().as_bytes()));
+   crate::one("Windows restart script", &found)
 }
 
 /// The `ClientAccessGate` read the runtime makes answer "no gate".

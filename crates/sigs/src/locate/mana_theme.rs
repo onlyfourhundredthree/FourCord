@@ -71,7 +71,8 @@ pub struct ManaTheme {
    pub sync_pool:     usize,
    /// Post-`set_global` sync helper (`fn(&mut gpui::App)`) that rebuilds
    /// Discord's GPUI component `Theme` global from the installed `ManaTheme`.
-   pub sync_theme:    usize,
+   /// 2.0.101900 calls none: `set_global` is followed by `sync_pool` alone.
+   pub sync_theme:    Option<usize>,
    /// `fn(index: usize, theme: ManaTheme, cx: &mut App)`, storing a window's
    /// own theme in that pool. Discord's theme setters call it instead of
    /// `set_global` while the window drawing has a slot, which on Windows the
@@ -123,8 +124,19 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
       return Err(format!("ManaTheme TypeId not found in {global:?}"));
    }
    let (set_global, drop_in_place, size) = locate_set_global(ix, &type_ids)?;
-   let sync_theme = locate_sync_theme(ix, set_global)?;
-   let sync_pool = locate_sync_pool(ix, set_global, sync_theme, readers)?;
+   let sync_theme = locate_sync_theme(ix, set_global);
+   let sync_pool = match &sync_theme {
+      Ok(sync_theme) => locate_sync_pool(ix, set_global, Some(*sync_theme), readers),
+      Err(why) => {
+         locate_sync_pool(ix, set_global, None, readers)
+            .map_err(|err| format!("{why}, and without it {err}"))
+      },
+   }?;
+   // 2.0.101917 moved the shadow loads out of `sync_theme`; it is still the
+   // one call between `set_global` and `sync_pool`.
+   let sync_theme = sync_theme
+      .ok()
+      .or_else(|| sync_theme_between(ix, set_global, sync_pool));
    let get_mut = locate_get_mut(ix)?;
    let colors_size = decode_colors_size(ix, get_mut)?;
    let (theme_ref, colors_ref, pre_filter) = decode_drop_layout(ix, drop_in_place, size)?;
@@ -704,22 +716,51 @@ fn locate_sync_theme(ix: &Index<'_>, set_global: usize) -> Found<usize> {
    one("ManaTheme sync_theme", &next_callees)
 }
 
+/// The single callee every caller of `set_global` invokes between it and
+/// `sync_pool`, when [`locate_sync_theme`] finds no shadow loader.
+fn sync_theme_between(ix: &Index<'_>, set_global: usize, sync_pool: usize) -> Option<usize> {
+   let func = ix.func(set_global).ok()?;
+   let mut between = Vec::new();
+   for caller in func.callers() {
+      let calls = caller.calls();
+      for window in calls.windows(3) {
+         if window[0] == set_global && window[2] == sync_pool {
+            between.push(window[1]);
+         }
+      }
+   }
+   between.sort_unstable();
+   between.dedup();
+   one("ManaTheme sync_theme", &between)
+      .ok()
+      .filter(|&sync_theme| sync_theme != set_global && sync_theme != sync_pool)
+}
+
 /// Locates the `fn(*const c_void, *mut c_void) -> bool` pool sync helper
 /// invoked right after `sync_theme` in `set_global`'s callers, which reads
 /// `App::global::<ManaTheme>` and updates every window's cached `ManaTheme`.
+/// Without a `sync_theme` it is among the calls right after `set_global`.
 fn locate_sync_pool(
    ix: &Index<'_>,
    set_global: usize,
-   sync_theme: usize,
+   sync_theme: Option<usize>,
    readers: &[usize],
 ) -> Found<usize> {
    let func = ix.func(set_global)?;
    let mut candidates = Vec::new();
    for caller in func.callers() {
       let calls = caller.calls();
-      for (idx, pair) in calls.windows(2).enumerate() {
-         if pair[0] == set_global && pair[1] == sync_theme {
-            for &callee in calls[idx + 2..].iter().take(3) {
+      for (idx, &call) in calls.iter().enumerate() {
+         if call != set_global {
+            continue;
+         }
+         let after = match sync_theme {
+            Some(sync_theme) if calls.get(idx + 1) == Some(&sync_theme) => idx + 2,
+            Some(_) => continue,
+            None => idx + 1,
+         };
+         {
+            for &callee in calls[after.min(calls.len())..].iter().take(3) {
                // Later builds inline `App::global` into the pool sync.
                if readers.contains(&callee)
                   || ix

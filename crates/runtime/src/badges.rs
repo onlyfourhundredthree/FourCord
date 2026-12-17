@@ -188,6 +188,25 @@ pub fn refresh() {
    }
 }
 
+/// The user whose profile Discord fetched last, which is the profile it opens.
+static LAST_PROFILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Notes a `GET` of `path` that fetches a profile, so plugin profile tabs know
+/// whose profile is open.
+pub fn note_profile_fetch(method: &str, path: &str) {
+   if method.eq_ignore_ascii_case("GET")
+      && let Some(user) = profile_user(path)
+   {
+      LAST_PROFILE.store(user, Ordering::Release);
+   }
+}
+
+/// The user whose profile Discord fetched last, if any.
+#[must_use]
+pub fn last_profile_user() -> Option<u64> {
+   Some(LAST_PROFILE.load(Ordering::Acquire)).filter(|&user| user != 0)
+}
+
 /// The user whose profile `path` fetches, for `/users/{id}/profile`. `@me` is
 /// the signed-in account.
 #[must_use]

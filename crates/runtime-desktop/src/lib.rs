@@ -82,6 +82,8 @@ mod observers;
 mod drafts;
 mod durable;
 mod official;
+#[cfg(any(windows, target_os = "linux"))]
+mod navigate;
 mod os;
 mod pending_delete;
 mod popup_menu;
@@ -1234,6 +1236,18 @@ impl Platform for Desktop {
          log::warn!("open {url}: {err}");
          UiRefusal::Failed
       })
+   }
+
+   fn navigate(&self, guild: Option<u64>, channel: Option<u64>) -> Result<(), UiRefusal> {
+      #[cfg(any(windows, target_os = "linux"))]
+      {
+         navigate::open(guild, channel)
+      }
+      #[cfg(not(any(windows, target_os = "linux")))]
+      {
+         let _ = (guild, channel);
+         Err(UiRefusal::NotOnThisPlatform)
+      }
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {

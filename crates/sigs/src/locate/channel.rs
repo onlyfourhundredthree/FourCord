@@ -654,7 +654,30 @@ fn exact_load(ix: &Index<'_>, id: &[u8]) -> Found<(usize, usize)> {
       .into_iter()
       .flat_map(|at| ix.loads_of(at..at + 1))
       .collect::<Vec<_>>();
-   one(&format!("{} load", String::from_utf8_lossy(id)), &loads)
+   let what = format!("{} load", String::from_utf8_lossy(id));
+   if loads.len() < 2 {
+      return one(&what, &loads);
+   }
+   // 2.0.101917 packs the id after `tb-members-host` too and loads it more
+   // often; the button's own load passes its length right after, as the
+   // builder's id length argument.
+   let len_arg = ix.isa.slot_arg(1).ok_or("no id length argument register")?;
+   let sized = loads
+      .iter()
+      .copied()
+      .filter(|&(site, _)| {
+         ix.function(site).is_some_and(|func| {
+            let steps = func.steps();
+            steps.iter().position(|step| step.at == site).is_some_and(|at| {
+               steps[at + 1..].iter().take(4).any(|step| {
+                  matches!(step.op, Op::Imm { reg, value }
+                     if reg == len_arg && usize::try_from(value) == Ok(id.len()))
+               })
+            })
+         })
+      })
+      .collect::<Vec<_>>();
+   one(&what, &sized)
 }
 
 /// The channel row's element id, keyed by its channel.

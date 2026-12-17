@@ -308,6 +308,8 @@ pub struct Registry<'js> {
    unloads:            RefCell<HashMap<String, Vec<Function<'js>>>>,
    /// `phoenix.onAccountSwitch` handlers, by plugin.
    switches:           RefCell<HashMap<String, Vec<Function<'js>>>>,
+   /// `phoenix.navigation.onChannelSelect` handlers: id, plugin, handler.
+   channel_selects:    RefCell<Vec<(u64, String, Function<'js>)>>,
    /// The plugin, resolve and reject of each promise a worker thread will
    /// settle, by id.
    pending:            RefCell<HashMap<u64, (String, Function<'js>, Function<'js>)>>,
@@ -588,6 +590,35 @@ impl Engine {
       });
    }
 
+   /// Runs every `phoenix.navigation.onChannelSelect` handler with `location`.
+   pub fn channel_selected(&self, location: crate::navigation::Location) {
+      self.with(|ctx| {
+         let Some(registry) = ctx.userdata::<Registry<'_>>() else {
+            return;
+         };
+         // Copied out, so a handler may add or remove one while they run.
+         let handlers = registry
+            .channel_selects
+            .borrow()
+            .iter()
+            .map(|(_, plugin, handler)| (plugin.clone(), handler.clone()))
+            .collect::<Vec<_>>();
+         drop(registry);
+         if handlers.is_empty() {
+            return;
+         }
+         let Ok(argument) = location_object(&ctx, location) else {
+            return;
+         };
+         for (plugin, handler) in handlers {
+            restart_budget(&ctx);
+            if let Err(err) = handler.call::<_, ()>((argument.clone(),)).catch(&ctx) {
+               log::error!("[{plugin}] onChannelSelect: {err}");
+            }
+         }
+      });
+   }
+
    /// Drops every hook `name` registered, and turns off events nobody else
    /// listens to.
    pub(super) fn unload(&self, name: &str) {
@@ -606,6 +637,10 @@ impl Engine {
             }
          }
          registry.switches.borrow_mut().remove(name);
+         registry
+            .channel_selects
+            .borrow_mut()
+            .retain(|(_, plugin, _)| plugin != name);
          registry.defined.borrow_mut().remove(name);
          registry.granted.borrow_mut().remove(name);
          registry
@@ -968,6 +1003,7 @@ fn registry<'js>(
       chosen: RefCell::default(),
       unloads: RefCell::default(),
       switches: RefCell::default(),
+      channel_selects: RefCell::default(),
       pending: RefCell::default(),
       request_hooks: RefCell::default(),
       response_hooks: RefCell::default(),
@@ -976,6 +1012,99 @@ fn registry<'js>(
       seen: RefCell::default(),
       interceptors: RefCell::default(),
    })
+}
+
+/// `{ guildId, channelId }` as `phoenix.navigation` hands a location over,
+/// with a null `guildId` for a DM.
+fn location_object<'js>(
+   ctx: &Ctx<'js>,
+   location: crate::navigation::Location,
+) -> rquickjs::Result<Object<'js>> {
+   let object = Object::new(ctx.clone())?;
+   match location.guild {
+      Some(guild) => object.set("guildId", guild.to_string())?,
+      None => object.set("guildId", Value::new_null(ctx.clone()))?,
+   }
+   object.set("channelId", location.channel.to_string())?;
+   Ok(object)
+}
+
+/// `phoenix.navigation`: where the user is, and when that changes.
+fn navigation_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
+   static NEXT_SELECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+   let navigation = Object::new(ctx.clone())?;
+   navigation.set(
+      "current",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Value<'js>> {
+         match crate::navigation::current() {
+            Some(location) => Ok(location_object(&ctx, location)?.into_value()),
+            None => Ok(Value::new_null(ctx)),
+         }
+      })?,
+   )?;
+   navigation.set(
+      "channelExists",
+      Function::new(ctx.clone(), |channel: Value<'js>| {
+         channel
+            .as_string()
+            .and_then(|text| text.to_string().ok())
+            .and_then(|text| text.parse::<u64>().ok())
+            .is_some_and(crate::navigation::channel_exists)
+      })?,
+   )?;
+   // `transitionToGuild(guildId | null, channelId?)`, true once the link is on
+   // its way. Ids must be snowflakes, so nothing else reaches the command line.
+   navigation.set(
+      "transitionToGuild",
+      Function::new(
+         ctx.clone(),
+         |ctx: Ctx<'js>, guild: Value<'js>, channel: Opt<Value<'js>>| -> rquickjs::Result<bool> {
+            let id = |value: &Value<'js>, what: &str| -> rquickjs::Result<Option<u64>> {
+               if value.is_null() || value.is_undefined() {
+                  return Ok(None);
+               }
+               value
+                  .as_string()
+                  .and_then(|text| text.to_string().ok())
+                  .and_then(|text| text.parse::<u64>().ok())
+                  .filter(|id| *id != 0)
+                  .map(Some)
+                  .ok_or_else(|| Exception::throw_type(&ctx, &format!("{what} must be an id string")))
+            };
+            let guild = id(&guild, "guildId")?;
+            let channel = match channel.0 {
+               Some(channel) => id(&channel, "channelId")?,
+               None => None,
+            };
+            Ok(crate::platform().is_some_and(|platform| platform.navigate(guild, channel).is_ok()))
+         },
+      )?,
+   )?;
+   let name = plugin.to_owned();
+   navigation.set(
+      "onChannelSelect",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, handler: Function<'js>| -> rquickjs::Result<Function<'js>> {
+            let id = NEXT_SELECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ctx.userdata::<Registry<'js>>()
+               .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?
+               .channel_selects
+               .borrow_mut()
+               .push((id, name.clone(), handler));
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+               if let Some(registry) = ctx.userdata::<Registry<'js>>() {
+                  registry
+                     .channel_selects
+                     .borrow_mut()
+                     .retain(|(held, ..)| *held != id);
+               }
+            })
+         },
+      )?,
+   )?;
+   Ok(navigation)
 }
 
 /// `MESSAGE_CREATE` to `messageCreate`, the key plugins and `phoenix.d.ts` use.
@@ -1060,6 +1189,7 @@ fn api<'js>(
          Ok::<_, rquickjs::Error>(())
       })?,
    )?;
+   api.set("navigation", navigation_object(ctx, plugin)?)?;
    // The signed-in account's id as a string (snowflakes pass 2^53), or null
    // before Phoenix has one.
    api.set(

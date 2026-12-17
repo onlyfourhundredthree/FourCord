@@ -307,6 +307,22 @@ pub fn channel_guild(files: &Path, channel: u64) -> Option<u64> {
    (guild != 0).then_some(guild)
 }
 
+/// Whether Phoenix keeps `channel`, under any guild.
+#[must_use]
+pub fn channel_known(files: &Path, channel: u64) -> bool {
+   database(files)
+      .ok()
+      .and_then(|database| {
+         query(
+            &database,
+            "SELECT k FROM channels WHERE k LIKE ? LIMIT 1",
+            &[format!("%:{channel:0>20}")],
+         )
+         .ok()
+      })
+      .is_some_and(|rows| rows.first("k").is_some())
+}
+
 /// `channel`'s type as Discord numbers it, from the channel Phoenix keeps.
 #[must_use]
 pub fn channel_type(files: &Path, channel: u64) -> Option<u16> {

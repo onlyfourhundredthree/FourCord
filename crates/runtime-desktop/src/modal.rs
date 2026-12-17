@@ -2125,6 +2125,9 @@ fn save_code(plugin: &str, code: &str) {
       }
       return;
    }
+   // A draft is edited without its header, which its info form writes.
+   let full = phoenix_runtime::drafts::with_header(plugin, code);
+   let code = full.as_str();
    let saved = phoenix_runtime::installer::check(plugin, code)
       .and_then(|()| phoenix_runtime::save_source(plugin, code.to_owned()));
    let err = match saved {

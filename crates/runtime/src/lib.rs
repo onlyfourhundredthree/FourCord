@@ -64,6 +64,7 @@ pub mod local;
 pub mod located;
 pub mod markup;
 pub mod native;
+pub mod navigation;
 pub mod official;
 pub mod permissions;
 mod platform;

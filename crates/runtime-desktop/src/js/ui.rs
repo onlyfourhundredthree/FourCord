@@ -1234,11 +1234,12 @@ fn open_page<'js>(
    Ok(obj)
 }
 
-/// A `phoenix.ui.addProfileTab`. Desktop has no profile tabs, so it is a
-/// message action that shows the tab for the message's author in a page.
+/// A `phoenix.ui.addProfileTab`: a tab in the full profile's tab list that
+/// shows the tab for that profile's user in a page over it. Where `Div::id`
+/// isn't hooked, a message action does the same for the message's author.
 struct ProfileTab<'js> {
    plugin: String,
-   title:  String,
+   title:  RefCell<String>,
    render: Function<'js>,
    shown:  RefCell<Option<ShownTab>>,
 }
@@ -1266,11 +1267,15 @@ fn add_profile_tab<'js>(
 ) -> rquickjs::Result<Function<'js>> {
    let tab = Rc::new(ProfileTab {
       plugin: plugin.to_owned(),
-      title:  options.get("title")?,
+      title:  RefCell::new(options.get("title")?),
       render: options.get("render")?,
       shown:  RefCell::new(None),
    });
    let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+
+   if composer::buttons::profile_hooked() {
+      return profile_tab_button(ctx, plugin, tab);
+   }
    let id = NEXT_ACTION.fetch_add(1, Ordering::Relaxed);
 
    let opener = Rc::clone(&tab);
@@ -1291,7 +1296,7 @@ fn add_profile_tab<'js>(
       DesktopAction {
          id,
          plugin: plugin.to_owned(),
-         label: tab.title.clone(),
+         label: tab.title.borrow().clone(),
          icon: None,
          danger: false,
          priority,
@@ -1314,13 +1319,89 @@ fn add_profile_tab<'js>(
    })?;
    remove.set(
       "update",
-      Function::new(ctx.clone(), move |ctx: Ctx<'js>, user: Opt<Option<String>>| {
-         let Some(shown) = tab.shown.borrow().clone() else {
-            return;
-         };
-         if user.0.flatten().is_none_or(|user| user == shown.user) {
-            show_tab(&ctx, &tab, shown.user, TabShow::Refresh);
-         }
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, arg: Opt<Value<'js>>| {
+         update_tab(&ctx, &tab, arg.0, |_| {});
+      })?,
+   )?;
+   Ok(remove)
+}
+
+/// A profile tab's `update(userId?)`, which redraws its open page, or
+/// `update({ title })`, which renames it and runs `renamed`.
+fn update_tab<'js>(
+   ctx: &Ctx<'js>,
+   tab: &Rc<ProfileTab<'js>>,
+   arg: Option<Value<'js>>,
+   renamed: impl FnOnce(&str),
+) {
+   let patch = arg.as_ref().and_then(Value::as_object).filter(|_| {
+      arg.as_ref().is_some_and(|arg| !arg.is_string())
+   });
+   if let Some(patch) = patch {
+      if let Ok(Some(title)) = patch.get::<_, Option<String>>("title") {
+         *tab.title.borrow_mut() = title.clone();
+         renamed(&title);
+      }
+      if let Some(shown) = tab.shown.borrow().clone() {
+         show_tab(ctx, tab, shown.user, TabShow::Refresh);
+      }
+      return;
+   }
+   let user = arg.and_then(|arg| arg.as_string().and_then(|user| user.to_string().ok()));
+   let Some(shown) = tab.shown.borrow().clone() else {
+      return;
+   };
+   if user.is_none_or(|user| user == shown.user) {
+      show_tab(ctx, tab, shown.user, TabShow::Refresh);
+   }
+}
+
+/// [`add_profile_tab`] as a tab in the profile's own tab list, for the user
+/// whose profile Discord fetched last.
+fn profile_tab_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   tab: Rc<ProfileTab<'js>>,
+) -> rquickjs::Result<Function<'js>> {
+   let opener = Rc::clone(&tab);
+   let on_press = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      match phoenix_runtime::badges::last_profile_user() {
+         Some(user) => show_tab(&ctx, &opener, user.to_string(), TabShow::Open),
+         None => phoenix_ui_desktop::toast(phoenix_runtime::i18n::t("Bu profilin kullanıcısı bulunamadı")),
+      }
+   })?;
+   let options = Object::new(ctx.clone())?;
+   options.set("label", tab.title.borrow().clone())?;
+   options.set("onPress", on_press)?;
+   let button = add_composer_button(ctx, plugin, &options, composer::buttons::Place::Profile)?;
+
+   let closer = Rc::clone(&tab);
+   let unregister = button.clone();
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      if let Err(err) = unregister.call::<_, ()>(()).catch(&ctx) {
+         log::error!("[{}] addProfileTab remove: {err}", closer.plugin);
+      }
+      if let Some(shown) = closer.shown.borrow_mut().take() {
+         modal::close_page(shown.page);
+         drop_page_buttons(&ctx, shown.owner);
+      }
+   })?;
+   remove.set(
+      "update",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, arg: Opt<Value<'js>>| {
+         update_tab(&ctx, &tab, arg.0, |title| {
+            let relabel = button
+               .get::<_, Function<'js>>("update")
+               .and_then(|update| {
+                  let patch = Object::new(ctx.clone())?;
+                  patch.set("label", title)?;
+                  update.call::<_, ()>((This(button.clone()), patch))
+               })
+               .catch(&ctx);
+            if let Err(err) = relabel {
+               log::error!("[{}] addProfileTab update: {err}", tab.plugin);
+            }
+         });
       })?,
    )?;
    Ok(remove)
@@ -1379,7 +1460,7 @@ fn present_tab<'js>(
       },
    };
    let spec = PageModalSpec {
-      title: tab.title.clone(),
+      title: tab.title.borrow().clone(),
       sections,
    };
 

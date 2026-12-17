@@ -643,6 +643,9 @@ enum Action {
    NewDraft,
    /// Sends a draft to the site's review queue.
    SubmitDraft(String),
+   /// Opens a draft's info form: its name, description, version, tags and
+   /// permissions.
+   DraftInfo(String),
    DeleteDraft(String),
    TogglePlugin(String),
    EditPluginCode(String),
@@ -864,8 +867,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                ));
                return;
             };
+            // A draft's header is FourCord's, written from its info form.
+            let source = phoenix_runtime::drafts::editable(&name, source);
             crate::modal::open_code_editor(name, source);
          },
+         Action::DraftInfo(id) => crate::drafts::edit_info(id, crate::drafts::After::Save),
          Action::UninstallPlugin(name) => {
             if let Err(err) = phoenix_runtime::uninstall(&name) {
                log::warn!("fourcord settings: uninstall {name}: {err}");

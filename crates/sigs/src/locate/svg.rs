@@ -54,13 +54,6 @@ pub struct SvgBuilders {
 /// and `into_any` the last call writing the function's own return slot. A
 /// style setter on the way loads the style box from the `Svg` it takes.
 pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
-   /// How many calls after `path` a style setter comes.
-   const SETTERS: usize = 6;
-   const HEAD: usize = 16;
-   let isa = ix.isa;
-   let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
-      return Err("no argument registers".to_owned());
-   };
    let mut draws = ix
       .text(BUNDLED_SVG)
       .into_iter()
@@ -68,7 +61,40 @@ pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
       .filter_map(|(site, _)| Some((ix.function(site)?, site)))
       .collect::<Vec<_>>();
    draws.dedup_by_key(|(func, _)| func.start);
-   let (func, load) = one("bundled SVG draw", &draws)?;
+   if draws.len() < 2 {
+      let (func, load) = one("bundled SVG draw", &draws)?;
+      return svg_draw(ix, func, load);
+   }
+   // 2.0.101900 draws the icon in two places; both use the same builders.
+   let mut found = Vec::new();
+   let mut why = Vec::new();
+   for (func, load) in draws {
+      match svg_draw(ix, func, load) {
+         Ok(builders) => found.push(builders),
+         Err(err) => why.push(err),
+      }
+   }
+   let Some(&first) = found.first() else {
+      return Err(format!("bundled SVG draws decode to nothing: {}", why.join("; ")));
+   };
+   if found
+      .iter()
+      .any(|other| (other.new, other.path, other.into_any) != (first.new, first.path, first.into_any))
+   {
+      return Err(format!("bundled SVG draws disagree: {found:x?}"));
+   }
+   Ok(first)
+}
+
+/// [`svg_builders`] read off one function `func` loading the path at `load`.
+fn svg_draw(ix: &Index<'_>, func: Func<'_>, load: usize) -> Found<SvgBuilders> {
+   /// How many calls after `path` a style setter comes.
+   const SETTERS: usize = 6;
+   const HEAD: usize = 16;
+   let isa = ix.isa;
+   let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
+      return Err("no argument registers".to_owned());
+   };
    // macOS arm64 sets up a call's return slot and arguments in outlined stubs,
    // so a stub can be the first call after the path load.
    let steps = func.flat_steps();
@@ -169,9 +195,10 @@ pub fn asset_load(ix: &Index<'_>) -> Found<usize> {
       let path = image
          .read(ptr, len)
          .filter(|_| (3..=200).contains(&len) && index < 100_000)?;
+      // 2.0.101917 bundles `features_ui/code/modules/conjure:home/..`.
       path
          .iter()
-         .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
+         .all(|byte| byte.is_ascii_alphanumeric() || b"/._-:+@".contains(byte))
          .then_some(())
    };
    let mut slots = ix

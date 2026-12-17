@@ -209,12 +209,15 @@ pub mod buttons {
       /// The inbox's header, ahead of its friend requests and mark all read
       /// buttons.
       Inbox,
+      /// The profile's tab list, after Phoenix's own tabs.
+      Profile,
    }
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static PREVIEW: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static INBOX: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   static PROFILE: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
    fn list(place: Place) -> &'static Mutex<Vec<Button>> {
       match place {
@@ -222,6 +225,7 @@ pub mod buttons {
          Place::Account => &ACCOUNT,
          Place::Preview => &PREVIEW,
          Place::Inbox => &INBOX,
+         Place::Profile => &PROFILE,
       }
    }
 
@@ -358,7 +362,9 @@ pub mod buttons {
             crate::mana_theme::request_apply();
             accessories::invalidate_discord_windows();
          },
-         Place::Account | Place::Inbox => accessories::invalidate_discord_windows(),
+         Place::Account | Place::Inbox | Place::Profile => {
+            accessories::invalidate_discord_windows();
+         },
       }
    }
 
@@ -379,8 +385,8 @@ pub mod buttons {
 
    /// Stops drawing the buttons `ids`, wherever they are.
    pub fn remove(ids: &[u64]) {
-      let [composer_changed, account_changed, preview_changed, inbox_changed] =
-         [Place::Composer, Place::Account, Place::Preview, Place::Inbox].map(|place| {
+      let [composer_changed, account_changed, preview_changed, inbox_changed, profile_changed] =
+         [Place::Composer, Place::Account, Place::Preview, Place::Inbox, Place::Profile].map(|place| {
             let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
             let before = buttons.len();
             buttons.retain(|button| !ids.contains(&button.id));
@@ -397,7 +403,7 @@ pub mod buttons {
       if preview_changed {
          crate::mana_theme::request_apply();
       }
-      if account_changed || inbox_changed {
+      if account_changed || inbox_changed || profile_changed {
          accessories::invalidate_discord_windows();
       } else if composer_changed || preview_changed {
          invalidate_composers();
@@ -771,6 +777,11 @@ pub mod buttons {
    const ACCOUNT_ANCHOR: &[u8] = b"account-input-pair";
    /// The inbox header's row of buttons (friend requests, mark all read).
    const INBOX_ANCHOR: &[u8] = b"inbox-controls-focus";
+   /// The full profile's tab list (`UserProfileModalV2Tabs`).
+   const PROFILE_ANCHOR: &[u8] = b"profile-tab-list";
+   /// Profile tabs are text, padded like Phoenix's own.
+   const PROFILE_PAD_REMS: f32 = 0.5;
+   const PROFILE_GAP_REMS: f32 = 1.0;
    /// The account row's buttons are 2rem boxes around 1.25rem icons.
    const ACCOUNT_PAD_REMS: f32 = 0.375;
    const ACCOUNT_GAP_REMS: f32 = 0.5;
@@ -849,8 +860,43 @@ pub mod buttons {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
       } else if id == INBOX_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_inbox(out)));
+      } else if id == PROFILE_ANCHOR {
+         let _ = panic::catch_unwind(AssertUnwindSafe(|| join_profile(out)));
       }
       out
+   }
+
+   /// Puts the plugin profile tabs in the profile's tab list. Phoenix adds its
+   /// own tabs after naming the list, so ours come first.
+   fn join_profile(tabs: *mut RawDiv) {
+      const ALIGN_CENTER: u8 = 4;
+      let buttons = PROFILE.lock().unwrap_or_else(PoisonError::into_inner);
+      if buttons.is_empty() {
+         return;
+      }
+      let Some(mut ours) = h_row(0.0, false) else {
+         return;
+      };
+      style_div(&mut ours, |s| {
+         s.lengths(&s.at.gap, gpui_rems(PROFILE_GAP_REMS));
+         s.set(s.at.align_items, ALIGN_CENTER);
+      });
+      for button in buttons.iter() {
+         if let Some(cell) = icon_button(button, PROFILE_PAD_REMS) {
+            ours = push_div(ours, cell);
+         }
+      }
+      drop(buttons);
+      // SAFETY: `tabs` holds the div `Div::id` just returned, and gets back
+      // the div it becomes.
+      let div = unsafe { ptr::read(tabs) };
+      // SAFETY: as above.
+      unsafe { ptr::write(tabs, push_div(div, ours)) };
+   }
+
+   /// Whether plugin profile tabs can be drawn in the profile's tab list.
+   pub fn profile_hooked() -> bool {
+      ids_hooked()
    }
 
    /// Puts the inbox buttons first in the inbox header's controls, ahead of

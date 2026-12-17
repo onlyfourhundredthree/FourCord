@@ -311,7 +311,9 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    if active != 1 {
       return;
    }
-   DRAWN.store(channel as u64, Ordering::Relaxed);
+   if DRAWN.swap(channel as u64, Ordering::Relaxed) != channel as u64 {
+      phoenix_runtime::navigation::channel_shown(channel as u64);
+   }
    let pane = ptr::with_exposed_provenance::<u8>(pane);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::message_box_drawn(

@@ -172,48 +172,13 @@ pub(super) fn render_tab(
             .then(|| draft_card(b, id, description, info))
       })
       .collect();
-   let root = b.push_div(
-      root,
-      grid(
-         b,
-         t("Taslaklarım"),
-         own_drafts,
-         t("Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas."),
-      ),
-   );
-
-   // Developer mode loads any file in the plugins folder, so an author can try
-   // a plugin before submitting it; those files are listed apart.
-   if !phoenix_runtime::developer_plugins() {
-      return root;
-   }
-   let own = plugins
-      .iter()
-      .filter(|plugin| {
-         crate::official::find(&plugin.name).is_none()
-            && !entries.iter().any(|entry| entry.id == plugin.name)
-            && !drafts.contains(&plugin.name)
-            && matches_query(&plugin.name, plugin.header.description.as_deref(), &query)
-            && ui.filter.keeps(plugin.state.is_on())
-      })
-      .map(|plugin| {
-         plugin_card(
-            b,
-            &plugin.name,
-            &plugin.name,
-            plugin.header.description.as_deref().unwrap_or_default(),
-            b.chip(t("Geliştirici · onaylanmamış"), BROKEN, 0.12),
-            Some(plugin),
-         )
-      })
-      .collect();
    b.push_div(
       root,
       grid(
          b,
-         t("Geliştirici Eklentileri"),
-         own,
-         t("Denemek istediğin .js dosyasını eklentiler klasörüne koy ve Tümünü Yenile'ye bas."),
+         t("Geliştirdiğim Eklentiler"),
+         own_drafts,
+         t("Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas."),
       ),
    )
 }
@@ -268,6 +233,12 @@ fn community_meta(b: &Builder, entry: &phoenix_runtime::community::Entry) -> Opt
    let mut meta = b.h_row(10.0, false);
    if let Some(chip) = b.chip(&format!("v{}", entry.version), COMMUNITY, 0.12) {
       meta = b.push_div(meta, chip);
+   }
+   // The site names the author from Discord with its bot, so a rename or a
+   // new avatar shows; the index's copy stands in until it answers.
+   if let Some(known) = entry.author_id().and_then(phoenix_runtime::authors::get) {
+      meta = b.push_div(meta, author_line(b, &known));
+      return Some(meta);
    }
    let mut author = b.h_row(6.0, false);
    if let Some(url) = entry.avatar_url()
@@ -363,6 +334,14 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::EditPluginCode(id.to_owned()),
+   );
+   buttons = b.push_button(
+      buttons,
+      &format!("fourcord-draft-info-{id}"),
+      t("Bilgiler"),
+      BtnVariant::Secondary,
+      BtnSize::Small,
+      Action::DraftInfo(id.to_owned()),
    );
    buttons = b.push_button(
       buttons,

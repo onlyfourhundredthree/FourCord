@@ -350,13 +350,16 @@ pub enum SectionArgs {
 ///
 /// The byte is read off `self` or a copy of it, at an offset a page byte sits
 /// at. 2.0.100825 dropped `account-loading`, which this used to find it by
-/// alone.
+/// alone. 2.0.101900 drops the Privacy, Notifications and System pages'
+/// loading ids too, so the ids of pages that still load in it stand in.
 pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
    const HEAD: usize = 96;
+   const LOADING_IDS: [&[u8]; 3] = [b"privacy-loading", b"accessibility-loading", b"overlay-loading"];
 
-   let func = ix
-      .literal(b"privacy-loading")
-      .one("settings page loading ids load")?;
+   let func = LOADING_IDS
+      .iter()
+      .find_map(|id| ix.literal(id).one("settings page loading ids load").ok())
+      .ok_or("settings page loading ids load matched 0 times")?;
    // The hidden return pointer takes the first argument register on x86-64
    // and x8 on arm64, so `self` arrives second or first.
    let this = ix.isa.slot_arg(0).ok_or("no self register")?;
@@ -1084,8 +1087,11 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
          .iter()
          .any(|step| matches!(step.op, Op::Load { offset: at, size: 1, .. } if at == offset))
    };
-   let stores =
-      |step: &Step| matches!(step.op, Op::Store { offset: at, size: 1, .. } if at == offset);
+   // 2.0.101900 stores the page in a helper the setter calls first.
+   let stores = |step: &Step| {
+      matches!(step.op, Op::Store { offset: at, size: 1, .. } if at == offset)
+         || matches!(step.op, Op::Call(callee) if stores_page(ix, callee, offset))
+   };
    let found = ix
       .source("settings/user/host/load.rs")
       .into_iter()
@@ -1150,6 +1156,8 @@ pub fn settings_page_select(
          func.flat_steps().iter().take(HEAD).any(|step| {
             matches!(step.op, Op::Store { value: Value::Reg(value), base, offset: at, size: 1 }
                if value == page && base == state && at == offset)
+               // 2.0.101900 hands the page to a helper that stores it.
+               || matches!(step.op, Op::Call(callee) if stores_page(ix, callee, page_offset))
          })
       })
       .map(|func| func.start)
@@ -1171,6 +1179,22 @@ pub fn settings_page_select(
       setter,
       select: only(selects, "settings page select")?,
    })
+}
+
+/// Whether `func` is a small function that stores a byte at `offset`, the
+/// helper that stores the page on 2.0.101900, ahead of the page-changed call.
+fn stores_page(ix: &Index<'_>, func: usize, offset: impl TryInto<isize>) -> bool {
+   const SMALL: usize = 0x400;
+   let Ok(offset) = offset.try_into() else {
+      return false;
+   };
+   ix.function(func).is_some_and(|found| found.size() <= SMALL)
+      && ix.func(func).is_ok_and(|found| {
+         found
+            .flat_steps()
+            .iter()
+            .any(|step| matches!(step.op, Op::Store { offset: at, size: 1, .. } if at == offset))
+      })
 }
 
 /// The calls `setter`'s callers make right before calling it, within `reach`

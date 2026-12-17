@@ -73,7 +73,8 @@ type GetMutFn = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u32;
 struct Hooks {
    orig_set_global: SetGlobalFn,
    sync_pool:       SyncPoolFn,
-   sync_theme:      SyncThemeFn,
+   /// `None` where Discord calls none after `set_global` (2.0.101900).
+   sync_theme:      Option<SyncThemeFn>,
    drop_in_place:   DropInPlaceFn,
    get_mut:         GetMutFn,
    size:            usize,
@@ -416,13 +417,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // and `get_mut` are code entrypoints; `validate_get_mut` verifies `get_mut`'s ABI.
    let (sync_pool, sync_theme, drop_in_place, get_mut): (
       SyncPoolFn,
-      SyncThemeFn,
+      Option<SyncThemeFn>,
       DropInPlaceFn,
       GetMutFn,
    ) = unsafe {
       (
          std::mem::transmute::<usize, SyncPoolFn>(found.sync_pool),
-         std::mem::transmute::<usize, SyncThemeFn>(found.sync_theme),
+         found
+            .sync_theme
+            .map(|sync_theme| std::mem::transmute::<usize, SyncThemeFn>(sync_theme)),
          std::mem::transmute::<usize, DropInPlaceFn>(found.drop_in_place),
          std::mem::transmute::<usize, GetMutFn>(found.get_mut),
       )
@@ -1453,10 +1456,13 @@ fn install_theme(hooks: &Hooks, app: *mut c_void, mut theme: AlignedBuf) {
    // `clone_base_raw`.
    unsafe { (hooks.orig_set_global)(app, theme.as_mut_ptr()) };
    // Discord switches themes with `set_global`, `sync_theme`, then
-   // `sync_pool`. When `sync_pool` returns false Discord redraws every window,
-   // which `force_redraw` does here either way.
-   // SAFETY: `app` is a live `&mut gpui::App` on the UI thread.
-   unsafe { (hooks.sync_theme)(app) };
+   // `sync_pool` (2.0.101900 has no `sync_theme`). When `sync_pool` returns
+   // false Discord redraws every window, which `force_redraw` does here
+   // either way.
+   if let Some(sync_theme) = hooks.sync_theme {
+      // SAFETY: `app` is a live `&mut gpui::App` on the UI thread.
+      unsafe { sync_theme(app) };
+   }
    // SAFETY: `app` is a live `&mut gpui::App` on the UI thread; null `arg0`
    // means no per-window override (matching every Discord caller).
    unsafe { (hooks.sync_pool)(std::ptr::null(), app) };
@@ -2027,7 +2033,7 @@ pub(crate) mod tests {
       let hooks = Hooks {
          orig_set_global: set_global,
          sync_pool,
-         sync_theme,
+         sync_theme: Some(sync_theme),
          drop_in_place,
          get_mut,
          size: 56,
@@ -2117,7 +2123,7 @@ pub(crate) mod tests {
       let hooks = Hooks {
          orig_set_global: set_global,
          sync_pool,
-         sync_theme,
+         sync_theme: Some(sync_theme),
          drop_in_place,
          get_mut,
          size: 56,

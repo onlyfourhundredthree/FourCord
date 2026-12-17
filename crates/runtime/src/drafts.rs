@@ -29,15 +29,11 @@ use crate::{
 
 const FILE: &str = "drafts.json";
 
-/// What a new draft starts as.
-pub const TEMPLATE: &str = r#"// @name Yeni Eklenti
-// @description Bu eklentinin ne yaptığını tek cümleyle yaz.
-// @version 1.0.0
-// @tags Araç
-// @platform desktop
-// @permissions
+const INFO_FILE: &str = "draft-info.json";
 
-"use strict";
+/// What a new draft's code starts as. Its `// @` header is FourCord's to
+/// write from the draft's [`Info`], never the author's.
+pub const TEMPLATE: &str = r#""use strict";
 
 // Rehber: https://4cord.com/gelistirici
 // Tam API: phoenix.d.ts (FourCord deposunda crates/runtime/phoenix.d.ts)
@@ -48,6 +44,208 @@ phoenix.onUnload(() => {
    phoenix.log.info("eklenti kapandı");
 });
 "#;
+
+/// The permissions a community plugin may ask for, as the site accepts them,
+/// in the order the info form lists them.
+pub const PERMISSIONS: [&str; 8] = [
+   "gateway",
+   "gateway-send",
+   "rewrite",
+   "discord",
+   "discord-read",
+   "discord-write",
+   "http",
+   "messages",
+];
+
+/// What the info form asks about a draft, written into its header. The
+/// author is whoever submits it, so it is never asked.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Info {
+   pub name:        String,
+   pub description: String,
+   pub version:     String,
+   #[serde(default)]
+   pub tags:        Vec<String>,
+   #[serde(default)]
+   pub permissions: Vec<String>,
+}
+
+impl Info {
+   /// A new draft's info.
+   #[must_use]
+   pub fn new(id: &str) -> Self {
+      Self {
+         name:        id.to_owned(),
+         description: String::new(),
+         version:     "1.0.0".to_owned(),
+         tags:        Vec::new(),
+         permissions: Vec::new(),
+      }
+   }
+
+   /// Read off a header written by hand, for drafts made before the form.
+   fn from_header(id: &str, source: &str) -> Self {
+      let mut info = Self::new(id);
+      for line in header_lines(source) {
+         let Some(tag) = line.trim().strip_prefix("//").map(str::trim) else {
+            continue;
+         };
+         let Some(tag) = tag.strip_prefix('@') else {
+            continue;
+         };
+         let (key, value) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+         let value = value.trim();
+         match key {
+            "name" if !value.is_empty() => value.clone_into(&mut info.name),
+            "description" => value.clone_into(&mut info.description),
+            "version" if !value.is_empty() => value.clone_into(&mut info.version),
+            "tags" => {
+               info.tags = value
+                  .split(',')
+                  .map(str::trim)
+                  .filter(|tag| !tag.is_empty())
+                  .map(str::to_owned)
+                  .collect();
+            },
+            "permissions" => {
+               info.permissions = value.split_whitespace().map(str::to_owned).collect();
+            },
+            _ => {},
+         }
+      }
+      info
+   }
+
+   /// The header FourCord writes ahead of the draft's code.
+   #[must_use]
+   pub fn header(&self) -> String {
+      let one_line = |text: &str| text.replace(['\r', '\n'], " ").trim().to_owned();
+      let mut header = format!(
+         "// @name {}\n// @description {}\n// @version {}\n",
+         one_line(&self.name),
+         one_line(&self.description),
+         one_line(&self.version),
+      );
+      if !self.tags.is_empty() {
+         header.push_str(&format!("// @tags {}\n", one_line(&self.tags.join(", "))));
+      }
+      header.push_str("// @platform desktop\n");
+      header.push_str(&format!("// @permissions {}\n", self.permissions.join(" ")));
+      header
+   }
+
+   /// What is wrong with the info before it may be sent, in the site's words.
+   #[must_use]
+   pub fn problems(&self) -> Vec<String> {
+      let mut errors = Vec::new();
+      if self.name.trim().is_empty() {
+         errors.push(t("Eklentinin adını yaz").to_owned());
+      } else if self.name.chars().count() > 40 {
+         errors.push(t("Ad en fazla 40 karakter olabilir").to_owned());
+      }
+      if self.description.trim().is_empty() {
+         errors.push(t("Eklentinin ne yaptığını tek cümleyle yaz").to_owned());
+      } else if self.description.chars().count() > 200 {
+         errors.push(t("Açıklama en fazla 200 karakter olabilir").to_owned());
+      }
+      let parts = self.version.trim().split('.').collect::<Vec<_>>();
+      if parts.len() != 3
+         || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+      {
+         errors.push(t("Sürüm 1.2.3 biçiminde olmalı").to_owned());
+      }
+      errors
+   }
+}
+
+/// The `// @key value` lines (and blank lines among them) a source opens with.
+fn header_lines(source: &str) -> impl Iterator<Item = &str> {
+   source.lines().take_while(|line| {
+      let line = line.trim();
+      line.is_empty() || line.starts_with("// @")
+   })
+}
+
+/// `source` without the `// @` header it opens with, nor the blank lines
+/// after it: the code the author writes.
+#[must_use]
+pub fn body(source: &str) -> &str {
+   let mut rest = source;
+   loop {
+      let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+      let trimmed = line.trim();
+      if trimmed.is_empty() && !after.is_empty() || trimmed.starts_with("// @") {
+         rest = after;
+         if rest.is_empty() {
+            return rest;
+         }
+      } else {
+         return rest;
+      }
+   }
+}
+
+fn info_path(home: &Path) -> PathBuf {
+   home.join(INFO_FILE)
+}
+
+fn infos_in(home: &Path) -> BTreeMap<String, Info> {
+   std::fs::read(info_path(home))
+      .ok()
+      .and_then(|body| serde_json::from_slice(&body).ok())
+      .unwrap_or_default()
+}
+
+/// Draft `id`'s info: what the form last saved, else what its code's own
+/// header says.
+#[must_use]
+pub fn info(id: &str) -> Info {
+   let saved = crate::state().and_then(|state| infos_in(&state.home).remove(id));
+   saved.unwrap_or_else(|| {
+      crate::source(id).map_or_else(|| Info::new(id), |source| Info::from_header(id, &source))
+   })
+}
+
+/// The code the editor shows for plugin `name`: a draft's without the header
+/// FourCord writes, any other plugin's whole.
+#[must_use]
+pub fn editable(name: &str, source: String) -> String {
+   if is_draft(name) {
+      body(&source).to_owned()
+   } else {
+      source
+   }
+}
+
+/// The file to save for plugin `name` from the editor's `code`: a draft's
+/// with its header written from its info.
+#[must_use]
+pub fn with_header(name: &str, code: &str) -> String {
+   if is_draft(name) {
+      format!("{}\n{}", info(name).header(), body(code))
+   } else {
+      code.to_owned()
+   }
+}
+
+/// Saves draft `id`'s info and rewrites its header from it, which reloads it
+/// with the permissions the info asks for.
+pub fn set_info(id: &str, info: &Info) -> Result<(), String> {
+   let state = crate::state().ok_or(t("4Cord henüz başlamadı"))?;
+   if !is_draft_in(&state.home, id) {
+      return Err(tf("\"{}\" bir taslak değil", &[&id]));
+   }
+   let mut infos = infos_in(&state.home);
+   infos.insert(id.to_owned(), info.clone());
+   let saved = serde_json::to_vec_pretty(&infos).map_err(|err| err.to_string())?;
+   atomic_file::replace(&info_path(&state.home), &saved).map_err(|err| err.to_string())?;
+   let code = crate::source(id).unwrap_or_else(|| TEMPLATE.to_owned());
+   let source = format!("{}\n{}", info.header(), body(&code));
+   crate::save_source(id, source).map_err(|err| err.to_string())
+}
 
 /// The review state of a sent draft, as the site last told it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -136,9 +334,10 @@ pub fn create(id: &str) -> Result<(), String> {
    // An approved community plugin of the same id is the user's own one to
    // update: its code is where the draft starts.
    let start = crate::source(id).unwrap_or_else(|| TEMPLATE.to_owned());
+   let info = Info::from_header(id, &start);
    names.push(id.to_owned());
    save(&state.home, names)?;
-   if let Err(err) = crate::save_source(id, start) {
+   if let Err(err) = set_info(id, &info) {
       let mut names = names_in(&state.home);
       names.retain(|name| name != id);
       let _ = save(&state.home, names);
@@ -226,7 +425,14 @@ pub fn submit(id: &str) -> Result<String, String> {
    if !is_draft(id) {
       return Err(tf("\"{}\" bir taslak değil", &[&id]));
    }
-   let source = crate::source(id).ok_or(t("Taslağın kodu okunamadı, önce açıp kaydet"))?;
+   let info = info(id);
+   let errors = info.problems();
+   if !errors.is_empty() {
+      return Err(errors.join("\n"));
+   }
+   let code = crate::source(id).ok_or(t("Taslağın kodu okunamadı, önce açıp kaydet"))?;
+   // The header is always the info's, whatever the file holds.
+   let source = format!("{}\n{}", info.header(), body(&code));
    let (user, username, avatar) = account()
       .ok_or(t("Discord hesabın okunamadı, Discord'a giriş yaptığından emin ol"))?;
    let body = serde_json::json!({
@@ -309,8 +515,42 @@ mod tests {
 
    #[test]
    fn the_template_parses_as_a_plugin() {
-      assert!(TEMPLATE.parse::<crate::permissions::Permissions>().is_ok());
-      assert!(TEMPLATE.contains("// @version 1.0.0"));
+      let source = format!("{}\n{}", Info::new("yeni").header(), TEMPLATE);
+      assert!(source.parse::<crate::permissions::Permissions>().is_ok());
+      assert!(source.contains("// @version 1.0.0"));
+      assert!(!source.contains("@author"));
+   }
+
+   #[test]
+   fn the_header_is_written_from_the_info_and_stripped_for_the_editor() {
+      let info = Info {
+         name:        "Sayaç".to_owned(),
+         description: "Mesajları\nsayar".to_owned(),
+         version:     "1.2.3".to_owned(),
+         tags:        vec!["Araç".to_owned()],
+         permissions: vec!["gateway".to_owned(), "http".to_owned()],
+      };
+      let source = format!("{}\n{}", info.header(), "\"use strict\";\nlet a = 1;\n");
+      assert!(source.contains("// @description Mesajları sayar\n"));
+      assert!(source.contains("// @permissions gateway http\n"));
+      assert_eq!(body(&source), "\"use strict\";\nlet a = 1;\n");
+      assert_eq!(Info::from_header("x", &source), Info {
+         description: "Mesajları sayar".to_owned(),
+         ..info
+      });
+      assert_eq!(body("// not a tag\ncode"), "// not a tag\ncode");
+   }
+
+   #[test]
+   fn info_problems_match_the_site() {
+      assert!(Info { description: "x".to_owned(), ..Info::new("a") }.problems().is_empty());
+      assert_eq!(Info::new("a").problems().len(), 1, "no description");
+      let bad = Info {
+         description: "x".to_owned(),
+         version:     "1.0".to_owned(),
+         ..Info::new("a")
+      };
+      assert_eq!(bad.problems().len(), 1);
    }
 
    #[test]

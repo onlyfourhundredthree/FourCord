@@ -137,6 +137,7 @@ fn fill(template: &str, args: &[&dyn std::fmt::Display]) -> String {
 const ENGLISH_PAIRS: &[(&str, &str)] = &[
    // Settings tabs and the page header.
    ("Genel", "General"),
+   ("Bu profilin kullanıcısı bulunamadı", "Couldn't tell whose profile this is"),
    ("Eklentiler", "Plugins"),
    ("Temalar", "Themes"),
    ("Güncelleyici", "Updater"),
@@ -159,12 +160,11 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "No community plugins match the current filters.",
    ),
    ("Topluluk Eklentileri", "Community Plugins"),
-   ("Taslaklarım", "My Drafts"),
+   ("Geliştirdiğim Eklentiler", "My Plugins"),
    (
       "Kendi eklentini yazmak için + Yeni Eklenti Oluştur'a bas.",
       "Press + Create New Plugin to write your own plugin.",
    ),
-   ("Geliştirici Eklentileri", "Developer Plugins"),
    ("Geliştirici · onaylanmamış", "Developer · not approved"),
    (
       "Denemek istediğin .js dosyasını eklentiler klasörüne koy ve Tümünü Yenile'ye bas.",
@@ -205,11 +205,39 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Taslak oluşturulamadı: {}", "Couldn't create the draft: {}"),
    ("Eklenti gönderilsin mi?", "Submit the plugin?"),
    (
-      "{} 4Cord ekibine incelemeye gönderilecek. Kodu ve Discord kullanıcı adın gönderiye \
-       eklenir. Onaylanırsa eklentin herkesin Topluluk Eklentileri listesinde görünür.",
-      "{} will be sent to the 4Cord team for review, with its code and your Discord username. \
-       If it is approved, your plugin shows in everyone's Community Plugins list.",
+      "{} 4Cord ekibine incelemeye gönderilecek. Kodu ve Discord hesabın gönderiye eklenir, \
+       eklentinin yazarı olarak hesabın görünür. Onaylanırsa eklentin herkesin Topluluk \
+       Eklentileri listesinde görünür.",
+      "{} will be sent to the 4Cord team for review, with its code and your Discord account, \
+       which shows as the plugin's author. If it is approved, your plugin shows in everyone's \
+       Community Plugins list.",
    ),
+   (
+      "Bunlar eklentinin başına 4Cord tarafından yazılır, kodun içine // @ satırı yazman \
+       gerekmez. Eklentinin yazarı onu gönderen Discord hesabıdır.",
+      "4Cord writes these at the top of the plugin, so the code needs no // @ lines. The \
+       plugin's author is the Discord account that sends it.",
+   ),
+   ("Eksik bilgi", "Missing info"),
+   ("Ad", "Name"),
+   ("Açıklama (tek cümle)", "Description (one sentence)"),
+   ("Sürüm (1.2.3)", "Version (1.2.3)"),
+   ("Etiketler (virgülle ayır, en fazla 5)", "Tags (comma separated, up to 5)"),
+   ("İzinler", "Permissions"),
+   (
+      "Eklentinin kullandığı API'lerin izinlerini aç. Gereksiz izin incelemede reddedilir.",
+      "Turn on the permissions of the APIs the plugin uses. Review turns down needless ones.",
+   ),
+   ("Kaydet ve Kodu Aç", "Save and Open Code"),
+   ("Kaydet ve Gönder", "Save and Send"),
+   ("Bilgiler", "Info"),
+   ("{} · Eklenti bilgileri", "{} · Plugin info"),
+   ("{} bilgileri kaydedildi", "{} info saved"),
+   ("Eklentinin adını yaz", "Write the plugin's name"),
+   ("Ad en fazla 40 karakter olabilir", "The name can be at most 40 characters"),
+   ("Eklentinin ne yaptığını tek cümleyle yaz", "Say in one sentence what the plugin does"),
+   ("Açıklama en fazla 200 karakter olabilir", "The description can be at most 200 characters"),
+   ("Sürüm 1.2.3 biçiminde olmalı", "The version must look like 1.2.3"),
    ("Vazgeç", "Cancel"),
    ("Tamam", "OK"),
    ("Gönderilemedi", "Couldn't submit"),
