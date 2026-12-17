@@ -262,6 +262,28 @@ pub unsafe fn observe_app(app: *mut c_void) {
    }
 }
 
+/// The live `App`, on GPUI's UI thread only, for builders that take one
+/// where Discord's own call doesn't hand it over (a `Div`'s layout). `None`
+/// elsewhere, before the first render, or once it is going away.
+pub fn ui_app() -> Option<*mut c_void> {
+   let layout = LAYOUT.get()?;
+   let app = APP.get()?;
+   if std::thread::current().id() != app.thread {
+      return None;
+   }
+   let cell = ptr::with_exposed_provenance_mut::<usize>(app.cell);
+   let fields = &layout.app;
+   // SAFETY: on the UI thread, where our Weak count keeps the header live;
+   // the App is read only while its strong count says it lives.
+   unsafe {
+      let count = cell.read();
+      if count == 0 || count == usize::MAX || cell.byte_add(fields.quitting).cast::<u8>().read() != 0 {
+         return None;
+      }
+      Some(cell.byte_add(fields.app_ptr).cast::<c_void>())
+   }
+}
+
 pub fn register(target: Target, entity: EntityId) {
    if APP.get().is_some() {
       queue().register(target, entity);

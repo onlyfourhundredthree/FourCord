@@ -258,11 +258,22 @@ unsafe fn lay_out_div(call: Call) -> usize {
 struct Leave {
    depth:  Option<usize>,
    adding: bool,
+   /// Counted in [`NESTED`], for a background picture.
+   nested: bool,
+}
+
+thread_local! {
+   /// How many `Div`s are laying out around the one entering, counted while
+   /// a theme has a background picture: a window's outermost has none.
+   static NESTED: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Drop for Leave {
    fn drop(&mut self) {
-      let Self { depth, adding } = *self;
+      let Self { depth, adding, nested } = *self;
+      if nested {
+         let _ = NESTED.try_with(|cell| cell.set(cell.get().saturating_sub(1)));
+      }
       if depth.is_none() && !adding {
          return;
       }
@@ -292,12 +303,20 @@ unsafe fn enter(call: &Call) -> Leave {
    let inspecting = inspecting();
    let styling = sheet(lays_out).is_some();
    let previewing = previews();
-   if adding() || !(inspecting || styling || previewing) {
+   let walling = crate::wallpaper::wanted();
+   if adding() || !(inspecting || styling || previewing || walling) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
    // SAFETY: the closure whose first word is the `Div` being laid out.
    let div = if env == 0 { ptr::null_mut() } else { unsafe { *(env as *const *mut u8) } };
+   if walling && let Ok(outer) = NESTED.try_with(|cell| cell.replace(cell.get() + 1)) {
+      leave.nested = true;
+      if outer == 0 {
+         // SAFETY: Discord's live window and the `Div` it is laying out.
+         guard("putting in the background picture", || unsafe { wallpaper(window, div) });
+      }
+   }
    if previewing {
       // SAFETY: Discord's live window and the `Div` it is laying out.
       guard("adding file preview buttons", || unsafe { preview_row(window, div) });
@@ -354,6 +373,53 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
    {
       // SAFETY: Discord's live window and the `Div` being laid out.
       unsafe { style(found, window, div, depth) };
+   }
+}
+
+/// Puts the theme's background picture first in `div`, a window's outermost
+/// container, laid over all of it and under everything else in it. A
+/// deferred element (a popup, a menu) lays out outermost too, but under the
+/// IDs of where it was made, so only a `Div` with none above it gets one.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn wallpaper(window: usize, div: *mut u8) {
+   let Some(found) = FOUND.get() else {
+      return;
+   };
+   if div.is_null() {
+      return;
+   }
+   // SAFETY: the caller's live window.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   // SAFETY: as `style` reads them, from the `Div` being laid out.
+   let has_id = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
+   };
+   if stack.len() > usize::from(has_id) {
+      return;
+   }
+   let Some(url) = crate::wallpaper::url() else {
+      return;
+   };
+   let app = crate::redraw::ui_app().unwrap_or(ptr::null_mut());
+   let picture = gpui::with_app(app, || {
+      let mut image = gpui::image_filling(&url)?;
+      let mut holder = gpui::raw_div()?;
+      // `Position::Absolute`.
+      gpui::style_div(&mut holder, |s| {
+         s.set(s.at.position, 1);
+         s.lengths(&s.at.inset, gpui::gpui_px(0.0));
+         s.lengths(&s.at.size, gpui::W_FULL);
+      });
+      gpui::push_any(&mut holder, &mut image).then(|| gpui::div_any(holder)).flatten()
+   });
+   if let Some(picture) = picture {
+      // SAFETY: the live `Div` being laid out, before it lays out its children.
+      unsafe { crate::views::fill(div, vec![picture], Vec::new(), false) };
    }
 }
 

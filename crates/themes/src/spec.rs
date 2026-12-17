@@ -98,6 +98,27 @@ fn parse_float(raw: Option<&str>, range: std::ops::RangeInclusive<f32>) -> Optio
    range.contains(&v).then_some(v)
 }
 
+/// The file in `url("file")` (or `url(file)`, single quotes too): a path
+/// relative to the themes folder, with `/` between folders, that names a
+/// picture and doesn't leave the folder.
+fn background_file(value: &str) -> Option<String> {
+   let inner = value.trim().strip_prefix("url(")?.strip_suffix(')')?.trim();
+   let file = inner
+      .strip_prefix('"')
+      .and_then(|rest| rest.strip_suffix('"'))
+      .or_else(|| inner.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
+      .unwrap_or(inner);
+   let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+      .iter()
+      .any(|ext| file.to_ascii_lowercase().ends_with(ext));
+   let inside = !file.is_empty()
+      && file.len() <= 200
+      && !file.starts_with('/')
+      && !file.contains(['\\', ':', '"', '\'', '?', '#', '%'])
+      && file.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+   (picture && inside).then(|| file.to_owned())
+}
+
 fn extract_radius_scale(vars: &BTreeMap<String, String>) -> Option<f32> {
    parse_float(vars.get("--radius-scale").map(String::as_str), 0.0..=2.5)
 }
@@ -211,6 +232,17 @@ impl ThemeSpec {
       }
    }
 
+   /// The picture its `--background-image: url("file.png")` puts behind the
+   /// whole window in `mode`, as a path inside the themes folder. The theme's
+   /// own surface colors decide how much of it shows: translucent ones let it
+   /// through. `None` without one, or for a path that leaves the folder.
+   #[must_use]
+   pub fn background_image(&self, mode: ThemeMode) -> Option<String> {
+      let mode = self.meta.mode.unwrap_or(mode);
+      let vars = resolve_all_vars(&self.vars(mode));
+      background_file(vars.get("--background-image")?)
+   }
+
    /// Its variables in `mode`, `:root`'s, that mode's and its `@param`s', as
    /// written.
    pub(crate) fn vars(&self, mode: ThemeMode) -> BTreeMap<String, String> {
@@ -246,6 +278,29 @@ mod tests {
       ThemeMode,
       params::Picked,
    };
+
+   #[test]
+   fn a_background_image_is_a_picture_inside_the_themes_folder() {
+      let image = |css: &str| ThemeSpec::parse_css(css).background_image(ThemeMode::Dark);
+      assert_eq!(image(r#":root { --background-image: url("gece.png"); }"#).as_deref(), Some("gece.png"));
+      assert_eq!(image(":root { --background-image: url('a/b.JPG'); }").as_deref(), Some("a/b.JPG"));
+      assert_eq!(image(":root { --background-image: url(c.webp); }").as_deref(), Some("c.webp"));
+      // Through a variable, as a theme's own settings would give it.
+      let through = ":root { --pic: url(\"d.png\"); --background-image: var(--pic); }";
+      assert_eq!(image(through).as_deref(), Some("d.png"));
+      for bad in [
+         "url(\"../secret.png\")",
+         "url(\"C:/x.png\")",
+         "url(\"/x.png\")",
+         "url(\"https://x.test/a.png\")",
+         "url(\"notes.txt\")",
+         "url(\"a\\\\b.png\")",
+         "#fff",
+      ] {
+         assert_eq!(image(&format!(":root {{ --background-image: {bad}; }}")), None, "{bad}");
+      }
+      assert_eq!(image(":root { --x: #fff; }"), None);
+   }
 
    #[test]
    fn finds_a_background_shader_outside_comments() {

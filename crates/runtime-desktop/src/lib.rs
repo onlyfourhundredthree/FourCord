@@ -85,6 +85,7 @@ mod official;
 mod os;
 mod pending_delete;
 mod popup_menu;
+mod wallpaper;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;

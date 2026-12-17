@@ -395,7 +395,10 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    [
-      (&layout::DIV, sheet.is_some_and(lays_out) || inspecting() || previews()),
+      (
+         &layout::DIV,
+         sheet.is_some_and(lays_out) || inspecting() || previews() || crate::wallpaper::wanted(),
+      ),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
       (&layout::SVG, ending(Target::Svg)),
@@ -617,7 +620,9 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
-      let recording = inspecting() || previews();
+      // Whatever else needs the layout hook: the debug shell, file preview
+      // buttons, a theme's background picture.
+      let recording = inspecting() || previews() || crate::wallpaper::wanted();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
          // Discord lays out again only when something moves, so a recording

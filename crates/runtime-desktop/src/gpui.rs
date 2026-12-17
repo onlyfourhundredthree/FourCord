@@ -2473,6 +2473,11 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
    image_sized(source, gpui_px(width), gpui_px(height), gpui_px(radius))
 }
 
+/// An `img(source)` as wide and as tall as its parent, as an `AnyElement`.
+pub fn image_filling(source: &str) -> Option<RawAnyElement> {
+   image_sized(source, W_FULL, W_FULL, gpui_px(0.0))
+}
+
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
 fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;

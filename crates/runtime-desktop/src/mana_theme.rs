@@ -201,6 +201,9 @@ struct CachedSpec {
    /// resolves them again.
    params:   bool,
    elements: Arc<Elements>,
+   /// Its `--background-image` in dark and light mode, a file in the themes
+   /// folder drawn behind the whole window.
+   wallpaper: [Option<String>; 2],
 }
 
 impl CachedSpec {
@@ -208,15 +211,18 @@ impl CachedSpec {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       let elements = spec.elements();
-      (dark.is_active() || light.is_active() || !elements.is_empty()).then(|| {
-         Self {
-            dark,
-            light,
-            shader: spec.has_shader,
-            params: spec.reads_params(),
-            elements: Arc::new(elements),
-         }
-      })
+      let wallpaper = [ThemeMode::Dark, ThemeMode::Light].map(|mode| spec.background_image(mode));
+      (dark.is_active() || light.is_active() || !elements.is_empty() || wallpaper.iter().any(Option::is_some))
+         .then(|| {
+            Self {
+               dark,
+               light,
+               shader: spec.has_shader,
+               params: spec.reads_params(),
+               elements: Arc::new(elements),
+               wallpaper,
+            }
+         })
    }
 
    const fn for_mode(&self, base_mode: ThemeMode) -> &ResolvedPalette {
@@ -296,6 +302,14 @@ impl Default for ThemeState {
 }
 
 static STATE: LazyLock<Mutex<ThemeState>> = LazyLock::new(Mutex::default);
+
+impl ThemeState {
+   /// The picture the theme showing puts behind the window in `mode`.
+   fn wallpaper_for(&self, mode: ThemeMode) -> Option<String> {
+      let at = usize::from(mode == ThemeMode::Light);
+      self.active_spec.as_ref()?.wallpaper[at].clone()
+   }
+}
 /// Taken while `themes.json` is written, so writes go one at a time.
 static WRITING: Mutex<()> = Mutex::new(());
 
@@ -1369,8 +1383,10 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          // recording hooks don't need one: they go in now, in the last mode
          // known, and the next frame draws them.
          let mode = state.active_mode;
+         let wallpaper = state.wallpaper_for(mode);
          drop(state);
-         if crate::elements::flush(mode) {
+         let moved = crate::wallpaper::set(wallpaper);
+         if crate::elements::flush(mode) || moved {
             crate::modal::force_redraw();
          }
          return;
@@ -1379,7 +1395,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       let (colors, mode, hits, radius) =
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
-      let elements = crate::elements::flush(mode);
+      let wallpaper = crate::wallpaper::set(state.wallpaper_for(mode));
+      let elements = crate::elements::flush(mode) || wallpaper;
       let repaint = radius_bits != state.flushed_radius_bits || elements || state.repaint;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and changed neither radius
