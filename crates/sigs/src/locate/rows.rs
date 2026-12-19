@@ -908,20 +908,38 @@ fn option_user(steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize
          .rev()
          .find(|&before| matches!(load(&steps[before]), Some((_, base, 0)) if base == from))?;
       let (tag, props, _) = load(&steps[tag_at])?;
-      let some = steps[tag_at + 1..]
+      let unchanged = steps[tag_at + 1..]
          .iter()
          .take_while(|step| step.writes & 1 << tag == 0)
-         .find_map(|step| frame_slot(store(step)).filter(|&(reg, _)| reg == tag))
-         .map(|(_, some)| some)?;
-      let tested = steps.iter().any(|step| {
-         step.op
-            == Op::CmpMem {
-               base,
-               offset: some,
+         .collect::<Vec<_>>();
+      let spill = unchanged
+         .iter()
+         .position(|step| frame_slot(store(step)).is_some_and(|(reg, _)| reg == tag))?;
+      let (_, some) = frame_slot(store(unchanged[spill]))?;
+      // 102020 tests the tag in its register just before spilling it, to a
+      // slot written nowhere else.
+      let tested_held = spill.checked_sub(1).is_some_and(|before| {
+         unchanged[before].op
+            == Op::Test {
+               lhs:  tag,
+               rhs:  Value::Reg(tag),
                size: 8,
-               value: 0,
             }
-      });
+      }) && steps
+         .iter()
+         .filter(|step| frame_slot(store(step)).is_some_and(|(_, at)| at == some))
+         .count()
+         == 1;
+      let tested = tested_held
+         || steps.iter().any(|step| {
+            step.op
+               == Op::CmpMem {
+                  base,
+                  offset: some,
+                  size: 8,
+                  value: 0,
+               }
+         });
       (props == from && tested)
          .then_some((usize::try_from(some).ok()?, usize::try_from(user).ok()?))
    })

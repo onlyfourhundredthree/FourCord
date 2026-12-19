@@ -114,6 +114,44 @@ pub fn ready_source(ix: &Index<'_>, text: usize) -> Found<ReadySource> {
    Ok(ReadySource { handler, text })
 }
 
+/// The text Phoenix parses READY from in one piece, up to 2 MB.
+const TEXT_MAX: u64 = 2 * 1024 * 1024;
+
+/// [`ready_source`] through [`ready_text`], or where 102020 parses READY from
+/// a reader its handler builds rather than from `(ptr, len)`: the function a
+/// caller of [`ready_parse`]'s callers is, that reads the frame's text and
+/// right after compares its length with the one-piece limit.
+pub fn ready_source_of(ix: &Index<'_>, parse: &Func<'_>) -> Found<ReadySource> {
+   let direct = ready_text(ix, parse).and_then(|text| ready_source(ix, text));
+   if direct.is_ok() {
+      return direct;
+   }
+   const SMALL: usize = 0x80;
+   let mut found = Vec::new();
+   for wrapper in parse.callers().iter() {
+      for handler in wrapper.callers().iter() {
+         let steps = handler.steps();
+         for (at, step) in steps.iter().enumerate() {
+            let Op::Call(text) = step.op else {
+               continue;
+            };
+            let checks = steps[at + 1..].iter().take(3).any(|next| {
+               matches!(next.op, Op::Cmp { value, .. } if value == TEXT_MAX + 1)
+            });
+            if checks && ix.func(text).is_ok_and(|func| func.size() <= SMALL) {
+               found.push((handler.start, text));
+            }
+         }
+      }
+   }
+   found.sort_unstable();
+   found.dedup();
+   let (handler, text) = crate::only(found, "READY text source").map_err(|err| {
+      format!("{}; {err}", direct.err().unwrap_or_default())
+   })?;
+   Ok(ReadySource { handler, text })
+}
+
 /// Whether `func` stores `ptr` and `len` as it got them to adjacent words.
 fn stores_text(func: &Func<'_>, ptr: Reg, len: Reg) -> bool {
    let mut live = 1_u32 << ptr | 1 << len;

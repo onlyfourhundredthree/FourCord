@@ -514,6 +514,20 @@ fn row_badge(ix: &Index<'_>, link: &[u8], label: &[u8]) -> Found<(usize, usize)>
 /// Follows the count argument of the call at `site` in `list` back through
 /// register copies and stack spills to the call that returned it.
 fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize, count: usize) -> Found<usize> {
+   count_source_from(ix, list, site, count, 0)
+}
+
+/// [`count_source`], following a count that arrives as one of `list`'s own
+/// arguments into its one caller, as 2.0.102020 passes it from the row's
+/// builder, up to `MOST_HOPS` functions up.
+fn count_source_from(
+   ix: &Index<'_>,
+   list: &Func<'_>,
+   site: usize,
+   count: usize,
+   hops: usize,
+) -> Found<usize> {
+   const MOST_HOPS: usize = 2;
    let mut reg = ix.isa.slot_arg(count).ok_or("no count argument register")?;
    let steps = list.steps();
    let regs = regs_of(ix, &steps);
@@ -567,6 +581,16 @@ fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize, count: usize) -> F
          },
          _ => {},
       }
+   }
+   // Still in an argument register at the entry: the caller computed it.
+   let argument = (0..6).find(|&at| ix.isa.slot_arg(at) == Some(reg));
+   if spilled.is_none()
+      && hops < MOST_HOPS
+      && let Some(argument) = argument
+      && let [call] = ix.call_sites(list.start)[..]
+      && let Some(caller) = ix.function(call)
+   {
+      return count_source_from(ix, &caller, call, argument, hops + 1);
    }
    Err(format!("the badge call at {site:#x} has no count source"))
 }

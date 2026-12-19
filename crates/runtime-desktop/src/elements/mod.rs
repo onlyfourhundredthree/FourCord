@@ -743,14 +743,18 @@ type PassFn = unsafe extern "C" fn();
 /// Win64 has four float registers, each standing for an argument's place.
 const FLOATS: usize = if cfg!(all(windows, target_arch = "x86_64")) { 4 } else { 8 };
 
+/// The integer arguments a hook passes on: eight registers, or on Win64 ten
+/// places, since 2.0.102020's `paint_svg` takes nine.
+const PLACES: usize = if cfg!(all(windows, target_arch = "x86_64")) { 10 } else { 8 };
+
 /// The registers of one call, so that a hook passes on whatever the function
 /// takes, and not only what the hook reads: the first eight integer
-/// arguments, or on Win64 the first eight places ([`win64`]), and the float
+/// arguments, or on Win64 the first ten places ([`win64`]), and the float
 /// registers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 struct Call {
-   x: [usize; 8],
+   x: [usize; PLACES],
    d: [f64; FLOATS],
 }
 
@@ -1001,7 +1005,7 @@ mod tests {
       }
       let hook = hook!("panics", panics);
       let call = Call {
-         x: [0; 8],
+         x: [0; super::PLACES],
          d: [0.0; super::FLOATS],
       };
       // SAFETY: the detour reads nothing.

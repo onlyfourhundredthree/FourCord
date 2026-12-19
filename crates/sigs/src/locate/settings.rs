@@ -353,7 +353,8 @@ pub enum SectionArgs {
 /// alone. 2.0.101900 drops the Privacy, Notifications and System pages'
 /// loading ids too, so the ids of pages that still load in it stand in.
 pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
-   const HEAD: usize = 96;
+   /// 2.0.102020 opens with a trace span and reads the page at step 134.
+   const HEAD: usize = 160;
    const LOADING_IDS: [&[u8]; 3] = [b"privacy-loading", b"accessibility-loading", b"overlay-loading"];
 
    let func = LOADING_IDS
@@ -1644,7 +1645,8 @@ pub fn optimistic_delete_of<'ix>(ix: &'ix Index<'ix>) -> Found<OptimisticDelete>
 /// `0xFFFFFFFF` as the niche encoding of `Ok(())`.
 pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    const CALLERS: usize = 4;
-   const REPEATS: usize = 50;
+   /// 2.0.101917 shares more of the branches and calls the helper 34 times.
+   const REPEATS: usize = 30;
 
    /// A dotted key only the setter's branches name. 2.0.101652 no longer
    /// names `ops/settings.rs` in the setter's panics, so the functions loading

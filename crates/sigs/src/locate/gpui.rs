@@ -857,7 +857,53 @@ pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
          found.push(usize::try_from(check.memory_displacement64()).unwrap_or(usize::MAX));
       }
    }
+   if found.is_empty() {
+      found = posted_validation(ix, &steps);
+   }
    validation_offset(&found)
+}
+
+/// The field the window procedure posts itself `WM_GPUI_FORCE_UPDATE_WINDOW`
+/// with, which is the one the message is checked against. 2.0.101917 moved
+/// the check into a handler taking the window's state past its `Rc` header,
+/// and posts the message through `post(field, hwnd)`, a helper that hands
+/// its first argument on as the `wParam`.
+fn posted_validation(ix: &Index<'_>, steps: &[crate::index::Step]) -> Vec<usize> {
+   const FORCE_UPDATE: u64 = 0x405;
+   /// How far into the helper the message is set up.
+   const HEAD: usize = 12;
+   let (Some(field), Some(msg), Some(wparam)) = (ix.isa.arg(0), ix.isa.arg(1), ix.isa.arg(2)) else {
+      return Vec::new();
+   };
+   let sp = ix.isa.sp();
+   let posts = |callee: usize| {
+      ix.func(callee).is_ok_and(|func| {
+         let head = func.head(HEAD);
+         head.iter().any(|step| step.op == Op::Imm { reg: msg, value: FORCE_UPDATE })
+            && head.iter().any(|step| step.op == Op::Move { dst: wparam, src: field })
+      })
+   };
+   let mut found = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      let Op::Call(callee) = step.op else {
+         continue;
+      };
+      if !posts(callee) {
+         continue;
+      }
+      let loaded = steps[..at].iter().rev().take(4).find_map(|step| {
+         match step.op {
+            Op::Load { reg, base, offset, size: 8 } if reg == field && base != sp && base != 5 => {
+               usize::try_from(offset).ok()
+            },
+            _ => None,
+         }
+      });
+      found.extend(loaded);
+   }
+   found.sort_unstable();
+   found.dedup();
+   found
 }
 
 fn validation_offset(found: &[usize]) -> Found<usize> {

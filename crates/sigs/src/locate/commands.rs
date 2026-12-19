@@ -320,6 +320,110 @@ pub struct BuiltinCode {
    pub command_size: usize,
    /// Where a `Command` keeps its id's `String`.
    pub id_at:        usize,
+   /// How many arguments `matcher` takes: 7, or 9 from 2.0.101917, which
+   /// passes a word and a flag for the channel check after `len`, so `intl`
+   /// and `intl_vtable` move two slots on.
+   #[serde(default = "matcher_args_before_101917")]
+   pub matcher_args: usize,
+}
+
+const fn matcher_args_before_101917() -> usize {
+   MATCHER_ARGS
+}
+
+/// The matcher's arguments before 2.0.101917.
+pub const MATCHER_ARGS: usize = 7;
+/// From 2.0.101917.
+pub const MATCHER_ARGS_WIDE: usize = 9;
+
+/// How many arguments the matcher takes. Nine only where its last two are
+/// what it hands `convert` as `intl` and `intl_vtable`, as 2.0.101917 does:
+/// `convert(out, state, entry, arg8, arg9)`. On arm64 the count isn't read
+/// from the stack, so the old shape is kept there.
+fn matcher_args(ix: &Index<'_>, matcher: usize, convert: usize) -> Found<usize> {
+   let func = ix.func(matcher)?;
+   let arity = match reached_arity(ix, &func) {
+      Some(arity) if ix.isa != Isa::Aarch64 => arity,
+      _ => return Ok(MATCHER_ARGS),
+   };
+   if arity <= MATCHER_ARGS {
+      return Ok(MATCHER_ARGS);
+   }
+   if arity != MATCHER_ARGS_WIDE {
+      return Err(format!(
+         "the built-in command matcher at {matcher:#x} takes {arity} arguments, not {MATCHER_ARGS} \
+          or {MATCHER_ARGS_WIDE}"
+      ));
+   }
+   // The two extra words must come before `intl`: the stack argument the
+   // matcher forwards to `convert` last is its ninth.
+   let forwards_ninth = forwarded_stack_args(ix, &func, convert).contains(&(MATCHER_ARGS_WIDE - 1));
+   if !forwards_ninth {
+      return Err(format!(
+         "the built-in command matcher at {matcher:#x} takes 9 arguments but doesn't hand its \
+          ninth to convert"
+      ));
+   }
+   Ok(MATCHER_ARGS_WIDE)
+}
+
+/// The zero-based indices of `func`'s own stack arguments that reach `callee`
+/// as its fifth argument, in a register or, on Windows, its first stack slot.
+fn forwarded_stack_args(ix: &Index<'_>, func: &Func<'_>, callee: usize) -> Vec<usize> {
+   use crate::index::flow::Val;
+
+   /// Win64 callers put the fifth argument above 32 bytes of home space.
+   const WIN64_FIFTH: isize = 0x20;
+   let fifth_reg = ix.isa.arg(4);
+   let mut found = Vec::new();
+   // Which incoming stack argument each register holds, and what the fifth
+   // outgoing stack slot was last filled with.
+   let mut regs: [Option<usize>; 64] = [None; 64];
+   let mut slot = None;
+   let sp = usize::from(ix.isa.sp());
+   crate::index::flow::walk(ix.isa, &crate::locate::framed_steps(func), |_, step, vals| {
+      let carried = match step.op {
+         Op::Load { reg, base, offset, .. } => {
+            let from = match vals[usize::from(base)] {
+               Val::Stack(at) => crate::locate::stack_arg(ix, at + offset),
+               _ => None,
+            };
+            Some((reg, from))
+         },
+         Op::Move { dst, src } => Some((dst, regs[usize::from(src) % 64])),
+         Op::Store { value: Value::Reg(reg), base, offset, .. } => {
+            if fifth_reg.is_none()
+               && let (Val::Stack(at), Val::Stack(now)) = (vals[usize::from(base)], vals[sp])
+               && at + offset == now + WIN64_FIFTH
+            {
+               slot = regs[usize::from(reg) % 64];
+            }
+            None
+         },
+         Op::Call(target) => {
+            if target == callee {
+               let arg = match fifth_reg {
+                  Some(reg) => regs[usize::from(reg) % 64],
+                  None => slot,
+               };
+               found.extend(arg);
+            }
+            slot = None;
+            None
+         },
+         _ => None,
+      };
+      // Anything else the step writes no longer holds an argument.
+      for (reg, held) in regs.iter_mut().enumerate() {
+         if reg < 32 && step.writes & (1u32 << reg) != 0 {
+            *held = None;
+         }
+      }
+      if let Some((reg, from)) = carried {
+         regs[usize::from(reg) % 64] = from;
+      }
+   });
+   found
 }
 
 /// `getBuiltInCommands` hands `collect` an iterator over the table, `convert`
@@ -356,11 +460,11 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
    for (func, most, what) in [
       (collect.start, 2, "collect"),
       (convert.start, 5, "convert"),
-      (matcher.func, 7, "matcher"),
       (by_id.start, 7, "lookup by id"),
    ] {
       at_most(ix, func, most, what)?;
    }
+   let matcher_args = matcher_args(ix, matcher.func, convert.start)?;
    Ok(BuiltinCode {
       collect: Callee::of(ix, &collect),
       convert: Callee::of(ix, &convert),
@@ -368,6 +472,7 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
       by_id: Callee::of(ix, &by_id),
       command_size,
       id_at,
+      matcher_args,
    })
 }
 

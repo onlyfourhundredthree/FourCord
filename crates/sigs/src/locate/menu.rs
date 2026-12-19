@@ -1142,8 +1142,14 @@ const MENU_HEAD: usize = 64;
 /// argument, which is what tells a snowflake from a pointer.
 #[cfg(desktop_locators)]
 fn target_menu(ix: &Index<'_>, what: &str, ids: &[&[u8]]) -> Found<usize> {
-   let id = ix.isa.slot_arg(0).ok_or("ISA has no first argument register")?;
    let build = builder_of(ix, what, ids)?;
+   by_value(ix, what, build)
+}
+
+/// `build`, when it takes its id by value and a hook can go on it.
+#[cfg(desktop_locators)]
+fn by_value(ix: &Index<'_>, what: &str, build: usize) -> Found<usize> {
+   let id = ix.isa.slot_arg(0).ok_or("ISA has no first argument register")?;
    crate::locate::hookable(ix, build)?;
    let func = ix.func(build)?;
    if crate::locate::stack_arity(ix, &func).is_some_and(|args| args > 8) {
@@ -1253,7 +1259,16 @@ pub fn target_menus(ix: &Index<'_>, item_size: usize) -> Found<TargetMenus> {
       return Err("target context menus are not on Linux arm64 yet".to_owned());
    }
    let menu = |what: &str, ids: &[&[u8]]| {
-      let build = target_menu(ix, what, ids)?;
+      let mut build = target_menu(ix, what, ids)?;
+      // 2.0.102020 loads the person menu's ids in a function of its own,
+      // whose one caller builds the menu and ends on the rows step.
+      if menu_rows(ix, build, item_size).is_err()
+         && let Ok(caller) = ix.func(build)?.callers().one("caller")
+         && let Ok(outer) = by_value(ix, what, caller.start)
+         && menu_rows(ix, outer, item_size).is_ok()
+      {
+         build = outer;
+      }
       match menu_rows(ix, build, item_size) {
          Ok(rows) => {
             Ok(TargetMenu {

@@ -68,8 +68,9 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
       .copied()
       .ok_or("message command runner has no callers")?;
    // 101557 also runs reply from a second closure, so the menu's item picks
-   // between them.
-   let callback = |via: usize, command, id: &[u8]| {
+   // between them. Where the items' ids cannot be read (102020), the closure
+   // emitted next to the other command's wins.
+   let callback = |via: usize, command, id: &[u8], near: Option<usize>| {
       let mut found = ix
          .func(via)?
          .flat_callers()
@@ -78,7 +79,25 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
          .copied()
          .collect::<Vec<_>>();
       if found.len() > 1 {
-         found.retain(|func| handler(ix, func).is_ok_and(|run| menu_item_runs(ix, id, run)));
+         let checks = found
+            .iter()
+            .map(|func| handler(ix, func).ok().and_then(|run| menu_item_check(ix, id, run)))
+            .collect::<Vec<_>>();
+         if checks.contains(&Some(true)) {
+            found = found
+               .into_iter()
+               .zip(&checks)
+               .filter(|(_, check)| **check == Some(true))
+               .map(|(func, _)| func)
+               .collect();
+         } else if let Some(near) = near
+            && checks.iter().all(Option::is_none)
+         {
+            found.sort_unstable_by_key(|func| func.start.abs_diff(near));
+            found.truncate(1);
+         } else {
+            found.clear();
+         }
       }
       match found.as_slice() {
          [func] => Ok(*func),
@@ -86,10 +105,8 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
       }
    };
    let both = |via: usize| {
-      Ok::<_, String>((
-         callback(via, REPLY, b"reply")?,
-         callback(via, EDIT, b"edit")?,
-      ))
+      let edit = callback(via, EDIT, b"edit", None)?;
+      Ok::<_, String>((callback(via, REPLY, b"reply", Some(edit.start))?, edit))
    };
    // 101557 inlines the shim, so each callback calls the runner itself.
    let (reply, edit) = both(shim.start).or_else(|err| both(runner.start).map_err(|_| err))?;
@@ -99,8 +116,13 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
    }
    let (reply, edit) = (handler(ix, &reply)?, handler(ix, &edit)?);
    // The numbers are the enum's order, so the menu's own items confirm them.
+   // Unless no item's id can be read (102020), where the command numbers the
+   // callbacks pass alone tell them apart.
+   let unread = [(&b"reply"[..], reply), (b"edit", edit)]
+      .iter()
+      .all(|&(id, handler)| menu_item_check(ix, id, handler).is_none());
    for (id, handler) in [(&b"reply"[..], reply), (b"edit", edit)] {
-      if !menu_item_runs(ix, id, handler) {
+      if !unread && !menu_item_runs(ix, id, handler) {
          return Err(format!(
             "the menu's {:?} item does not run {handler:#x}",
             String::from_utf8_lossy(id)
@@ -130,9 +152,18 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
 /// 2498 builds them in `MessageContextMenu` itself, 100825 in a helper it
 /// calls (Windows, macOS) or a closure over `MessageAction`s (Linux).
 fn menu_item_runs(ix: &Index<'_>, id: &[u8], handler: usize) -> bool {
-   item_sites(ix, handler)
+   menu_item_check(ix, id, handler) == Some(true)
+}
+
+/// [`menu_item_runs`], or `None` when no item running `handler` has an id
+/// this can read: 102020's builder names each item from an action value in
+/// data, through the id function's jump table.
+fn menu_item_check(ix: &Index<'_>, id: &[u8], handler: usize) -> Option<bool> {
+   let ids = item_sites(ix, handler)
       .iter()
-      .any(|(builder, at)| item_id(ix, builder, *at).as_deref() == Some(id))
+      .filter_map(|(builder, at)| item_id(ix, builder, *at))
+      .collect::<Vec<_>>();
+   (!ids.is_empty()).then(|| ids.iter().any(|named| named.as_slice() == id))
 }
 
 /// The calls to the constructors of items whose click closure calls

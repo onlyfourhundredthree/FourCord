@@ -46,6 +46,23 @@ type BuildFn = unsafe extern "C" fn(
    Word,
    Word,
 ) -> *mut u8;
+/// [`BuildFn`] with 102020's two more words.
+type WideBuildFn = unsafe extern "C" fn(
+   *mut u8,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+) -> *mut u8;
 
 /// Discord's emoji search keeps its first 20 matches (gbd95647), and plugin
 /// rows stop at as many.
@@ -83,6 +100,7 @@ struct Registration {
 
 static FOUND: OnceLock<Autocomplete> = OnceLock::new();
 static BUILD: OnceLock<BuildFn> = OnceLock::new();
+static WIDE_BUILD: OnceLock<WideBuildFn> = OnceLock::new();
 static ROWS: RwLock<Vec<Registration>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -100,7 +118,24 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
    };
    let target = found.build;
+   let wide = found.args == phoenix_sigs::locate::autocomplete::ARGS_WIDE;
    let _ = FOUND.set(found);
+   if wide {
+      // SAFETY: as below, with the fourteen words the locator counted.
+      let Some(orig) = (unsafe {
+         crate::hook::<WideBuildFn>(
+            image,
+            target,
+            build_wide as *const () as usize,
+            "autocomplete: hook failed",
+         )
+      }) else {
+         return;
+      };
+      let _ = WIDE_BUILD.set(orig);
+      log::info!("autocomplete: hooked {target:#x}");
+      return;
+   }
    // SAFETY: the x64 locator verifies the first argument is the return slot and
    // exactly twelve integer words include it. The native C ABI forwards the
    // Win64 shadow space and eight stack arguments, or the six SysV stack
@@ -121,7 +156,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 
 pub fn added(completions: WasmCompletions) -> Result<(), UiRefusal> {
    let (alloc, dealloc) = crate::discord::host_allocator();
-   if BUILD.get().is_none() || alloc.is_none() || dealloc.is_none() {
+   if (BUILD.get().is_none() && WIDE_BUILD.get().is_none()) || alloc.is_none() || dealloc.is_none()
+   {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    let rows: Vec<_> = completions
@@ -186,15 +222,52 @@ unsafe extern "C" fn build(
    let original = *BUILD.wait();
    // SAFETY: forwards Discord's arguments to the original builder.
    let ret = unsafe { original(out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
+   // SAFETY: the builder just built its state in `out`.
+   unsafe { built(out) };
+   ret
+}
+
+/// [`build`] for 102020's fourteen-word builder.
+unsafe extern "C" fn build_wide(
+   out: *mut u8,
+   a1: Word,
+   a2: Word,
+   a3: Word,
+   a4: Word,
+   a5: Word,
+   a6: Word,
+   a7: Word,
+   a8: Word,
+   a9: Word,
+   a10: Word,
+   a11: Word,
+   a12: Word,
+   a13: Word,
+) -> *mut u8 {
+   // The jump is written just before `WIDE_BUILD` is set, all before Discord
+   // runs.
+   let original = *WIDE_BUILD.wait();
+   // SAFETY: forwards Discord's arguments to the original builder.
+   let ret = unsafe { original(out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) };
+   // SAFETY: the builder just built its state in `out`.
+   unsafe { built(out) };
+   ret
+}
+
+/// Appends plugin rows to the state a builder just built in `out`.
+///
+/// # Safety
+///
+/// `out` is null or the state the builder returned, owned by its caller on
+/// this thread.
+unsafe fn built(out: *mut u8) {
    if ACTIVE.load(Ordering::Acquire)
       && !out.is_null()
       && let Some(found) = FOUND.get()
    {
-      // SAFETY: the builder just built its state in `out`, which its caller
-      // owns on this thread.
+      // SAFETY: the caller's guarantee.
       let _ = std::panic::catch_unwind(|| unsafe { append(found, out) });
    }
-   ret
 }
 
 /// Appends the rows matching an open `:` query to the state at `state`.

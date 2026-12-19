@@ -140,9 +140,14 @@ pub fn img_builders(ix: &Index<'_>, div: &DivLayout) -> Found<ImgBuilders> {
          }
       }
    }
+   takers.sort_unstable();
+   takers.dedup();
+   // 2.0.102020's x86-64 callers call their style setters, which load the box
+   // from the `Img` they take second and write the style through it.
+   for offset in takers.iter().filter_map(|&taker| setter_box(ix, taker)) {
+      *boxes.entry(offset).or_default() += 1;
+   }
    if votes.is_empty() {
-      takers.sort_unstable();
-      takers.dedup();
       for into_any in takers
          .into_iter()
          .filter_map(|taker| inlined_into_any(ix, taker, div.interactivity_size))
@@ -174,6 +179,45 @@ pub fn img_builders(ix: &Index<'_>, div: &DivLayout) -> Found<ImgBuilders> {
       style_box: div.base_style,
       takes_cx: takes_cx(ix, new)?,
    })
+}
+
+/// Where the style setter at `taker` loads the style box it writes through
+/// from the `Img` it takes second, before it calls out.
+fn setter_box(ix: &Index<'_>, taker: usize) -> Option<usize> {
+   let second = ix.isa.slot_arg(1)?;
+   let head = ix.func(taker).ok()?.head(12);
+   let mut live = 1_u32 << second;
+   let mut loaded = Vec::<(Reg, usize)>::new();
+   for step in &head {
+      match step.op {
+         Op::Store { base, .. } | Op::StorePair { base, .. } => {
+            if let Some(&(_, offset)) = loaded.iter().find(|&&(reg, _)| reg == base) {
+               return Some(offset);
+            }
+         },
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } if live & 1 << base != 0 && (0x100..0x800).contains(&offset) => {
+            loaded.retain(|&(held, _)| held != reg);
+            loaded.push((reg, usize::try_from(offset).ok()?));
+            live &= !(1 << reg);
+            continue;
+         },
+         _ if flow::calls(step) => return None,
+         _ => {},
+      }
+      loaded.retain(|&(reg, _)| step.writes & 1 << reg == 0);
+      live &= !step.writes;
+      if let Op::Move { dst, src } = step.op
+         && live & 1 << src != 0
+      {
+         live |= 1 << dst;
+      }
+   }
+   None
 }
 
 /// The size of the element `callee` copies into its frame and hands on, as
@@ -393,24 +437,54 @@ fn img_new(ix: &Index<'_>, interactivity: usize) -> Found<(usize, Vec<usize>)> {
          });
       }
    }
-   let copies_interactivity = |callee: usize| {
-      ix.func(callee).is_ok_and(|func| {
-         func.steps().iter().any(|step| {
-            matches!(step.op, Op::Imm { reg, value }
-               if Some(reg) == isa.arg(2) && value == interactivity as u64)
-         })
-      })
-   };
-   path_sites
+   let sites = path_sites
       .into_iter()
       .map(|(callee, mut callers)| {
          callers.sort_unstable();
          callers.dedup();
          (callee, callers)
       })
-      .filter(|(callee, callers)| callers.len() >= MIN_PATH_SITES && copies_interactivity(*callee))
-      .max_by_key(|(_, callers)| callers.len())
+      .filter(|(_, callers)| callers.len() >= MIN_PATH_SITES)
+      .collect::<Vec<_>>();
+   let pick = |depth: usize, wraps: bool| {
+      sites
+         .iter()
+         .filter(|(callee, _)| {
+            copies_interactivity(ix, *callee, interactivity, depth)
+               && (!wraps || takes_cx(ix, *callee).unwrap_or(false))
+         })
+         .max_by_key(|(_, callers)| callers.len())
+         .cloned()
+   };
+   // A wrapper `img(&str, cx)` takes `App` after the string, where Discord's
+   // own icon helpers that also reach the `Img` constructor take floats.
+   pick(0, false)
+      .or_else(|| pick(2, true))
       .ok_or_else(|| "no element builder takes asset paths".to_owned())
+}
+
+/// The largest function [`copies_interactivity`] looks into below `img`.
+const MAX_INNER: usize = 0x400;
+
+/// Whether `callee` copies an `Interactivity` of `size` bytes, itself or
+/// through up to `depth` levels of small callees. 2.0.102020's `img(&str, cx)`
+/// turns the string into an `ImageSource` and hands it to `img(source, cx)`,
+/// which builds the `Img` in a callee of its own.
+fn copies_interactivity(ix: &Index<'_>, callee: usize, size: usize, depth: usize) -> bool {
+   let Ok(func) = ix.func(callee) else {
+      return false;
+   };
+   let steps = func.steps();
+   steps.iter().any(|step| {
+      matches!(step.op, Op::Imm { reg, value }
+         if Some(reg) == ix.isa.arg(2) && value == size as u64)
+   }) || (depth > 0
+      && steps.iter().any(|step| {
+         matches!(step.op, Op::Call(inner)
+            if inner != callee
+               && ix.func(inner).is_ok_and(|inner| inner.size() <= MAX_INNER)
+               && copies_interactivity(ix, inner, size, depth - 1))
+      }))
 }
 
 #[cfg(test)]

@@ -184,15 +184,22 @@ fn presence_builders(ix: &Index<'_>) -> Vec<usize> {
 fn reads_idle_state(before: &[Step], state: Reg) -> bool {
    const IDLE: isize = 0;
    const SINCE: isize = 8;
+   // 102020 copies the state into a callee-saved register first.
+   let held = |base: Reg| {
+      base == state
+         || before
+            .iter()
+            .any(|step| step.op == Op::Move { dst: base, src: state })
+   };
    let reads_idle = before.iter().any(|step| {
       matches!(
          step.op,
          Op::CmpMem { base, offset: IDLE, size: 1 | 4, value: 0 }
-            | Op::Load { base, offset: IDLE, size: 1 | 4, .. } if base == state
+            | Op::Load { base, offset: IDLE, size: 1 | 4, .. } if held(base)
       )
    });
    let loads_since = before.iter().any(
-      |step| matches!(step.op, Op::Load { base, offset: SINCE, size: 8, .. } if base == state),
+      |step| matches!(step.op, Op::Load { base, offset: SINCE, size: 8, .. } if held(base)),
    );
    reads_idle && loads_since
 }
@@ -329,10 +336,17 @@ mod x86 {
          let Op::LogicMem { op: LogicOp::And, dst, base, offset, size: 1 } = and.op else {
             return None;
          };
-         dst == flag
-            && base == ix.isa.sp()
-            && u64::try_from(offset).ok()?
-               == frame_below_return(ix, start)?.checked_add(WIN64_SIXTH)?
+         let (below, frame) = frame_below_return(ix, start)?;
+         let offset = u64::try_from(offset).ok()?;
+         // 102020 reads it through the frame pointer the prologue sets.
+         let from_sp = if base == ix.isa.sp() {
+            Some(offset)
+         } else if base == Register::RBP.number() as Reg {
+            frame.and_then(|bias| offset.checked_add(bias))
+         } else {
+            None
+         };
+         dst == flag && from_sp == below.checked_add(WIN64_SIXTH)
       } else {
          let Op::Logic { op: LogicOp::And, dst, lhs: input, src: Value::Reg(src), size: 1 } = and.op
          else {
@@ -344,15 +358,25 @@ mod x86 {
       valid.then_some((test.at + 1, 0x39))
    }
 
-   fn frame_below_return(ix: &Index<'_>, start: usize) -> Option<u64> {
+   /// The bytes between `rsp` after the prologue and the return address, and
+   /// `rbp`'s distance above that `rsp` when the prologue then sets it with
+   /// `lea rbp, [rsp + n]`.
+   fn frame_below_return(ix: &Index<'_>, start: usize) -> Option<(u64, Option<u64>)> {
       let mut pushed = 0;
-      for insn in decode::<12>(ix, start)? {
+      let code = decode::<12>(ix, start)?;
+      for (at, insn) in code.iter().enumerate() {
          match (insn.mnemonic(), insn.op0_kind(), insn.op1_kind()) {
             (Mnemonic::Push, OpKind::Register, _) => pushed += 8,
             (Mnemonic::Sub, OpKind::Register, OpKind::Immediate8to64 | OpKind::Immediate32to64)
                if insn.op0_register() == Register::RSP =>
             {
-               return Some(pushed + insn.immediate(1));
+               let frame = code.get(at + 1).filter(|lea| {
+                  lea.mnemonic() == Mnemonic::Lea
+                     && lea.op0_register() == Register::RBP
+                     && lea.memory_base() == Register::RSP
+                     && lea.memory_index() == Register::None
+               });
+               return Some((pushed + insn.immediate(1), frame.map(|lea| lea.memory_displacement64())));
             },
             _ => return None,
          }

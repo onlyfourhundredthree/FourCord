@@ -79,6 +79,11 @@ const WORD: usize = size_of::<usize>();
 type CollectFn = unsafe extern "C" fn(*mut u8, *mut usize) -> *mut u8;
 type ConvertFn = unsafe extern "C" fn(*mut u8, Word, *const u8, Word, Word) -> *mut u8;
 type LookupFn = unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word) -> *mut u8;
+/// The composer's matcher, with the two arguments newer builds pass before
+/// the `Intl` pair. Builds that pass seven leave the last two unread, which
+/// the C conventions allow, the caller owning its stack.
+type MatcherFn =
+   unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word, Word, Word) -> *mut u8;
 type SubmitFn = unsafe extern "C" fn(*mut u8, Word, u64, *const u8, usize, Word) -> *mut u8;
 type ExecuteFn =
    unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, *mut u8) -> *mut u8;
@@ -144,7 +149,7 @@ static CHOICES_FIT: AtomicU8 = AtomicU8::new(UNSURE);
 static IDS_FIT: AtomicU8 = AtomicU8::new(UNSURE);
 
 static COLLECT: OnceLock<CollectFn> = OnceLock::new();
-static MATCHER: OnceLock<LookupFn> = OnceLock::new();
+static MATCHER: OnceLock<MatcherFn> = OnceLock::new();
 static BY_ID: OnceLock<LookupFn> = OnceLock::new();
 static SUBMIT: OnceLock<SubmitFn> = OnceLock::new();
 static EXECUTE: OnceLock<ExecuteFn> = OnceLock::new();
@@ -1364,8 +1369,10 @@ unsafe extern "C" fn matcher(
    channel: Word,
    text: *const u8,
    len: usize,
-   intl: Word,
-   intl_vtable: Word,
+   a6: Word,
+   a7: Word,
+   a8: Word,
+   a9: Word,
 ) -> *mut u8 {
    let orig = orig(&MATCHER);
    // SAFETY: the composer's text, `len` bytes.
@@ -1390,7 +1397,13 @@ unsafe extern "C" fn matcher(
    });
    let Ok(Some((located, entry, command, rest, section))) = found else {
       // SAFETY: forwards the matcher's arguments.
-      return unsafe { orig(out, state, channel, text, len, intl, intl_vtable) };
+      return unsafe { orig(out, state, channel, text, len, a6, a7, a8, a9) };
+   };
+   // The `Intl` pair comes last, after the two newer builds add.
+   let (intl, intl_vtable) = if located.code.matcher_args == phoenix_sigs::locate::commands::MATCHER_ARGS_WIDE {
+      (a8, a9)
+   } else {
+      (a6, a7)
    };
    let tail = located.code.command_size;
    // SAFETY: `out` holds a whole match: the command, the section's `String`
@@ -2482,6 +2495,7 @@ mod tests {
          by_id:        callee,
          command_size: 0x238,
          id_at:        0x190,
+         matcher_args: phoenix_sigs::locate::commands::MATCHER_ARGS,
       };
       let run = BuiltinRun {
          execute:     callee,

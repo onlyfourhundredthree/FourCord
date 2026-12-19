@@ -14,6 +14,7 @@ use crate::{
       Op,
       Reg,
       Step,
+      Value,
       flow::{
          self,
          Val,
@@ -112,38 +113,42 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
    let mut calls = image.calls();
    calls.sort_unstable();
    calls.dedup();
-   let found = calls
-      .into_iter()
-      .filter_map(|call| copies(ix, &ix.func(call).ok()?).filter(|copies| copies.len() >= 4))
-      .filter_map(|inserts| {
-         let glyph = window
-            .iter()
-            .copied()
-            .filter(|func| {
-               func.start != image.start
-                  && inserted(func, &inserts).len() == 2
-                  && kept(ix, func, ix.isa.int_arg(1, 2), HEAD)
-                  && kept(ix, func, ix.isa.int_arg(2, 2), HEAD)
-            })
-            .collect::<Vec<_>>();
-         Some((inserts, crate::one("paint_glyph", &glyph).ok()?))
+   let glyph_of = |inserts: &Inserts<'_>| glyph_of(ix, inserts, image.start, HEAD);
+   let mut found = calls
+      .iter()
+      .filter_map(|&call| copies(ix, &ix.func(call).ok()?).filter(|copies| copies.len() >= 4))
+      .filter_map(|copies| {
+         let inserts = Inserts::Copies(copies);
+         let glyph = glyph_of(&inserts)?;
+         Some((inserts, glyph))
       })
       .collect::<Vec<_>>();
+   if found.is_empty() {
+      // 2.0.102020 inserts every primitive through one function, which takes
+      // a `Primitive` whose tag tells them apart.
+      found = calls
+         .iter()
+         .filter_map(|&call| {
+            let insert = ix.func(call).ok()?;
+            let inserts = Inserts::Tagged(insert);
+            (inserts.callers().len() >= 4 && !inserts.kinds(ix, &image).is_empty())
+               .then_some(inserts)
+         })
+         .filter_map(|inserts| {
+            let glyph = glyph_of(&inserts)?;
+            Some((inserts, glyph))
+         })
+         .collect();
+   }
    let [(ref inserts, glyph)] = found[..] else {
       return Err(format!(
          "paint_image and paint_glyph share {} inserts",
          found.len()
       ));
    };
+   let glyph = ix.func(glyph)?;
    let painters = inserts.callers();
-   let shared = inserted(&glyph, inserts);
-   let svg = painters
-      .iter()
-      .copied()
-      .filter(|func| func.start != glyph.start)
-      .filter(|func| matches!(inserted(func, inserts)[..], [one] if shared.contains(&one)))
-      .collect::<Vec<_>>();
-   let svg = crate::one("paint_svg", &svg)?;
+   let svg = crate::one("paint_svg", &svgs(ix, inserts, &glyph, image.start))?;
    let quads = painters
       .iter()
       .copied()
@@ -176,14 +181,64 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
    })
 }
 
+/// `paint_glyph`'s start: the painter besides `paint_image` at `image` that
+/// keeps its font and glyph, and inserts a monochrome sprite or, where the
+/// copies tell them apart, a subpixel one too. One insert takes both as the
+/// same tag, and `paint_emoji` keeps a font and a glyph as well but has no
+/// color.
+fn glyph_of(ix: &Index<'_>, inserts: &Inserts<'_>, image: usize, head: usize) -> Option<usize> {
+   let (kinds, from) = match inserts {
+      Inserts::Copies(_) => (2, ix.source("src/window.rs")),
+      Inserts::Tagged(_) => (1, inserts.callers()),
+   };
+   let glyph = from
+      .iter()
+      .filter(|func| {
+         func.start != image
+            && inserts.kinds(ix, func).len() == kinds
+            && kept(ix, func, ix.isa.int_arg(1, 2), head)
+            && kept(ix, func, ix.isa.int_arg(2, 2), head)
+            && (kinds == 2 || subject(ix, &func.steps(), "paint_glyph's color").is_ok())
+      })
+      .filter(|func| kinds == 2 || !svgs(ix, inserts, func, image).is_empty())
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   crate::one("paint_glyph", &glyph).ok()
+}
+
+/// The painters that could be `paint_svg` for `glyph`: besides it and
+/// `paint_image` at `image`, they insert one kind of primitive the glyph does
+/// too, and take a color.
+fn svgs<'ix>(ix: &Index<'_>, inserts: &Inserts<'ix>, glyph: &Func<'_>, image: usize) -> Vec<Func<'ix>> {
+   let shared = inserts.kinds(ix, glyph);
+   inserts
+      .callers()
+      .iter()
+      .copied()
+      .filter(|func| func.start != glyph.start && func.start != image)
+      .filter(|func| matches!(inserts.kinds(ix, func)[..], [one] if shared.contains(&one)))
+      .filter(|func| subject(ix, &func.steps(), "paint_svg's color").is_ok())
+      .collect()
+}
+
 /// The pointer a rule changes in a paint function: the one argument through
 /// which it, or a function it hands it to, reads exactly the 16 bytes of an
 /// `Hsla` or a set of corners. Bounds and a matrix lead to more ([`reads`]).
+///
+/// 2.0.102020's `paint_image` hands its corners to a helper that hands them
+/// on to the one that scales them, so a function a level further down counts
+/// when none nearer reads them.
 fn subject(ix: &Index<'_>, steps: &[Step], what: &str) -> Found<usize> {
-   let found = (1..8)
-      .filter(|&index| reads(ix, steps, index) == (u16::MAX, false))
-      .collect::<Vec<_>>();
-   crate::one(what, &found)
+   let found = |depth| {
+      (1..8)
+         .filter(|&index| reads_at(ix, steps, index, depth) == (u16::MAX, false))
+         .collect::<Vec<_>>()
+   };
+   let near = found(1);
+   if near.is_empty() {
+      return crate::one(what, &found(2));
+   }
+   crate::one(what, &near)
 }
 
 /// What `steps` read through integer argument `index`: which of its first 16
@@ -191,8 +246,13 @@ fn subject(ix: &Index<'_>, steps: &[Step], what: &str) -> Found<usize> {
 /// they read past those, or add its last two floats, the size of bounds, to
 /// others. Arguments past the registers are on the stack.
 fn reads(ix: &Index<'_>, steps: &[Step], index: usize) -> (u16, bool) {
+   reads_at(ix, steps, index, 1)
+}
+
+/// [`reads`], through callees `depth` levels down.
+fn reads_at(ix: &Index<'_>, steps: &[Step], index: usize, depth: u8) -> (u16, bool) {
    if let Some(arg) = ix.isa.arg(index) {
-      return reads_through(ix, steps, arg, true);
+      return reads_through(ix, steps, arg, depth);
    }
    let regs = regs_of(ix, steps);
    steps
@@ -212,19 +272,19 @@ fn reads(ix: &Index<'_>, steps: &[Step], index: usize) -> (u16, bool) {
             return None;
          };
          (stack_arg(ix, slot + offset) == Some(index))
-            .then(|| reads_through(ix, &steps[at + 1..], reg, true))
+            .then(|| reads_through(ix, &steps[at + 1..], reg, depth))
       })
       .fold((0, false), |(within, past), read| {
          (within | read.0, past || read.1)
       })
 }
 
-/// What `steps` read through `arg`, a register holding it, and, when
-/// `callees`, a function they hand it to.
-fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, callees: bool) -> (u16, bool) {
+/// What `steps` read through `arg`, a register holding it, and the functions
+/// they hand it to, `depth` levels down.
+fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, depth: u8) -> (u16, bool) {
    let (mut within, mut past, mut held) = (0u16, false, Held::default());
    flow::follow(ix.isa, steps, arg, |step, holds| {
-      if callees
+      if depth > 0
          && let Op::Call(callee) = step.op
          && let Ok(callee) = ix.func(callee)
       {
@@ -233,7 +293,7 @@ fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, callees: bool) -> (u1
             .filter_map(|index| ix.isa.arg(index))
             .filter(|&arg| holds(arg))
          {
-            let (them, beyond) = reads_through(ix, &steps, arg, false);
+            let (them, beyond) = reads_through(ix, &steps, arg, depth - 1);
             within |= them;
             past |= beyond;
          }
@@ -579,13 +639,82 @@ impl Held {
    }
 }
 
-/// The copies of `inserts` that `func` calls, each once.
-fn inserted(func: &Func<'_>, inserts: &Funcs<'_>) -> Vec<usize> {
-   let mut calls = func.calls();
-   calls.retain(|&call| inserts.iter().any(|insert| insert.start == call));
-   calls.sort_unstable();
-   calls.dedup();
-   calls
+/// How the scene takes primitives in: through a copy of a generic insert for
+/// each kind, or through one insert taking a tagged `Primitive`.
+enum Inserts<'ix> {
+   Copies(Funcs<'ix>),
+   Tagged(Func<'ix>),
+}
+
+impl<'ix> Inserts<'ix> {
+   /// The functions that insert primitives.
+   fn callers(&self) -> Funcs<'ix> {
+      match self {
+         Self::Copies(copies) => copies.callers(),
+         Self::Tagged(insert) => insert.callers(),
+      }
+   }
+
+   /// The kinds of primitive `func` inserts, each once: the copies it calls,
+   /// or the tags it stores at the start of the `Primitive` it passes.
+   fn kinds(&self, ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
+      let mut kinds = match self {
+         Self::Copies(copies) => {
+            let mut calls = func.calls();
+            calls.retain(|&call| copies.iter().any(|insert| insert.start == call));
+            calls
+         },
+         Self::Tagged(insert) => tags(ix, func, insert.start),
+      };
+      kinds.sort_unstable();
+      kinds.dedup();
+      kinds
+   }
+}
+
+/// The tag `func` stores at the start of the `Primitive` it hands `insert` as
+/// its second argument, at each call.
+fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize) -> Vec<usize> {
+   let Some(primitive) = ix.isa.arg(1) else {
+      return Vec::new();
+   };
+   let mut stored = HashMap::<isize, u64>::new();
+   let mut found = Vec::new();
+   flow::walk(ix.isa, &func.flat_steps(), |_, step, regs| {
+      match step.op {
+         Op::Store {
+            value,
+            base,
+            offset,
+            size: 8,
+         } => {
+            let Val::Stack(at) = regs[usize::from(base)] else {
+               return;
+            };
+            let value = match value {
+               Value::Imm(value) => Some(value),
+               Value::Reg(reg) => match regs[usize::from(reg)] {
+                  Val::Imm(value) => Some(value),
+                  _ => None,
+               },
+            };
+            match value {
+               Some(value) => stored.insert(at + offset, value),
+               None => stored.remove(&(at + offset)),
+            };
+         },
+         Op::Call(callee) if callee == insert => {
+            if let Val::Stack(at) = regs[usize::from(primitive)]
+               && let Some(&tag) = stored.get(&at)
+               && let Ok(tag) = usize::try_from(tag)
+            {
+               found.push(tag);
+            }
+         },
+         _ => {},
+      }
+   });
+   found
 }
 
 /// The functions that call what `insert` calls, in its order, when it calls

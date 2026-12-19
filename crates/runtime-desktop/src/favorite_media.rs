@@ -80,6 +80,27 @@ type RenderFn = unsafe extern "C" fn(
    u8,
    usize,
 ) -> usize;
+/// [`RenderFn`] with 102020's eighteenth argument before the context.
+type WideRenderFn = unsafe extern "C" fn(
+   usize,
+   usize,
+   *const u8,
+   f32,
+   f32,
+   f32,
+   usize,
+   u8,
+   u8,
+   u8,
+   u8,
+   u8,
+   u8,
+   usize,
+   usize,
+   u8,
+   usize,
+   usize,
+) -> usize;
 /// `(builder, clickable, captures)`, the captures holding the `MediaItem`
 /// second.
 type ClickFn = unsafe extern "C" fn(usize, u8, *const usize) -> usize;
@@ -110,6 +131,7 @@ static ACCESSORY: OnceLock<AccessoryFn> = OnceLock::new();
 static ANIMATED: OnceLock<AnimatedFn> = OnceLock::new();
 static EXTENSION: OnceLock<ExtensionFn> = OnceLock::new();
 static RENDER: OnceLock<RenderFn> = OnceLock::new();
+static WIDE_RENDER: OnceLock<WideRenderFn> = OnceLock::new();
 static CLICK: OnceLock<ClickFn> = OnceLock::new();
 static CLICK_POINTER: OnceLock<ClickPointerFn> = OnceLock::new();
 static VIDEO_RENDER: OnceLock<VideoRenderFn> = OnceLock::new();
@@ -164,8 +186,20 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // Installation runs before Discord starts its threads, and each locator
    // checks the ABI its detour below takes.
    // SAFETY: the renderer reads exactly seventeen arguments, three of them
-   // floats, a byte flag in the thirteenth, and the MediaItem animation.
-   if let Some(orig) = unsafe {
+   // floats, a byte flag in the thirteenth, and the MediaItem animation; the
+   // wide form one more before the last.
+   if found.render_wide {
+      if let Some(orig) = unsafe {
+         crate::hook_sret(
+            image,
+            found.render,
+            render_wide as *const () as usize,
+            "favorite media render",
+         )
+      } {
+         let _ = WIDE_RENDER.set(orig);
+      }
+   } else if let Some(orig) = unsafe {
       crate::hook_sret(
          image,
          found.render,
@@ -317,7 +351,7 @@ pub fn ready() -> bool {
    ORIGINAL.get().is_some()
       && (ANIMATED.get().is_some() || EXTENSION.get().is_some())
       && ACCESSORY.get().is_some()
-      && RENDER.get().is_some()
+      && (RENDER.get().is_some() || WIDE_RENDER.get().is_some())
       && (CLICK.get().is_some() || CLICK_POINTER.get().is_some())
 }
 
@@ -730,23 +764,8 @@ extern "C" fn render(
    a16: u8,
    context: usize,
 ) -> usize {
-   let play = if play == 0
-      && !item.is_null()
-      && ENABLED.load(Ordering::Acquire)
-      && FOUND.get().is_some_and(|found| promoted_image(item, found))
-   {
-      1
-   } else {
-      play
-   };
-   let media = Media {
-      id: index,
-      item,
-      context: context as *const u8,
-      width,
-      height,
-   };
-   let outer = RENDERING_MEDIA.replace(Some(media));
+   let play = render_play(item, play);
+   let outer = enter_media(index, item, context, width, height);
    // SAFETY: forwards Discord's arguments, with playback requested only for a
    // still image whose animation is its own URL.
    let result = unsafe {
@@ -757,6 +776,70 @@ extern "C" fn render(
    };
    RENDERING_MEDIA.set(outer);
    result
+}
+
+/// [`render`] for 102020's renderer, which takes `a17` before the context.
+extern "C" fn render_wide(
+   message: usize,
+   index: usize,
+   item: *const u8,
+   width: f32,
+   height: f32,
+   scale: f32,
+   a7: usize,
+   a8: u8,
+   a9: u8,
+   a10: u8,
+   a11: u8,
+   a12: u8,
+   play: u8,
+   a14: usize,
+   a15: usize,
+   a16: u8,
+   a17: usize,
+   context: usize,
+) -> usize {
+   let play = render_play(item, play);
+   let outer = enter_media(index, item, context, width, height);
+   // SAFETY: as in `render`, with the extra argument forwarded untouched.
+   let result = unsafe {
+      WIDE_RENDER.wait()(
+         message, index, item, width, height, scale, a7, a8, a9, a10, a11, a12, play, a14, a15,
+         a16, a17, context,
+      )
+   };
+   RENDERING_MEDIA.set(outer);
+   result
+}
+
+/// The playback flag to pass on: set for a promoted still image.
+fn render_play(item: *const u8, play: u8) -> u8 {
+   if play == 0
+      && !item.is_null()
+      && ENABLED.load(Ordering::Acquire)
+      && FOUND.get().is_some_and(|found| promoted_image(item, found))
+   {
+      1
+   } else {
+      play
+   }
+}
+
+/// Records the renderer's media for this thread, returning the outer one.
+fn enter_media(
+   index: usize,
+   item: *const u8,
+   context: usize,
+   width: f32,
+   height: f32,
+) -> Option<Media> {
+   RENDERING_MEDIA.replace(Some(Media {
+      id: index,
+      item,
+      context: context as *const u8,
+      width,
+      height,
+   }))
 }
 
 /// Discord's GIF star for `metadata`, shown as if hovered, in a layer over the

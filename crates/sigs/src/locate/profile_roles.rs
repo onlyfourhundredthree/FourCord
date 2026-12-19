@@ -334,9 +334,17 @@ fn always_skip(ix: &Index<'_>, guard: &Step) -> Found<CodePatch> {
 /// the flag at the byte, select every role, and always select 2.
 fn split_toggle(ix: &Index<'_>, label: &Func<'_>) -> Found<Vec<CodePatch>> {
    let list = label.callers().one("profile roles list")?;
-   let section = list.callers().one("profile roles section")?;
+   // 2.0.101917 draws the list from a second section too, whose callers
+   // hand it no role count helper.
+   let sections = list.callers();
+   if sections.is_empty() {
+      return Err("profile roles section matched 0 times".into());
+   }
    let mut found = Vec::new();
-   for caller in section.callers().iter() {
+   for (section, caller) in sections
+      .iter()
+      .flat_map(|section| section.callers().into_iter().map(move |caller| (section, caller)))
+   {
       let steps = caller.flat_steps();
       let mut helper = None;
       for (at, step) in steps.iter().enumerate() {

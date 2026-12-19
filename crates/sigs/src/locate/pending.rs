@@ -123,10 +123,15 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
    if removes.is_empty() {
       removes = confirmed_removes(ix, &replay, &replayed, &messages, &steps);
    }
+   if removes.is_empty() {
+      removes = recorded_removes(ix, &record, &replay, &replayed, &messages, &steps);
+   }
    let [remove] = removes[..] else {
       return Err(format!(
-         "pending delete removal matched {} times",
-         removes.len()
+         "pending delete removal matched {} times (record {:#x}, replay {:#x})",
+         removes.len(),
+         record.start,
+         replay.start,
       ));
    };
    let replay_remove = replay_copy(ix, &replay, &replayed, &messages, remove)?;
@@ -162,6 +167,37 @@ fn confirmed_removes(
             callers.iter().any(|caller| caller.start == replay.start)
                && others.iter().any(|caller| steps.contains(&caller.start))
                && others.iter().any(|caller| !steps.contains(&caller.start))
+         })
+      })
+      .collect::<Vec<_>>();
+   removes.sort_unstable();
+   removes.dedup();
+   removes
+}
+
+/// 2.0.101917's removal: `record` calls it itself, and the flows that edit
+/// or delete call it as they call the replay's other message operations, so
+/// it is the one of those `record` calls.
+fn recorded_removes(
+   ix: &Index<'_>,
+   record: &Func<'_>,
+   replay: &Func<'_>,
+   replayed: &[usize],
+   messages: &[usize],
+   steps: &[usize],
+) -> Vec<usize> {
+   let recorded = record.calls();
+   let mut removes = replayed
+      .iter()
+      .copied()
+      .filter(|callee| messages.contains(callee) && recorded.contains(callee))
+      .filter(|&callee| {
+         ix.func(callee).is_ok_and(|func| {
+            let callers = func.callers();
+            callers.iter().any(|caller| caller.start == replay.start)
+               && callers
+                  .iter()
+                  .all(|caller| caller.start == replay.start || steps.contains(&caller.start))
          })
       })
       .collect::<Vec<_>>();

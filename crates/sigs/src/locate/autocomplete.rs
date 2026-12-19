@@ -39,10 +39,20 @@ use crate::{
 };
 
 const STRING: usize = 3 * size_of::<u64>();
+pub const ARGS: usize = 12;
+pub const ARGS_WIDE: usize = 14;
+
+const fn default_args() -> usize {
+   ARGS
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Autocomplete {
    pub build:      usize,
+   /// Integer-class words the builder takes, its return slot included:
+   /// [`ARGS`], or [`ARGS_WIDE`] from 102020.
+   #[serde(default = "default_args")]
+   pub args:       usize,
    pub state_size: usize,
    pub none:       u32,
    pub trigger:    usize,
@@ -104,9 +114,11 @@ fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
 pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    let func = builder(ix)?;
    let build = func.start;
-   if crate::locate::stack_arity(ix, &func) != Some(12) {
-      return Err("autocomplete builder argument count changed".into());
-   }
+   // 102020 takes fourteen.
+   let args = match crate::locate::stack_arity(ix, &func) {
+      Some(args @ (ARGS | ARGS_WIDE)) => args,
+      _ => return Err("autocomplete builder argument count changed".into()),
+   };
    let first = ix.isa.arg(0).ok_or("no return slot")?;
    let steps = seeded_steps(ix, func.flat_steps(), &[(first, 0)]);
    let regs = regs_of(ix, &steps);
@@ -181,6 +193,7 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    let (label, insert, absent) = labelled_drop(ix, &steps, build, item_size)?;
    Ok(Autocomplete {
       build,
+      args,
       state_size,
       none: u32::try_from(none).map_err(|e| e.to_string())?,
       trigger,

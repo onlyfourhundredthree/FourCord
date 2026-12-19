@@ -329,7 +329,31 @@ impl Body {
       }
       let mut flow = Flow::default();
       let mut info = InstructionInfoFactory::new();
+      // The registers at the first forward branch to each address. Code after
+      // an unconditional jump is reached only by branching, so it starts with
+      // those rather than what the block before it left (102020's video render
+      // moves its component pointer in a block that jumps away).
+      let mut branched: HashMap<u64, HashMap<Register, Val>> = HashMap::new();
       for (n, insn) in self.code.iter().enumerate() {
+         let after_jump = n.checked_sub(1).is_some_and(|prev| {
+            matches!(
+               self.code[prev].flow_control(),
+               FlowControl::UnconditionalBranch | FlowControl::Return | FlowControl::IndirectBranch
+            )
+         });
+         if after_jump && let Some(regs) = branched.remove(&insn.ip()) {
+            state.regs = regs;
+         }
+         if matches!(
+            insn.flow_control(),
+            FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
+         ) && insn.op0_kind() == OpKind::NearBranch64
+            && insn.near_branch_target() > insn.ip()
+         {
+            branched
+               .entry(insn.near_branch_target())
+               .or_insert_with(|| state.regs.clone());
+         }
          let depth = self.depth.get(n).copied().flatten();
          // A struct built in the frame is often filled through a register
          // holding its address.

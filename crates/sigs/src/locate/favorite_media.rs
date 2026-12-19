@@ -73,6 +73,9 @@ pub struct FavoriteMedia {
    pub embed_animated_call: usize,
    pub animated_test:       AnimatedTest,
    pub render:              usize,
+   /// The renderer takes an eighteenth argument before its context (102020).
+   #[serde(default)]
+   pub render_wide:         bool,
    pub clickable:           usize,
    pub click_flag:          ClickFlag,
    pub animation:           usize,
@@ -329,7 +332,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
    };
    let (accessory, gif_format, animated) = accessory_selector(ix, abi)?;
    let video = video_star(ix, abi, accessory, animated).ok();
-   let render = attachment_renderer(ix, animation)?;
+   let (render, render_wide) = attachment_renderer(ix, animation)?;
    let poster = video
       .as_ref()
       .and_then(|video| poster_star(ix, abi, render, video).ok());
@@ -355,6 +358,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
          Err(()) => AnimatedTest::Extension,
       },
       render,
+      render_wide,
       clickable,
       click_flag,
       animation,
@@ -576,7 +580,7 @@ fn video_parts(
    let Some(Val::Field(COMPONENT, id)) = call.int(3) else {
       return Err("video accessory id is not a field".to_owned());
    };
-   let (finish, children) = player_finish(body, flow, out)?;
+   let (finish, children) = player_finish(ix, body, flow, out)?;
    let (src, size) = match props {
       Some(props) => props,
       None => media_args(flow, id)?,
@@ -645,7 +649,12 @@ fn media_args(flow: &Flow, id: i64) -> Found<(usize, usize)> {
 /// The render's `into_any(out, root)` calls on its return slot each follow
 /// a `children` call. The animated branch's pushes the accessory from the
 /// selector's `out` slot; the player branch's never reads it.
-fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
+fn player_finish(
+   ix: &Index<'_>,
+   body: &Body,
+   flow: &Flow,
+   out: i64,
+) -> Found<(usize, usize)> {
    let mut player = Vec::new();
    let mut animated = 0;
    for (at, call) in flow.calls.iter().enumerate() {
@@ -667,6 +676,12 @@ fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
    if animated != 1 {
       return Err(format!("{animated} animated video finishes"));
    }
+   // 102020 also finishes a fallback element built by a large function.
+   player.retain(|&(_, children)| {
+      children
+         .and_then(|at| ix.function(at))
+         .is_some_and(|func| func.size() <= 256)
+   });
    let (finish, children) = crate::one("video player finish", &player)?;
    Ok((
       at_usize(finish)?,
@@ -756,12 +771,13 @@ fn accessory_selector(ix: &Index<'_>, abi: Abi) -> Found<(usize, u8, usize)> {
 /// Discord's attachment media renderer. Its thirteenth argument asks for
 /// animated playback, the only route to the animated component that draws the
 /// GIF star; without it every item becomes a plain image.
-fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<usize> {
-   Ok(ix
+fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<(usize, bool)> {
+   let found: Vec<_> = ix
       .literal(b"media-{}")
-      .filter(|func| renderer_abi(ix, *func, animation))
-      .one("attachment media renderer")?
-      .start)
+      .iter()
+      .filter_map(|func| Some((func.start, renderer_abi(ix, *func, animation)?)))
+      .collect();
+   only(found, "attachment media renderer")
 }
 
 /// The renderer's media wrapper takes `!playing` as its first byte argument:
@@ -835,8 +851,9 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<(usize, C
 
 /// The renderer takes seventeen arguments, three of them floats: it reads the
 /// last from the stack, a byte from the thirteenth (the playback flag) and
-/// tests the `MediaItem`'s optional animation.
-fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
+/// tests the `MediaItem`'s optional animation. 102020 adds an eighteenth
+/// before the last; `Some(true)` for that form.
+fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> Option<bool> {
    let (ints, play) = match ix.isa {
       Isa::X86_64 { win64: true } => (17, 0x68),
       _ => (14, 0x20),
@@ -855,12 +872,18 @@ fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
          reads_play |= at + offset == play && matches!(step.native, Native::X86(Mnemonic::Mov));
       }
    });
-   reads_play
-      && locate::stack_arity(ix, &func) == Some(ints)
-      && steps.iter().any(|s| {
-         matches!(s.op, Op::CmpMem { offset, size: 8, value: u64::MAX, .. }
-            if usize::try_from(offset).ok() == Some(animation))
-      })
+   let tests_animation = steps.iter().any(|s| {
+      matches!(s.op, Op::CmpMem { offset, size: 8, value: u64::MAX, .. }
+         if usize::try_from(offset).ok() == Some(animation))
+   });
+   if !reads_play || !tests_animation {
+      return None;
+   }
+   match locate::stack_arity(ix, &func)? {
+      n if n == ints => Some(false),
+      n if n == ints + 1 => Some(true),
+      _ => None,
+   }
 }
 
 /// The selector `(out, window, metadata, id, format, allowed, selected,
@@ -1323,13 +1346,21 @@ fn play_cover(ix: &Index<'_>, abi: Abi, body: &Body, flow: &Flow, shared: usize)
       .filter_map(|helper| {
          let body = Body::at(ix, abi, helper)?;
          let flow = body.flow(ix);
-         cover(&body, &flow, cover_id(ix, abi, &flow, shared).ok()?).ok()
+         let id = cover_id(ix, abi, &flow, shared).ok()?;
+         let site = cover(&body, &flow, id).ok()?;
+         let bare = u64::try_from(site).ok() == Some(body.code[flow.calls[id].index].ip());
+         Some((site, bare))
       })
       .collect::<Vec<_>>();
    if sites.is_empty() {
       return inline;
    }
-   only(sites, "play cover helpers")
+   // 102020 also names a bare cover, with no children, in a second helper.
+   let with_children: Vec<_> = sites.iter().filter(|s| !s.1).map(|s| s.0).collect();
+   if sites.len() > 1 && !with_children.is_empty() {
+      return only(with_children, "play cover helpers");
+   }
+   only(sites.into_iter().map(|s| s.0).collect(), "play cover helpers")
 }
 
 const PLAY_COVER: &[u8] = b"attachment-play-cover";

@@ -1556,7 +1556,8 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          on_elements_target(ix, || {
             let found = elements::node_layout(ix)?;
-            Ok(format!("request {}, {:x?}", hookable(ix, found.request)?, found.style))
+            let keyed = if found.keyed { " (keyed)" } else { "" };
+            Ok(format!("request {}{keyed}, {:x?}", hookable(ix, found.request)?, found.style))
          })
       },
    },
@@ -2030,7 +2031,16 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let parse = ready_parse(ix)?;
-         hookable(ix, ready::ready_text(ix, &parse)?)
+         match ready::ready_text(ix, &parse) {
+            Ok(text) => hookable(ix, text),
+            // 102020 parses READY from a reader, and the runtime needs only
+            // the source.
+            Err(err) => {
+               ready::ready_source_of(ix, &parse)
+                  .map(|_| "none: READY is parsed from a reader".to_owned())
+                  .map_err(|_| err)
+            },
+         }
       },
    },
    #[cfg(desktop_locators)]
@@ -2051,7 +2061,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let parse = ready_parse(ix)?;
-         let source = ready::ready_source(ix, ready::ready_text(ix, &parse)?)?;
+         let source = ready::ready_source_of(ix, &parse)?;
          Ok(format!(
             "{} (text {})",
             hookable(ix, source.handler)?,
@@ -2221,10 +2231,13 @@ pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
 /// result the page compares with 2; [`gate_read_by_cmp`] catches that form.
 pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    const STUB: usize = 64;
+   /// The event the page logs: 2.0.101917 traces it instead of naming it.
+   const PAGES: [&[u8]; 2] = [b"desktop_access_gate_blocked", b"access gate shown blocked"];
 
-   let page = ix
-      .literal(b"desktop_access_gate_blocked")
-      .one("access gate page")?;
+   let page = PAGES
+      .iter()
+      .find_map(|name| ix.literal(name).one("access gate page").ok())
+      .ok_or("access gate page matched 0 times")?;
    let reads = page
       .calls()
       .windows(2)
@@ -2266,6 +2279,12 @@ fn gate_read_by_cmp<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'i
       .collect::<Vec<Func<'ix>>>();
    reads.sort_unstable_by_key(|func| func.start);
    reads.dedup_by_key(|func| func.start);
+   // 2.0.101917 tests another call against 2 on the page. The read is the
+   // one asked twice, for the `!= 2` and then for the low bit.
+   if reads.len() > 1 {
+      let calls = page.calls();
+      reads.retain(|read| calls.iter().filter(|&&call| call == read.start).count() >= 2);
+   }
 
    crate::one("access gate read", &reads)
 }
@@ -3239,12 +3258,12 @@ pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
 
 /// Whether a hook that passes eight arguments on, as the element rule hooks
 /// do, hands `func` all of its own: none read past the eighth integer one,
-/// which arm64 and System V pass on the stack, or the eighth of any kind on
+/// which arm64 and System V pass on the stack, or the tenth of any kind on
 /// Win64, which gives every argument the next place. An x86 float on the
 /// stack is read by an SSE instruction, which [`stack_arity`] leaves out.
 #[cfg(desktop_locators)]
 pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
-   const PASSED: usize = 8;
+   let passed = if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) { 10 } else { 8 };
    let mut floats = None::<usize>;
    if matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
       crate::index::flow::walk(ix.isa, &framed_steps(func), |_, step, vals| {
@@ -3262,7 +3281,7 @@ pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
       });
    }
    match stack_arity(ix, func).max(floats) {
-      Some(arity) if arity > PASSED => {
+      Some(arity) if arity > passed => {
          Err(format!(
             "{func:?} takes {arity} arguments, more than a hook passes on"
          ))

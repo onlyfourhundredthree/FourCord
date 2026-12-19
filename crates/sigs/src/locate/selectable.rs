@@ -560,14 +560,22 @@ fn handle_new<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
       }
       most_often(targets)
    };
+   // 102020 allocates a fourth time, another entity's `Rc`, for a handle of
+   // the same size; the shape checks after this still apply.
+   let wide = near
+      .iter()
+      .filter(|func| allocations(ix, func) == ALLOCATIONS + 1)
+      .copied()
+      .collect::<Vec<Func<'ix>>>();
    let (own, rest): (Vec<Func<'ix>>, Vec<Func<'ix>>) = near
       .into_iter()
       .partition(|func| allocations(ix, func) == ALLOCATIONS);
    let found = if own.is_empty() {
-      rest
+      let helped = rest
          .into_iter()
          .filter(|func| with_helpers(func) == ALLOCATIONS)
-         .collect::<Vec<Func<'ix>>>()
+         .collect::<Vec<Func<'ix>>>();
+      if helped.is_empty() { wide } else { helped }
    } else {
       own
    };
