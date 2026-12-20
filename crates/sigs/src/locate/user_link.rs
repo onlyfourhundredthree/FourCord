@@ -16,8 +16,12 @@ use crate::{
    locate::CodePatch,
 };
 
-/// The modal's type name, which its opener loads.
-const INACCESSIBLE: &[u8] = b"discord_desktop_workspace::nav::inaccessible_link::Inaccessible";
+/// The modal's type name, which its opener loads: under `workspace` until
+/// Canary 2.0.102036 moved it to the `kit_view` crate.
+const INACCESSIBLE: [&[u8]; 2] = [
+   b"discord_desktop_workspace::nav::inaccessible_link::Inaccessible",
+   b"discord_desktop_kit_view::nav::inaccessible_link::Inaccessible",
+];
 /// Where a Rust `dyn FnOnce` vtable keeps its call, after drop, size and align
 /// and sometimes `call_mut`.
 const CALL_SLOTS: [usize; 3] = [0x18, 0x20, 0x28];
@@ -32,7 +36,12 @@ const CALL_SLOTS: [usize; 3] = [0x18, 0x20, 0x28];
 /// returns false.
 pub fn open_unloaded_users(ix: &Index<'_>) -> Found<CodePatch> {
    let is_user = ix.isa.arg(1).ok_or("no second argument register")?;
-   let opens = ix.literal(INACCESSIBLE).callers();
+   let opens = INACCESSIBLE
+      .iter()
+      .map(|name| ix.literal(name))
+      .find(|loads| !loads.is_empty())
+      .ok_or("no function loads the inaccessible link modal's name")?
+      .callers();
    let wrappers = opens.callers().filter(|func| {
       let steps = func.steps();
       steps

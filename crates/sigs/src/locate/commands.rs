@@ -1287,6 +1287,8 @@ const USED_ARITY: usize = 6;
 /// How many of an analytics event's vtable methods may return its name.
 const EVENT_METHODS: usize = 4;
 const NAMER_SIZE: usize = 32;
+/// How many sole callers above the resolving analytics may report `slash_ui`.
+const ANALYTICS_FRAMES: usize = 2;
 
 /// The tracker `used(ui, flag, &command, location, len, extra)` the analytics
 /// report a run built-in through. It only borrows what it takes, so a detour
@@ -1302,22 +1304,39 @@ pub fn builtin_analytics(ix: &Index<'_>, lookup: &BuiltinLookup) -> Found<Callee
       .text(SLASH_UI)
       .into_iter()
       .collect::<std::collections::HashSet<_>>();
-   let steps = ix.func(lookup.analytics)?.flat_steps();
-   let mut sites = steps
-      .iter()
-      .enumerate()
-      .filter(|(_, step)| matches!(step.op, Op::Addr { target, .. } if locations.contains(&target)))
-      .filter_map(|(at, _)| {
-         steps[at..].iter().find_map(|step| {
-            match step.op {
-               Op::Call(callee) => Some(callee),
-               _ => None,
-            }
+   let passes = |func: &Func<'_>| {
+      let steps = func.flat_steps();
+      let mut sites = steps
+         .iter()
+         .enumerate()
+         .filter(|(_, step)| matches!(step.op, Op::Addr { target, .. } if locations.contains(&target)))
+         .filter_map(|(at, _)| {
+            steps[at..].iter().find_map(|step| {
+               match step.op {
+                  Op::Call(callee) => Some(callee),
+                  _ => None,
+               }
+            })
          })
-      })
-      .collect::<Vec<_>>();
-   sites.sort_unstable();
-   sites.dedup();
+         .collect::<Vec<_>>();
+      sites.sort_unstable();
+      sites.dedup();
+      sites
+   };
+   // From 2.0.102036 the resolving part is split off, two sole-caller frames
+   // below the function that reports `slash_ui`.
+   let mut func = ix.func(lookup.analytics)?;
+   let mut sites = passes(&func);
+   for _ in 0..ANALYTICS_FRAMES {
+      if !sites.is_empty() {
+         break;
+      }
+      let Ok(caller) = func.callers().one("built-in command analytics caller") else {
+         break;
+      };
+      func = caller;
+      sites = passes(&func);
+   }
    let [used] = sites[..] else {
       return Err(format!(
          "the built-in command analytics pass {SLASH_UI:?} to {} functions",

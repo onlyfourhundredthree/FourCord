@@ -14,7 +14,6 @@ use crate::{
       Op,
       Reg,
       Step,
-      Value,
       flow::{
          self,
          Val,
@@ -335,7 +334,7 @@ fn reads_at(ix: &Index<'_>, steps: &[Step], index: usize, depth: u8) -> (u16, bo
 /// they hand it to, `depth` levels down.
 fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, depth: u8) -> (u16, bool) {
    let (mut within, mut past, mut held) = (0u16, false, Held::default());
-   flow::follow(ix.isa, steps, arg, |step, holds| {
+   flow::follow(ix.isa, &without_epilogues(steps), arg, |step, holds| {
       if depth > 0
          && let Op::Call(callee) = step.op
          && let Ok(callee) = ix.func(callee)
@@ -382,6 +381,27 @@ fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, depth: u8) -> (u16, b
       }
    });
    (within, past)
+}
+
+/// `steps` without the x86 pops that restore saved registers before a `ret`.
+/// Code past a `ret` is reached by a jump from where those registers still
+/// hold what they did, so a walk in address order must not let an epilogue
+/// end them. 2.0.102036's `paint_image` returns early from its middle, which
+/// lost its corners and bounds to everything after.
+fn without_epilogues(steps: &[Step]) -> Vec<Step> {
+   let pop = |step: &Step| matches!(step.native, Native::X86(iced_x86::Mnemonic::Pop));
+   steps
+      .iter()
+      .enumerate()
+      .filter(|&(at, step)| {
+         !pop(step)
+            || !steps[at..]
+               .iter()
+               .find(|step| !pop(step))
+               .is_some_and(|step| step.op == Op::Ret)
+      })
+      .map(|(_, step)| *step)
+      .collect()
 }
 
 /// Reads [`QuadShape`] off `paint_quad`, which turns the quad into the
@@ -724,46 +744,61 @@ impl<'ix> Inserts<'ix> {
    }
 }
 
-/// The tag `func` stores at the start of the `Primitive` it hands `insert` as
-/// its second argument, at each call.
+/// Where a `Primitive`'s tag may sit, `(offset, size)`: a word at its start,
+/// or, as 2.0.102036 lays it out, a `u32` after a first one.
+const TAGS_AT: [(isize, u8); 2] = [(0, 8), (4, 4)];
+
+/// The tag `func` stores in the `Primitive` it hands `insert` as its second
+/// argument, at each call: at one of [`TAGS_AT`], whichever the last store
+/// there wrote whole.
 fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize) -> Vec<usize> {
    let Some(primitive) = ix.isa.arg(1) else {
       return Vec::new();
    };
-   let mut stored = HashMap::<isize, u64>::new();
+   // The immediates stored to the stack, by `(slot, size)`. A store over
+   // part of one forgets it.
+   let mut stored = HashMap::<(isize, u8), u64>::new();
    let mut found = Vec::new();
    flow::walk(ix.isa, &func.flat_steps(), |_, step, regs| {
-      match step.op {
+      let (base, offset, size, value) = match step.op {
          Op::Store {
             value,
             base,
             offset,
-            size: 8,
-         } => {
-            let Val::Stack(at) = regs[usize::from(base)] else {
-               return;
-            };
-            let value = match value {
-               Value::Imm(value) => Some(value),
-               Value::Reg(reg) => match regs[usize::from(reg)] {
-                  Val::Imm(value) => Some(value),
-                  _ => None,
-               },
-            };
-            match value {
-               Some(value) => stored.insert(at + offset, value),
-               None => stored.remove(&(at + offset)),
-            };
-         },
+            size,
+         } => (base, offset, size, flow::imm_of(value, regs)),
+         Op::StorePair {
+            base, offset, size, ..
+         }
+         | Op::VecStorePair {
+            base, offset, size, ..
+         } => (base, offset, size.saturating_mul(2), None),
+         Op::VecStore {
+            base, offset, size, ..
+         } => (base, offset, size, None),
          Op::Call(callee) if callee == insert => {
             if let Val::Stack(at) = regs[usize::from(primitive)]
-               && let Some(&tag) = stored.get(&at)
+               && let Some(&tag) = TAGS_AT
+                  .iter()
+                  .find_map(|&(offset, size)| stored.get(&(at + offset, size)))
                && let Ok(tag) = usize::try_from(tag)
             {
                found.push(tag);
             }
+            return;
          },
-         _ => {},
+         _ => return,
+      };
+      let Val::Stack(at) = regs[usize::from(base)] else {
+         return;
+      };
+      let from = at + offset;
+      let to = from + isize::from(size);
+      stored.retain(|&(slot, len), _| slot + isize::from(len) <= from || to <= slot);
+      if let Some(value) = value
+         && matches!(size, 4 | 8)
+      {
+         stored.insert((from, size), value);
       }
    });
    found

@@ -71,8 +71,12 @@ type OptimisticDeleteFn = unsafe extern "C" fn(
    a8: u64,
 ) -> u64;
 
-/// Six arguments up to build 2383, which adds a seventh. Passing it to older
-/// builds only hands them a stack slot they never read.
+/// Six arguments up to build 2383, seven after it, and eight on 2.0.102034,
+/// whose eighth is the `&mut App` the body's row closures run with: forwarding
+/// only seven handed the builder a stale word of the detour's own frame there,
+/// which crashed in a GPUI globals lookup through a null `App`. So it forwards
+/// eight stack words, more than any build passes; extra ones only hand the
+/// builder slots of its caller's frame it never reads.
 type BuildMessageBodyFn = unsafe extern "C" fn(
    msg: *const c_void,
    config: *mut c_void,
@@ -81,6 +85,11 @@ type BuildMessageBodyFn = unsafe extern "C" fn(
    s0: u64,
    s1: u64,
    s2: u64,
+   s3: u64,
+   s4: u64,
+   s5: u64,
+   s6: u64,
+   s7: u64,
 ) -> *mut c_void;
 
 type RenderRowFn = unsafe extern "C" fn(
@@ -760,7 +769,7 @@ fn install_body_tint(
 
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `build_body_detour` forwards all of `build_message_body`'s arguments
-   // (six, or seven from build 2383).
+   // (up to eight, the rest of its eight stack words unread).
    let Some(orig) = (unsafe {
       crate::hook::<BuildMessageBodyFn>(
          image,
@@ -778,6 +787,7 @@ fn install_body_tint(
    );
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn build_body_detour(
    msg: *const c_void,
    config: *mut c_void,
@@ -786,12 +796,23 @@ unsafe extern "C" fn build_body_detour(
    s0: u64,
    s1: u64,
    s2: u64,
+   s3: u64,
+   s4: u64,
+   s5: u64,
+   s6: u64,
+   s7: u64,
 ) -> *mut c_void {
    let Some(orig) = ORIG_BUILD_BODY.get().copied() else {
       return ptr::null_mut();
    };
-   // SAFETY: these are the body builder's own arguments, forwarded verbatim.
-   unsafe { tinting_body(msg, config, || orig(msg, config, a2, a3, s0, s1, s2)) }
+   // SAFETY: these are the body builder's own arguments, forwarded verbatim,
+   // its eighth (`&mut App`) included; words past the ones the caller passed
+   // are mapped stack of the caller's frame, which the builder never reads.
+   unsafe {
+      tinting_body(msg, config, || {
+         orig(msg, config, a2, a3, s0, s1, s2, s3, s4, s5, s6, s7)
+      })
+   }
 }
 
 /// Runs `build` with the body text colors plugins asked for the message

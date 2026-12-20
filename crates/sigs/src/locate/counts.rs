@@ -325,6 +325,16 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
       .chain(near.iter().copied())
       .filter_map(|callee| ix.func(callee).ok())
       .collect::<Vec<_>>();
+   // A memo one call further in stands for the tally it wraps.
+   let memoized = reached
+      .iter()
+      .flat_map(Func::calls)
+      .filter_map(|callee| ix.func(callee).ok())
+      .filter(|tally| {
+         memo(ix, tally).is_some_and(|memo| reached.iter().any(|func| func.start == memo))
+      })
+      .collect::<Vec<_>>();
+   let reached = reached.into_iter().chain(memoized).collect::<Vec<_>>();
    let tallies_by = |sorts: fn(&Func<'_>) -> bool| {
       let mut sorting = reached
          .iter()
@@ -343,7 +353,12 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
       sorting
          .into_iter()
          .filter(|&(_, words)| words & widest == widest)
-         .map(|(callee, _)| callee)
+         .map(|(callee, _)| {
+            ix.func(callee)
+               .ok()
+               .and_then(|tally| memo(ix, &tally))
+               .unwrap_or(callee)
+         })
          .collect::<Vec<_>>()
    };
    let mut tallies = tallies_by(sorts_relationships);
@@ -368,7 +383,7 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
 }
 
 /// The relationship tallies `counter` calls and adds the incoming words of,
-/// which Windows does since 2.0.3.
+/// which Windows does since 2.0.3, or their [`memo`]s.
 fn called_tallies<'ix>(ix: &'ix Index<'ix>, counter: &Func<'_>) -> Vec<Func<'ix>> {
    let mut calls = counter.calls();
    calls.sort_unstable();
@@ -376,11 +391,57 @@ fn called_tallies<'ix>(ix: &'ix Index<'ix>, counter: &Func<'_>) -> Vec<Func<'ix>
    calls
       .into_iter()
       .filter_map(|callee| ix.func(callee).ok())
-      .filter(|tally| {
-         (sorts_relationships(tally) || switches_relationships(tally))
-            && filled_words(ix, tally) & TAB_WORDS == TAB_WORDS
+      .filter(|func| {
+         is_tally(ix, func)
+            || func.calls().into_iter().any(|callee| {
+               ix.func(callee).is_ok_and(|tally| {
+                  is_tally(ix, &tally) && memo(ix, &tally) == Some(func.start)
+               })
+            })
       })
       .collect()
+}
+
+/// Whether `func` tallies the relationships by type into the words the
+/// Friends page reads.
+fn is_tally(ix: &Index<'_>, func: &Func<'_>) -> bool {
+   (sorts_relationships(func) || switches_relationships(func))
+      && filled_words(ix, func) & TAB_WORDS == TAB_WORDS
+}
+
+/// The one caller of `tally` that memoizes it, which everything else calls
+/// instead since 2.0.102036: `fn(out, &RelationshipStore) -> out` copying a
+/// cached tally to `out`, else calling `tally(out, store)` with its own
+/// arguments and caching it. Hooking it in the tally's place leaves the cache
+/// unhidden, so a hidden count shows again at once.
+fn memo(ix: &Index<'_>, tally: &Func<'_>) -> Option<usize> {
+   let sites = ix.call_sites(tally.start);
+   let memo = ix.function(*sites.first()?)?;
+   // Nothing reaches the tally but through the memo.
+   if !sites.iter().all(|&site| (memo.start..memo.end).contains(&site))
+      || ix.image.pointers_to(tally.start).into_iter().next().is_some()
+   {
+      return None;
+   }
+   if is_tally(ix, &memo) || sorts_relationships(&memo) || switches_relationships(&memo) {
+      return None;
+   }
+   let steps = memo.steps();
+   let calls_tally =
+      |step: &Step| matches!(step.op, Op::Call(to) | Op::Jump(to) if to == tally.start);
+   // Each call to the tally passes the memo's own slot and store on.
+   let forwards = |entry: Reg, arg: Reg| {
+      let mut all = true;
+      flow::follow(ix.isa, &steps, entry, |step, holds| {
+         if calls_tally(step) {
+            all &= holds(arg);
+         }
+      });
+      all
+   };
+   let (slot, store) = (ix.isa.slot()?, ix.isa.slot_arg(0)?);
+   (steps.iter().any(calls_tally) && forwards(slot, slot) && forwards(store, store))
+      .then_some(memo.start)
 }
 
 /// Whether `func` compares one register with 3 and with 4, the last two
