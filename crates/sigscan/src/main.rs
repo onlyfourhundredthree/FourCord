@@ -166,6 +166,8 @@ enum Command {
       old_check: PathBuf,
       new_check: Option<PathBuf>,
    },
+   /// step through a locator's search on this build (`paints`, `frames`)
+   Debug { what: String },
    /// print a mobile library's color tables
    Colors,
 }
@@ -293,6 +295,16 @@ fn scan(cli: Cli) -> misstep::Result<()> {
          new_check,
       } => match_builds(&index(), &new, &old_check, new_check.as_deref()),
       Command::Colors => colors(&index()),
+      Command::Debug { what } => {
+         let ix = index();
+         let text = match what.as_str() {
+            "paints" => locate::paint::debug(&ix),
+            "frames" => locate::frames::debug(&ix),
+            other => return Err(misstep::Report::msg(format!("unknown debug target {other}"))),
+         };
+         print!("{text}");
+         Ok(())
+      },
       Command::Strings { text } => tools.strings(&text),
       Command::Scan { pattern } => tools.scan(&pattern.join(" ")),
       Command::Refs { addr, end } => {

@@ -181,6 +181,58 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
    })
 }
 
+/// What [`paints`] sees step by step, for working out why it finds nothing.
+#[must_use]
+pub fn debug(ix: &Index<'_>) -> String {
+   use std::fmt::Write;
+   let starts = |funcs: &Funcs<'_>| {
+      funcs
+         .iter()
+         .map(|func| format!("{:#x}", func.start))
+         .collect::<Vec<_>>()
+         .join(" ")
+   };
+   let mut out = String::new();
+   let window = ix.source("src/window.rs");
+   let _ = writeln!(out, "window.rs: {} funcs", window.len());
+   let both = ix.literal(ATLAS).and(&window);
+   let _ = writeln!(out, "atlas in window.rs: {}", starts(&both));
+   let Ok(image) = both.one("paint_image") else {
+      out.push_str("no single paint_image\n");
+      return out;
+   };
+   let _ = writeln!(
+      out,
+      "paint_image {:#x}: {} bytes, {} callers",
+      image.start,
+      image.size(),
+      image.callers().len()
+   );
+   let mut calls = image.calls();
+   calls.sort_unstable();
+   calls.dedup();
+   for &call in &calls {
+      let Ok(func) = ix.func(call) else {
+         continue;
+      };
+      let copies = copies(ix, &func).map(|copies| starts(&copies));
+      let Ok(insert) = ix.func(call) else {
+         continue;
+      };
+      let tagged = Inserts::Tagged(insert);
+      let _ = writeln!(
+         out,
+         "callee {call:#x}: {} bytes, {} calls, {} callers, copies {copies:?}, tagged kinds {:?}, tagged callers {}",
+         func.size(),
+         func.calls().len(),
+         func.callers().len(),
+         tagged.kinds(ix, &image),
+         tagged.callers().len(),
+      );
+   }
+   out
+}
+
 /// `paint_glyph`'s start: the painter besides `paint_image` at `image` that
 /// keeps its font and glyph, and inserts a monochrome sprite or, where the
 /// copies tell them apart, a subpixel one too. One insert takes both as the

@@ -11,6 +11,7 @@ use crate::{
    Found,
    index::{
       Func,
+      Funcs,
       Index,
       Isa,
       Op,
@@ -63,6 +64,48 @@ pub fn window_frames(ix: &Index<'_>) -> Found<WindowFrames> {
       present,
       needs_present,
    })
+}
+
+/// What [`window_frames`] sees step by step, for working out why it finds
+/// nothing.
+#[must_use]
+pub fn debug(ix: &Index<'_>) -> String {
+   use std::fmt::Write;
+   let starts = |funcs: &Funcs<'_>| {
+      funcs
+         .iter()
+         .map(|func| format!("{:#x}", func.start))
+         .collect::<Vec<_>>()
+         .join(" ")
+   };
+   let mut out = String::new();
+   let Isa::X86_64 { win64 } = ix.isa else {
+      return "x86-64 only".to_owned();
+   };
+   let Ok(draw) = scene_draw(ix).map(|found| found.draw) else {
+      return "no scene draw".to_owned();
+   };
+   let Ok(draw) = ix.func(draw) else {
+      return "no draw function".to_owned();
+   };
+   let _ = writeln!(
+      out,
+      "draw {:#x}: {} bytes, {} callers",
+      draw.start,
+      draw.size(),
+      draw.callers().len()
+   );
+   let mut up = Vec::new();
+   let mut level = draw.callers();
+   for depth in 0..4 {
+      let _ = writeln!(out, "level {depth}: {}", starts(&level));
+      up.extend(level.iter().map(|func| func.start));
+      level = level.callers();
+   }
+   let slots = vtable_slots(ix, up);
+   let _ = writeln!(out, "slots {slots:x?}");
+   let _ = writeln!(out, "presents {:x?}", presents(ix, &slots, CallConv::of(win64)));
+   out
 }
 
 /// The registers `Window::present` gets `self` and passes a field in, and
