@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 
+use iced_x86::Mnemonic;
+
 use super::selectable::{
    accesses,
    allocations,
@@ -19,6 +21,7 @@ use crate::{
       Func,
       Index,
       Isa,
+      Native,
       Op,
       Reg,
       Step,
@@ -178,8 +181,7 @@ fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
       })
       .collect::<Vec<_>>();
    let (handle_at, handle, tracked, borrow) = loads.iter().find_map(|&(at, reg, offset)| {
-      borrows_mut(&steps[at + 1..steps.len().min(at + 1 + BORROW_REACH)], reg)
-         .map(|flag| (at, reg, offset, flag))
+      borrows_mut(&steps[at + 1..], reg).map(|flag| (at, reg, offset, flag))
    })?;
    let scroll_offset = loads
       .iter()
@@ -189,62 +191,134 @@ fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
    let sized = |size: usize| {
       let found = writes
          .iter()
-         .filter(|&&(at, len)| len == size && at != borrow)
-         .map(|&(at, _)| at)
+         .filter(|write| write.size == size && write.offset != borrow)
+         .map(|write| write.offset)
          .collect::<Vec<isize>>();
       match found[..] {
          [only] => usize::try_from(only).ok(),
          _ => None,
       }
    };
+   let bounds = sized(16)?;
+   // `max_offset` is a `Size<Pixels>`: written with one 8-byte move, or with
+   // two 4-byte float stores in a row when the compiler splits the pair.
+   let mut floats = writes
+      .iter()
+      .filter(|write| write.offset != borrow && write.float)
+      .filter_map(|write| match write.size {
+         4 if writes.iter().any(|other| {
+            other.offset == write.offset + 4 && other.size == 4 && other.float
+         }) =>
+         {
+            Some(write.offset)
+         },
+         8 => Some(write.offset),
+         _ => None,
+      })
+      .collect::<Vec<isize>>();
+   floats.sort_unstable();
+   floats.dedup();
+   let max_offset = match floats[..] {
+      [only] => only,
+      _ => {
+         // Older builds write it with an integer move; nothing else writes
+         // eight bytes through the handle besides the borrow flag.
+         let found = writes
+            .iter()
+            .filter(|write| write.size == 8 && write.offset != borrow)
+            .map(|write| write.offset)
+            .collect::<Vec<isize>>();
+         match found[..] {
+            [only] => only,
+            _ => return None,
+         }
+      },
+   };
    Some(Clamp {
       tracked:       usize::try_from(tracked).ok()?,
       scroll_offset: usize::try_from(scroll_offset).ok()?,
       borrow:        usize::try_from(borrow).ok()?,
-      bounds:        sized(16)?,
-      max_offset:    sized(8)?,
+      bounds:        usize::try_from(bounds).ok()?,
+      max_offset:    usize::try_from(max_offset).ok()?,
    })
 }
 
 /// The borrow flag of `RefCell::borrow_mut` on what `reg` points at: `cmp
-/// qword [reg + flag], 0`, then `-1` stored there.
+/// qword [reg + flag], 0` within [`BORROW_REACH`] steps, then `-1` stored
+/// there. The store can sit further out when the code writes other fields
+/// between the check and the flag.
 fn borrows_mut(steps: &[Step], reg: Reg) -> Option<isize> {
-   steps.iter().enumerate().find_map(|(at, step)| {
-      let Op::CmpMem {
-         base,
-         offset,
-         size: 8,
-         value: 0,
-      } = step.op
-      else {
-         return None;
-      };
-      (base == reg
-         && steps[at + 1..].iter().any(|next| {
-            next.op
-               == Op::Store {
-                  value: Value::Imm(u64::MAX),
-                  base: reg,
-                  offset,
-                  size: 8,
-               }
-         }))
+   let (at, offset) = steps
+      .iter()
+      .take(BORROW_REACH)
+      .enumerate()
+      .find_map(|(at, step)| {
+         match step.op {
+            Op::CmpMem {
+               base,
+               offset,
+               size: 8,
+               value: 0,
+            } if base == reg => Some((at, offset)),
+            _ => None,
+         }
+      })?;
+   steps[at + 1..]
+      .iter()
+      .any(|next| {
+         next.op
+            == Op::Store {
+               value: Value::Imm(u64::MAX),
+               base: reg,
+               offset,
+               size: 8,
+            }
+      })
       .then_some(offset)
-   })
 }
 
-/// `(offset, size)` of each write through `base` or a register set from it
-/// plus a constant, as offsets from `base`.
+/// One write through the tracked handle: offset, size, and whether the store
+/// came from an SSE register.
+#[derive(Clone, Copy, Debug)]
+struct Write {
+   offset: isize,
+   size:   usize,
+   float:  bool,
+}
+
+/// Whether `step` stores through an SSE register, as packed `Size<Pixels>`
+/// copies do (`movss`, `movlpd`, ...).
+fn float_store(step: &Step) -> bool {
+   matches!(
+      step.native,
+      Native::X86(
+         Mnemonic::Movss
+            | Mnemonic::Movsd
+            | Mnemonic::Movlpd
+            | Mnemonic::Movlps
+            | Mnemonic::Movq
+            | Mnemonic::Movd
+            | Mnemonic::Movups
+            | Mnemonic::Movaps
+            | Mnemonic::Movdqu
+            | Mnemonic::Movdqa
+      )
+   )
+}
+
+/// Each write through `base` or a register set from it plus a constant, as
+/// offsets from `base`.
 ///
 /// A register or stack slot keeps such a value until another one replaces
 /// it: a branch that clears it to null can come before the writes in address
 /// order. ELF builds spill the field's address and reload it.
-fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize)> {
+fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<Write> {
    let mut bias = HashMap::from([(base, 0_isize)]);
    let mut spills = HashMap::<(Reg, isize), isize>::new();
-   let mut writes = Vec::new();
-   let mut half = None;
+   let mut writes: Vec<Write> = Vec::new();
+   let mut half: Option<(isize, bool)> = None;
    for step in steps {
+      let float = float_store(step);
       let here = accesses(ix, step)
          .into_iter()
          .filter_map(|access| {
@@ -254,17 +328,29 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
          .collect::<Vec<(isize, usize)>>();
       // macOS copies 16 bytes as two 8-byte stores in a row.
       match (half, &here[..]) {
-         (Some(low), &[(high, 8)]) if high == low + 8 => {
+         (Some((low, low_float)), &[(high, 8)]) if high == low + 8 => {
             writes.pop();
-            writes.push((low, 16));
+            writes.push(Write {
+               offset: low,
+               size:   16,
+               float:  low_float || float,
+            });
             half = None;
          },
          (_, &[(at, 8)]) => {
-            writes.push((at, 8));
-            half = Some(at);
+            writes.push(Write {
+               offset: at,
+               size:   8,
+               float,
+            });
+            half = Some((at, float));
          },
          _ => {
-            writes.extend(here);
+            writes.extend(here.into_iter().map(|(offset, size)| Write {
+               offset,
+               size,
+               float,
+            }));
             half = None;
          },
       }
@@ -273,7 +359,7 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
             reg,
             base: from,
             offset,
-         } if reg != from => {
+         } => {
             if let Some(&at) = bias.get(&from) {
                bias.insert(reg, at + offset);
             }
@@ -306,8 +392,8 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
          _ => {},
       }
    }
-   writes.sort_unstable();
-   writes.dedup();
+   writes.sort_unstable_by_key(|write| (write.offset, write.size));
+   writes.dedup_by_key(|write| (write.offset, write.size));
    writes
 }
 
@@ -359,8 +445,8 @@ fn setter_layout(ix: &Index<'_>, func: &Func<'_>, borrow: usize) -> Option<(usiz
    }
    let floats = biased_writes(ix, tail, cell)
       .into_iter()
-      .filter(|&(at, size)| size == 4 && at != borrow)
-      .map(|(at, _)| at)
+      .filter(|write| write.size == 4 && write.offset != borrow)
+      .map(|write| write.offset)
       .collect::<Vec<isize>>();
    let [x, y] = floats[..] else {
       return None;

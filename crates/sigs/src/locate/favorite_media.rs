@@ -1748,13 +1748,23 @@ fn id_component(ix: &Index<'_>, abi: Abi, keyed: usize, element: usize) -> Found
    found.sort_unstable();
    found.dedup();
    found.retain(|&start| {
-      Body::at(ix, abi, start).is_some_and(|body| {
-         body
-            .flow(ix)
-            .calls
-            .iter()
-            .any(|c| c.target == Some(element) && c.int(1) == Some(Val::Arg(NODE)))
-      })
+      let Some(body) = Body::at(ix, abi, start) else {
+         return false;
+      };
+      let flow = body.flow(ix);
+      flow.calls
+         .iter()
+         .any(|c| c.target == Some(element) && c.int(1) == Some(Val::Arg(NODE)))
+         && {
+            // The sibling builds the `Rc<dyn Fn>` itself, allocating its box
+            // besides calling the element helper. A constructor that takes an
+            // already-built `Rc` (Canary 102033 has one calling the same
+            // helper with a node) calls nothing else.
+            let mut calls = returning_calls(ix.function(start).unwrap());
+            calls.sort_unstable();
+            calls.dedup();
+            calls.iter().any(|&callee| callee != element)
+         }
    });
    only(found, "node component constructors")
 }

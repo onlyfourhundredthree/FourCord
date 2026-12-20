@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Discord'un yeni masaüstü uygulaması için eklentiler, temalar ve daha fazlası.</b><br>
-  Tamamen Türkçe. Kurulumu tek tık.
+  Türkçe ve İngilizce. Kurulumu tek tık.
 </p>
 
 <p align="center">
@@ -29,7 +29,8 @@
 
 4Cord, Discord'un Rust ile yazılmış yeni masaüstü uygulamasına (Discord Phoenix) bağlanıp
 ona eklenti, tema ve ayar desteği kazandırır. Discord'un kendi dosyalarına dokunmaz:
-kaldırdığında Discord eskisi gibi çalışmaya devam eder.
+kaldırdığında Discord eskisi gibi çalışmaya devam eder. Arayüz dili Discord'un dilini izler:
+Discord Türkçeyse Türkçe, diğer dillerde İngilizce görünür.
 
 ## Özellikler
 

@@ -379,11 +379,42 @@ fn shown_roles(ix: &Index<'_>, func: &Func<'_>) -> Option<Found<[CodePatch; 2]>>
       return None;
    }
    let steps = func.steps();
-   let flip = steps.iter().position(|step| flips(ix, step))?;
    let select = steps.iter().rposition(|step| conditional_select(ix, step).is_some())?;
-   Some(collapsed_off(ix, &steps, flip.checked_sub(1)?).and_then(|flag| {
-      Ok([flag, always_select(ix, &steps, select, true)?])
-   }))
+   if let Some(flip) = steps.iter().position(|step| flips(ix, step)) {
+      return Some(collapsed_off(ix, &steps, flip.checked_sub(1)?).and_then(|flag| {
+         Ok([flag, always_select(ix, &steps, select, true)?])
+      }));
+   }
+   // Newer builds keep the expanded byte as it is in the flag the role row
+   // closure reads, and the closure compares it against 0 instead.
+   let flag = expanded_or(ix, &steps, select)?;
+   Some(always_select(ix, &steps, select, true).map(|every| [flag, every]))
+}
+
+/// A helper of the newer shape stores the expanded byte after loading it into
+/// `al` and tests `al` to pick how many roles show. Turning that test into
+/// `or al, 0xC0` makes the stored flag nonzero, so the closure never draws the
+/// collapsed row, and sets the flags the following `cmovne` tests.
+fn expanded_or(ix: &Index<'_>, steps: &[Step], select: usize) -> Option<CodePatch> {
+   let at = (0..select)
+      .rev()
+      .take(NEAR)
+      .find(|&at| matches!(steps[at].native, Native::X86(Mnemonic::Test | Mnemonic::Cmp)))?;
+   let flags = &steps[at];
+   if ix.image.read(flags.at, 2) != Some(&[0x84, 0xC0][..]) {
+      return None;
+   }
+   let stored = steps[..at].iter().any(|step| {
+      matches!(
+         step.op,
+         Op::Store {
+            value: Value::Reg(0),
+            size: 1,
+            ..
+         }
+      )
+   });
+   stored.then(|| CodePatch::at(ix, flags.at, &[0x0C]).ok()).flatten()
 }
 
 /// Whether `step` is an x86 `xor` with 1 or an arm64 `eor` with 1.
