@@ -187,6 +187,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Görsel Kalitesini Düzelt", "FixImagesQuality"),
    ("Oyun Etkinliği Düğmesi", "GameActivityToggle"),
    ("Aynı Kanalda Kal", "KeepCurrentChannel"),
+   ("Görev Çubuğu Tıklama Düzeltmesi", "TaskbarClickFix"),
    ("Henüz yüklenmedi, açınca indirilir", "Not installed yet, downloaded when switched on"),
    ("Gönder", "Submit"),
    ("Sil", "Delete"),
@@ -891,6 +892,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    (
       "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
       "Adds a button next to the mic and deafen buttons to toggle game activity. Use /spotifyactivity to toggle Spotify activity.",
+   ),
+   (
+      "Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).",
+      "Stops Discord from opening and then instantly minimizing when its taskbar button is clicked during a voice call (temporary fix for a Discord bug).",
    ),
 ];
 

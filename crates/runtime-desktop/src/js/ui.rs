@@ -2788,6 +2788,17 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   #[cfg(windows)]
+   {
+      let taskbar_owner = plugin.to_owned();
+      ui.set(
+         "fixTaskbarRestore",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            hold_handle(&ctx, &taskbar_owner, Hold::TaskbarRestore)
+         })?,
+      )?;
+   }
+
    let panel_owner = plugin.to_owned();
    ui.set(
       "addUserPanel",

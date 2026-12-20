@@ -322,6 +322,17 @@ pub fn take_f1(on: bool) {
    TAKE_F1.store(on, Ordering::Relaxed);
 }
 
+/// Has Discord's main window ignore a minimize right after it was activated.
+///
+/// Works around a Discord bug where a taskbar click during a call minimizes
+/// the window again. Windows only; elsewhere it does nothing.
+pub fn fix_taskbar_restore(on: bool) {
+   #[cfg(windows)]
+   webview::fix_taskbar_restore(on);
+   #[cfg(not(windows))]
+   let _ = on;
+}
+
 #[must_use]
 pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)

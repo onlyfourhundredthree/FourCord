@@ -223,7 +223,11 @@ mod windows {
    unsafe extern "system" {
       fn MessageBoxW(window: Handle, text: *const u16, caption: *const u16, kind: u32) -> i32;
       fn SendMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
+      fn AllowSetForegroundWindow(process_id: u32) -> i32;
    }
+
+   /// `AllowSetForegroundWindow`'s "any process".
+   const ASFW_ANY: u32 = u32::MAX;
 
    /// Where the site serves `version.json` and the loaders. `FOURCORD_SITE`
    /// points it at a local server for testing; anything else must be https,
@@ -1744,6 +1748,15 @@ mod windows {
       reason = "the launcher's start, each flag in order"
    )]
    pub fn run() -> misstep::Result<()> {
+      // A click on a shortcut or pin lets this launcher bring a window to the
+      // front, but it has none: Discord's window belongs to the process it
+      // starts, or to the running one a second Discord hands off to, and
+      // neither would be allowed to come forward. A Discord in the tray then
+      // showed behind, and the user had to click its taskbar button again.
+      // So the launcher passes that right on before anything else.
+      // SAFETY: plain Win32 call with no pointers; failing only means the
+      // launcher had no such right to pass on.
+      unsafe { AllowSetForegroundWindow(ASFW_ANY) };
       let local = env::var_os("LOCALAPPDATA")
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)

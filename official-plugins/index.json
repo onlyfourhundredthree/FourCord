@@ -70,5 +70,13 @@
     "tags": [],
     "version": "1.0.1",
     "sha256": "e23b6244a313eec09a40a598730018c544b62f16d6f4cee18649640032071815"
+  },
+  {
+    "id": "taskbar-click-fix",
+    "name": "Görev Çubuğu Tıklama Düzeltmesi",
+    "description": "Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).",
+    "tags": ["Araç"],
+    "version": "1.0.0",
+    "sha256": "ef07a5e6bd11d8b397e373e1f88716fcfefad846c8ade08b65269e7b577f5f8e"
   }
 ]

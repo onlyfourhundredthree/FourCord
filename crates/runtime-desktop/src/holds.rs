@@ -59,6 +59,8 @@ pub enum Hold {
    HiddenCalls,
    HiddenRow(composer::Row),
    NoF1,
+   /// Works around Discord minimizing its window right after a taskbar click.
+   TaskbarRestore,
    Spotify(Tweak),
    WheelLineHeight,
    NativeTitlebar,
@@ -95,6 +97,7 @@ impl Hold {
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
          Self::NoF1 => "F1 key",
+         Self::TaskbarRestore => "taskbar restore",
          Self::Spotify(_) => "Spotify",
          Self::WheelLineHeight => "scroll wheel",
          Self::NativeTitlebar => "titlebar",
@@ -178,6 +181,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
+      Hold::TaskbarRestore => cfg!(windows),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
    note(owner, hold, taken);
@@ -247,6 +251,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenCalls
          | Hold::HiddenRow(_)
          | Hold::NoF1
+         | Hold::TaskbarRestore
          | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
@@ -299,4 +304,5 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
+   phoenix_ui_desktop::fix_taskbar_restore(held.iter().any(|entry| entry.hold == Hold::TaskbarRestore));
 }

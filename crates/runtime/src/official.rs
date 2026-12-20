@@ -552,6 +552,7 @@ mod tests {
       assert!(allowed("disable-call-idle"));
       assert!(allowed("fix-images-quality"));
       assert!(allowed("game-activity-toggle"));
+      assert!(allowed("taskbar-click-fix"));
       assert!(!allowed("call-timer"));
       assert!(!allowed("no-telemetry"));
    }
