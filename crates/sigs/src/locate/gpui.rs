@@ -66,9 +66,10 @@ pub struct Gpui {
    pub switch_new:       usize,
    pub switch_into_div:  usize,
    /// Whether `switch_into_div` takes a pointer after the switch, to an
-   /// `Option<SharedString>` of 24 bytes it copies into the switch. Builds
-   /// since 2.0.101966 read it before they write the register, so calling it
-   /// with two arguments crashes on them.
+   /// `Option<SharedString>` of 24 bytes it copies into the switch. The
+   /// conversion takes none on 2.0.101505 through 2.0.102034 (Windows); the
+   /// setter that does is the row's optional text, which was taken for the
+   /// conversion before [`builds_div`] checked it.
    #[serde(default)]
    pub switch_into_div_text: bool,
    pub button_new:       usize,
@@ -263,7 +264,7 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
       switch_on_change,
       switch_into_div,
       alloc_or_oom,
-   } = first_switch_row(ix)?;
+   } = first_switch_row(ix, div_new)?;
 
    let after_btn = logs
       .calls_at()
@@ -520,10 +521,10 @@ const SWITCH_ROWS: [&[u8]; 5] = [
 ];
 
 /// The first of [`SWITCH_ROWS`] that builds a `Switch`.
-fn first_switch_row(ix: &Index<'_>) -> Found<SwitchRow> {
+fn first_switch_row(ix: &Index<'_>, div_new: usize) -> Found<SwitchRow> {
    let mut why = Vec::new();
    for needle in SWITCH_ROWS {
-      match switch_row(ix, needle) {
+      match switch_row(ix, needle, div_new) {
          Ok(row) => return Ok(row),
          Err(err) => why.push(err),
       }
@@ -547,7 +548,7 @@ struct SwitchRow {
 /// Past `Switch::new`, the i18n lookups pass keys from the row's literal blob
 /// and glue is short. The four calls left are the setters, which a row that
 /// builds no `Switch` repeats or shares with `Switch::new`.
-fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
+fn switch_row(ix: &Index<'_>, needle: &[u8], div_new: usize) -> Found<SwitchRow> {
    let what = String::from_utf8_lossy(needle);
    let (page, anchor, hit) = anchored(ix, needle)?;
    let steps = page.steps();
@@ -601,9 +602,18 @@ fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
       .iter()
       .position(|&setter| boxes(setter).is_some())
       .ok_or_else(|| format!("the {what} row sets no Switch::on_change"))?;
-   let [switch_on_change, switch_into_div, ..] = later[on..] else {
-      return Err(format!("the {what} row turns no Switch into a Div"));
+   let [switch_on_change, ref after @ ..] = later[on..] else {
+      return Err(format!("the {what} row sets no Switch::on_change"));
    };
+   // 2.0.101966 (Windows, also 2.0.101989 and 2.0.102034) sets an optional
+   // text on the a11y rows between `on_change` and the conversion: a setter
+   // that moves the 0x1f0-byte builder out, which written into a `Div` buffer
+   // overruns it. The conversion is the call that builds the `Div`.
+   let switch_into_div = after
+      .iter()
+      .copied()
+      .find(|&callee| builds_div(ix, callee, div_new))
+      .ok_or_else(|| format!("the {what} row turns no Switch into a Div"))?;
    let alloc_or_oom = alloc_or_oom(ix, switch_on_change)?;
    let mut distinct = [switch_new, switch_label, switch_desc, switch_on_change, switch_into_div];
    distinct.sort_unstable();
@@ -618,6 +628,30 @@ fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
       switch_into_div,
       alloc_or_oom,
    })
+}
+
+/// Whether `callee` builds a `Div`: it, or a function it calls, calls
+/// `Div::new`. An arm64 island counts as the function it jumps to.
+fn builds_div(ix: &Index<'_>, callee: usize, div_new: usize) -> bool {
+   let follow = |at: usize| {
+      if ix.isa == Isa::Aarch64
+         && let Ok(func) = ix.func(at)
+         && let [step] = func.steps()[..]
+         && let Op::Jump(tail) = step.op
+      {
+         tail
+      } else {
+         at
+      }
+   };
+   let calls = |at: usize| {
+      ix.func(follow(at)).map_or_else(
+         |_| Vec::new(),
+         |func| func.calls().into_iter().map(follow).collect::<Vec<usize>>(),
+      )
+   };
+   let direct = calls(callee);
+   direct.contains(&div_new) || direct.into_iter().any(|inner| calls(inner).contains(&div_new))
 }
 
 /// `alloc_or_oom(align, size)`, which `Switch::on_change` boxes its handler

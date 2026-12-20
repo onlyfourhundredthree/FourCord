@@ -1,10 +1,9 @@
 //! Switching FourCord's own plugins (`phoenix_runtime::official`) and
 //! approved community plugins (`phoenix_runtime::community`) on and off.
 //! Nothing is downloaded until a plugin is first switched on: an official one
-//! then comes from the FourCord site (or the copy
-//! built into this loader offline), a community one from the maintainers'
-//! approved list after the user allows what it reaches, each checked against
-//! its listed SHA-256. After that it stays installed and the switch only turns
+//! then comes from the copy built into this loader or from GitHub, a community
+//! one from the maintainers' approved list after the user allows what it
+//! reaches, each checked against its listed SHA-256. After that it stays installed and the switch only turns
 //! it on and off.
 
 pub use phoenix_runtime::official::{

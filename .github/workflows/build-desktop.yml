@@ -28,7 +28,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run unit tests
-        run: cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop
+        run: cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop
 
       - name: Build Windows release binaries
         env:

@@ -1,21 +1,19 @@
 //! FourCord's own plugins, the only ones it loads or installs besides the
-//! approved community ones. Their code is built into this loader from
-//! `official-plugins/` (`scripts/official-index.ps1` writes its index), so a
-//! plugin's update ships with the loader's own update and a site that hasn't
-//! synced can never hold one back or serve an old one.
+//! approved community ones. Their code lives on GitHub (`official-plugins/` on
+//! `main`), and the FourCord site only publishes the list:
+//! `<site>/api/official/index.json` names each one with its description, tags,
+//! version, author and SHA-256, which is what the Plugins tab shows. The last
+//! list read is kept in `home/official-index.json`, so it holds offline.
 //!
-//! The site switches them and says what they are: `<site>/api/official/switches.json`
-//! names the ones switched off in its admin panel, which are not offered and
-//! are removed where installed, and `<site>/api/official/index.json` lists
-//! each one's name, description, tags, version and author, which is what the
-//! Plugins tab shows. One the site has never heard of is on and keeps the
-//! built-in description. The last lists read are kept in
-//! `home/official-switches.json` and `home/official-index.json`, so they hold
-//! offline.
+//! The list is the site's when a valid, non-empty one is at hand (so a plugin
+//! added on GitHub shows up without a loader update, and one removed there is
+//! uninstalled), else the index built into this loader. An empty, failed or
+//! invalid read never removes anything.
 //!
-//! An installed official plugin runs only as the exact built-in file: any
-//! other copy is put back. A file of any other name in the plugins folder is
-//! ignored.
+//! A plugin's code is taken from the copy built into this loader when that is
+//! the listed one, else downloaded from GitHub; either way only a file whose
+//! SHA-256 is the listed one is installed or run, and any other copy is put
+//! back or refused. A file of any other name in the plugins folder is ignored.
 
 use std::{
    path::PathBuf,
@@ -38,10 +36,8 @@ use crate::{
    i18n::tf,
 };
 
-/// Where the site says which official plugins are switched off, below the
-/// site's address.
-const SWITCHES_PATH: &str = "/api/official/switches.json";
-const CACHE: &str = "official-switches.json";
+/// Where official plugin files are downloaded from: `<id>.js` is appended.
+const CODE_URL: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/main/official-plugins/";
 
 /// Where the site lists the official plugins it has, with what it says about
 /// each one, below the site's address.
@@ -143,32 +139,6 @@ impl Official {
    }
 }
 
-/// What the site's `switches.json` holds.
-#[derive(serde::Deserialize)]
-struct Switches {
-   schema:   u32,
-   disabled: Vec<String>,
-}
-
-/// The ids the site's `switches.json` body switches off. One bad id rejects
-/// the whole body, so a mistake on the site switches nothing.
-fn parse_switches(body: &[u8]) -> Result<Vec<String>, String> {
-   let switches: Switches =
-      serde_json::from_slice(body).map_err(|err| format!("official switches.json: {err}"))?;
-   if switches.schema != 1 {
-      return Err(format!("official switches.json: unknown schema {}", switches.schema));
-   }
-   let plain = |id: &str| {
-      !id.is_empty()
-         && id.len() <= 48
-         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-   };
-   if let Some(bad) = switches.disabled.iter().find(|id| !plain(id)) {
-      return Err(format!("official switches.json: invalid id {bad:?}"));
-   }
-   Ok(switches.disabled)
-}
-
 /// The entries of the index built into this loader.
 fn parse_compiled(body: &[u8]) -> Result<Vec<Official>, String> {
    let entries: Vec<Official> =
@@ -193,9 +163,6 @@ static COMPILED: LazyLock<Vec<Official>> = LazyLock::new(|| {
    })
 });
 
-/// The ids the site switched off, as last fetched or cached: `None` until
-/// one of them filled it.
-static DISABLED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 /// What the site's index says about each official plugin, as last fetched or
 /// cached: `None` until one of them filled it.
 static LISTED: Mutex<Option<Vec<Official>>> = Mutex::new(None);
@@ -208,15 +175,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn cache_path() -> Option<PathBuf> {
-   crate::state().map(|state| state.home.join(CACHE))
-}
-
 fn index_path() -> Option<PathBuf> {
    crate::state().map(|state| state.home.join(INDEX_CACHE))
 }
 
-/// The valid entries of the site's `index.json` body, or why it can't be read.
+/// The entries of the site's `index.json` body, or why it can't be read. One
+/// invalid entry or a repeated id rejects the whole body, so a partly broken
+/// list never silently drops a plugin.
 fn parse_index(body: &[u8]) -> Result<Vec<Official>, String> {
    #[derive(serde::Deserialize)]
    struct Index {
@@ -228,7 +193,7 @@ fn parse_index(body: &[u8]) -> Result<Vec<Official>, String> {
    if index.schema != 1 {
       return Err(format!("official index.json: unknown schema {}", index.schema));
    }
-   Ok(index.plugins.into_iter().filter(|entry| entry.valid()).collect())
+   check(index.plugins)
 }
 
 /// What the site says about the official plugins, read from the cache the
@@ -246,47 +211,29 @@ fn listed() -> Vec<Official> {
    listed.clone().unwrap_or_default()
 }
 
-/// `entry` as the site describes it, where the site lists it. Only what a
-/// card shows comes from the site: the code stays the copy built into this
-/// loader, whose SHA-256 is the one checked.
-fn with_site(mut entry: Official, listed: &[Official]) -> Official {
-   if let Some(found) = listed.iter().find(|found| found.id == entry.id) {
-      entry.name = found.name.clone();
-      entry.description = found.description.clone();
-      entry.tags = found.tags.clone();
-      entry.version = found.version.clone();
-      entry.author_id = found.author_id.clone();
-      entry.author = found.author.clone();
-      entry.avatar = found.avatar.clone();
+/// The official plugins: every `built_in` one (shown as the site describes it
+/// where `listed` has it, so a truncated site list never drops one) plus the
+/// `listed` ones this loader has no copy of, less the retired ones. A listed
+/// id that `blocked` (a community plugin or a draft owns the name) is skipped.
+fn choose(listed: &[Official], built_in: &[Official], blocked: impl Fn(&str) -> bool) -> Vec<Official> {
+   let mut all: Vec<Official> = built_in
+      .iter()
+      .map(|entry| listed.iter().find(|site| site.id == entry.id).unwrap_or(entry).clone())
+      .collect();
+   for site in listed {
+      if !built_in.iter().any(|entry| entry.id == site.id) && !blocked(&site.id) {
+         all.push(site.clone());
+      }
    }
-   entry
+   all.retain(|entry| !RETIRED.contains(&entry.id.as_str()));
+   all
 }
 
-/// FourCord's official plugins: the ones this loader was built with, less
-/// the ones the site switched off (as last fetched, else cached), each shown
-/// as the site describes it.
+/// FourCord's official plugins: the ones this loader was built with, as the
+/// site last listed them (fetched, else cached), plus ones only the site lists.
 #[must_use]
 pub fn list() -> Vec<Official> {
-   let switched = {
-      let mut disabled = lock(&DISABLED);
-      if disabled.is_none() {
-         *disabled = cache_path()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|body| parse_switches(&body).ok());
-      }
-      switched_on(&COMPILED, disabled.as_deref().unwrap_or_default())
-   };
-   let listed = listed();
-   switched.into_iter().map(|entry| with_site(entry, &listed)).collect()
-}
-
-/// `built_in` less the plugins `disabled` names and the retired ones.
-fn switched_on(built_in: &[Official], disabled: &[String]) -> Vec<Official> {
-   built_in
-      .iter()
-      .filter(|entry| !RETIRED.contains(&entry.id.as_str()) && !disabled.contains(&entry.id))
-      .cloned()
-      .collect()
+   choose(&listed(), &COMPILED, |id| community::find(id).is_some() || drafts::is_draft(id))
 }
 
 #[must_use]
@@ -316,22 +263,22 @@ pub fn allowed(name: &str) -> bool {
 /// What loading an installed official plugin's file should do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
-   /// The file is the one the index lists.
+   /// The file is the one the index lists or the one built into this loader.
    Run,
-   /// The file differs, but the copy built into this loader is the listed one.
+   /// The file is neither, but this loader has a copy: put that back.
    Restore(&'static str),
-   /// The file differs and no built-in copy matches: skip it and download it.
+   /// The file is neither and there is no built-in copy: skip it and download it.
    Reinstall,
 }
 
+/// Trusted files are the listed one and the built-in one, so a stale index
+/// after a loader update, or no index at all, never blocks the built-in copy.
 fn judge(entry: &Official, bytes: &[u8], bundled: Option<&'static str>) -> Verdict {
-   if crate::sha256(bytes) == entry.sha256 {
+   let actual = crate::sha256(bytes);
+   if actual == entry.sha256 || bundled.is_some_and(|source| crate::sha256(source.as_bytes()) == actual) {
       return Verdict::Run;
    }
-   match bundled {
-      Some(source) if crate::sha256(source.as_bytes()) == entry.sha256 => Verdict::Restore(source),
-      _ => Verdict::Reinstall,
-   }
+   bundled.map_or(Verdict::Reinstall, Verdict::Restore)
 }
 
 /// Compares an installed copy of official plugin `id` with the index: the
@@ -374,12 +321,45 @@ pub(crate) fn reinstall_marked() {
    });
 }
 
-/// Installs official plugin `id` from the copy this loader was built with.
+/// Installs official plugin `id`: the built-in copy when it is the listed one,
+/// else the file downloaded from GitHub, which is saved only if its SHA-256 is
+/// the listed one. When the download fails or differs, the built-in copy is
+/// installed if there is one. Downloads, so call it off the UI thread.
 pub fn install(id: &str) -> Result<crate::installer::Installed, crate::Error> {
-   let not_official = || crate::Error::NotOfficial { name: id.to_owned() };
-   find(id).ok_or_else(not_official)?;
-   let source = compiled(id).ok_or_else(not_official)?;
-   crate::add(id.to_owned(), source.as_bytes().to_vec(), "fourcord:bundled")
+   let entry = find(id).ok_or_else(|| crate::Error::NotOfficial { name: id.to_owned() })?;
+   let bundled = compiled(id);
+   if let Some(source) = bundled.filter(|source| crate::sha256(source.as_bytes()) == entry.sha256) {
+      return crate::add(id.to_owned(), source.as_bytes().to_vec(), "fourcord:bundled");
+   }
+   match (download(&entry), bundled) {
+      (Ok(body), _) => crate::add(id.to_owned(), body, "fourcord:github"),
+      (Err(err), Some(source)) => {
+         log::warn!("{id}: {err}; installing the built-in copy");
+         crate::add(id.to_owned(), source.as_bytes().to_vec(), "fourcord:bundled")
+      },
+      (Err(err), None) => Err(err),
+   }
+}
+
+/// The file `entry` lists, downloaded from GitHub and checked against its hash.
+fn download(entry: &Official) -> Result<Vec<u8>, crate::Error> {
+   let url = format!("{CODE_URL}{}.js", entry.id);
+   let body = crate::fetch::get(&url)?;
+   trusted(entry, &url, &body)?;
+   Ok(body)
+}
+
+/// Whether `body` is the file `entry` lists.
+fn trusted(entry: &Official, url: &str, body: &[u8]) -> Result<(), crate::Error> {
+   let actual = crate::sha256(body);
+   if actual == entry.sha256 {
+      return Ok(());
+   }
+   Err(crate::Error::HashMismatch {
+      url: url.to_owned(),
+      expected: entry.sha256.clone(),
+      actual,
+   })
 }
 
 /// [`refresh`], when no fetch started in the last `max_age`.
@@ -390,9 +370,10 @@ pub fn refresh_if_stale(max_age: Duration) {
    }
 }
 
-/// Reads which plugins the site switched off and what it says about the ones
-/// it lists, in the background, unless a read is already running, then brings
-/// installed official plugins in line with that and with the copies built in.
+/// Reads the site's list of official plugins in the background, unless a read
+/// is already running, then brings installed official plugins in line with it:
+/// a changed one is installed again (downloading from GitHub when the built-in
+/// copy isn't the listed one) and a dropped one is removed.
 pub fn refresh() {
    {
       let mut fetching = lock(&FETCHING);
@@ -402,29 +383,22 @@ pub fn refresh() {
       *fetching = true;
    }
    *lock(&FETCHED) = Some(Instant::now());
+   /// Clears [`FETCHING`] even if the fetch thread panics.
+   struct Done;
+   impl Drop for Done {
+      fn drop(&mut self) {
+         *lock(&FETCHING) = false;
+      }
+   }
    std::thread::spawn(|| {
+      let _done = Done;
       let site = community::site();
-      let switches = crate::fetch::get(&format!("{site}{SWITCHES_PATH}"))
-         .map_err(|err| err.to_string())
-         .and_then(|body| parse_switches(&body).map(|disabled| (disabled, body)));
       let index = crate::fetch::get(&format!("{site}{INDEX_PATH}"))
          .map_err(|err| err.to_string())
          .and_then(|body| parse_index(&body).map(|entries| (entries, body)));
       let previous = list();
-      match switches {
-         Ok((disabled, body)) => {
-            if let Some(path) = cache_path()
-               && let Err(err) = atomic_file::replace(&path, &body)
-            {
-               log::warn!("official switches: saving the cache: {err}");
-            }
-            *lock(&DISABLED) = Some(disabled);
-         },
-         // Offline, the last switches read hold; the built-in copies still
-         // replace older installed ones.
-         Err(err) => log::info!("official switches: {err}"),
-      }
       match index {
+         Ok((entries, _)) if entries.is_empty() => log::info!("official index: empty, ignored"),
          Ok((entries, body)) => {
             if let Some(path) = index_path()
                && let Err(err) = atomic_file::replace(&path, &body)
@@ -438,14 +412,13 @@ pub fn refresh() {
          Err(err) => log::info!("official index: {err}"),
       }
       sync(&previous);
-      *lock(&FETCHING) = false;
       crate::refresh_settings();
    });
 }
 
-/// Removes installed plugins the site switched off (`previous` was the list
-/// before, and [`RETIRED`] covers ones no longer built in) and puts the
-/// built-in copy over any other installed one.
+/// Removes installed plugins the list dropped (`previous` was the list before,
+/// and [`RETIRED`] covers old ones) and updates any other installed one whose
+/// file is not the listed one.
 fn sync(previous: &[Official]) {
    let Some(state) = crate::state() else {
       return;
@@ -495,7 +468,14 @@ fn sync(previous: &[Official]) {
       if entry.sha256 == crate::sha256(source.as_bytes()) {
          continue;
       }
-      match install(&entry.id) {
+      // Running the built-in copy is fine: only a verified download replaces
+      // it, so a failed one doesn't rewrite the file on every refresh.
+      let result = if compiled(&entry.id).is_some_and(|built_in| built_in == source) {
+         download(entry).and_then(|body| crate::add(entry.id.clone(), body, "fourcord:github"))
+      } else {
+         install(&entry.id)
+      };
+      match result {
          Ok(installed) => log::info!("official: updated {installed}"),
          Err(err) => log::warn!("official: updating {}: {err}", entry.id),
       }
@@ -524,23 +504,46 @@ mod tests {
       std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../official-plugins")
    }
 
-   #[test]
-   fn the_site_only_switches_built_in_plugins_off() {
-      let built_in = [entry("a"), entry("b"), entry("copy-file-contents")];
-      let ids = |listed: Vec<Official>| listed.into_iter().map(|e| e.id).collect::<Vec<_>>();
-      // Nothing heard from the site: every built-in plugin is on, the retired one isn't.
-      assert_eq!(ids(switched_on(&built_in, &[])), ["a", "b"]);
-      // An id the loader doesn't have changes nothing.
-      assert_eq!(ids(switched_on(&built_in, &["b".to_owned(), "zzz".to_owned()])), ["a"]);
+   fn ids(list: Vec<Official>) -> Vec<String> {
+      list.into_iter().map(|e| e.id).collect()
    }
 
    #[test]
-   fn only_a_well_formed_switch_list_is_taken() {
-      assert_eq!(parse_switches(br#"{"schema":1,"disabled":["a","b-2"]}"#).unwrap(), ["a", "b-2"]);
-      assert!(parse_switches(br#"{"schema":1,"disabled":[]}"#).unwrap().is_empty());
-      assert!(parse_switches(br#"{"schema":1,"disabled":["../evil"]}"#).is_err(), "a path");
-      assert!(parse_switches(br#"{"schema":2,"disabled":[]}"#).is_err(), "an unknown schema");
-      assert!(parse_switches(b"[]").is_err());
+   fn the_site_adds_plugins_but_never_drops_built_in_ones() {
+      let built_in = [entry("a"), entry("b"), entry("copy-file-contents")];
+      // A truncated site list lacks "b": it stays. "brand-new" is added, the retired id is not.
+      let mut site_a = entry("a");
+      site_a.name = "Site".to_owned();
+      let site = [site_a, entry("brand-new"), entry("call-timer")];
+      let list = choose(&site, &built_in, |_| false);
+      assert_eq!(ids(list.clone()), ["a", "b", "brand-new"]);
+      assert_eq!(list[0].name, "Site", "site metadata wins for a shared id");
+   }
+
+   #[test]
+   fn a_site_id_owned_by_a_community_plugin_or_draft_is_skipped() {
+      let built_in = [entry("a")];
+      let site = [entry("a"), entry("taken"), entry("free")];
+      let list = choose(&site, &built_in, |id| id == "taken" || id == "a");
+      assert_eq!(ids(list), ["a", "free"], "a built-in id is never blocked");
+   }
+
+   #[test]
+   fn no_usable_index_keeps_the_built_in_list() {
+      let built_in = [entry("a"), entry("b"), entry("copy-file-contents")];
+      assert_eq!(ids(choose(&[], &built_in, |_| false)), ["a", "b"]);
+      assert!(parse_index(b"not json").is_err());
+      assert!(parse_index(br#"{"schema":2,"plugins":[]}"#).is_err());
+      assert!(parse_index(br#"{"schema":1,"plugins":[]}"#).unwrap().is_empty());
+   }
+   #[test]
+   fn a_downloaded_file_is_accepted_only_with_the_listed_hash() {
+      let listed = listed_as("const a = 1;");
+      assert!(trusted(&listed, "u", b"const a = 1;").is_ok());
+      assert!(matches!(
+         trusted(&listed, "u", b"const evil = 1;"),
+         Err(crate::Error::HashMismatch { .. })
+      ));
    }
 
    #[test]
@@ -626,14 +629,15 @@ mod tests {
    }
 
    #[test]
-   fn the_sites_index_is_read_and_its_invalid_entries_dropped() {
+   fn the_sites_index_is_read_and_one_invalid_entry_rejects_it() {
       let sha = "ab".repeat(32);
-      let body = format!(
-         r#"{{"schema":1,"plugins":[
-            {{"id":"message-logger","name":"MessageLogger","description":"d","tags":["Sohbet"],"version":"2.0.0","sha256":"{sha}","authorId":"1078973188718993418","author":"Zemheri","avatar":"a_0123"}},
-            {{"id":"../evil","name":"x","description":"","version":"1.0.0","sha256":"{sha}"}}
-         ]}}"#
+      let good = format!(
+         r#"{{"id":"message-logger","name":"MessageLogger","description":"d","tags":["Sohbet"],"version":"2.0.0","sha256":"{sha}","authorId":"1078973188718993418","author":"Zemheri","avatar":"a_0123"}}"#
       );
+      let bad = format!(r#"{{"id":"../evil","name":"x","description":"","version":"1.0.0","sha256":"{sha}"}}"#);
+      let body = format!(r#"{{"schema":1,"plugins":[{good}]}}"#);
+      assert!(parse_index(format!(r#"{{"schema":1,"plugins":[{good},{bad}]}}"#).as_bytes()).is_err());
+      assert!(parse_index(format!(r#"{{"schema":1,"plugins":[{good},{good}]}}"#).as_bytes()).is_err());
       let entries = parse_index(body.as_bytes()).unwrap();
       assert_eq!(entries.len(), 1);
       assert_eq!(entries[0].version, "2.0.0");
@@ -644,26 +648,6 @@ mod tests {
          Some("https://discord.com/users/1078973188718993418")
       );
       assert!(parse_index(br#"{"schema":2,"plugins":[]}"#).is_err());
-   }
-
-   #[test]
-   fn the_site_describes_a_built_in_plugin_but_its_code_stays_the_built_in_one() {
-      let built_in = entry("message-logger");
-      let mut site = entry("message-logger");
-      site.name = "Yeni Ad".to_owned();
-      site.description = "yeni açıklama".to_owned();
-      site.version = "9.9.9".to_owned();
-      site.sha256 = "cd".repeat(32);
-      site.author_id = Some("1078973188718993418".to_owned());
-      site.author = Some("Zemheri".to_owned());
-      let shown = with_site(built_in.clone(), &[site]);
-      assert_eq!(shown.name, "Yeni Ad");
-      assert_eq!(shown.description, "yeni açıklama");
-      assert_eq!(shown.version, "9.9.9");
-      assert_eq!(shown.author.as_deref(), Some("Zemheri"));
-      assert_eq!(shown.sha256, built_in.sha256, "the file checked is still the built-in one");
-      // A plugin the site says nothing about keeps what this loader was built with.
-      assert_eq!(with_site(built_in.clone(), &[entry("other")]), built_in);
    }
 
    fn listed_as(source: &str) -> Official {
@@ -695,12 +679,20 @@ mod tests {
    }
 
    #[test]
-   fn a_tampered_file_is_downloaded_again_when_no_built_in_copy_is_listed() {
+   fn a_tampered_file_is_restored_or_downloaded_when_nothing_trusted_matches() {
       let listed = listed_as("const newer = 1;");
-      assert_eq!(judge(&listed, b"const evil = 1;", Some("const older = 1;")), Verdict::Reinstall);
+      assert_eq!(
+         judge(&listed, b"const evil = 1;", Some("const older = 1;")),
+         Verdict::Restore("const older = 1;")
+      );
       assert_eq!(judge(&listed, b"const evil = 1;", None), Verdict::Reinstall);
    }
 
+   #[test]
+   fn the_built_in_file_runs_even_when_the_index_lists_another_hash() {
+      let listed = listed_as("const newer = 1;");
+      assert_eq!(judge(&listed, b"const older = 1;", Some("const older = 1;")), Verdict::Run);
+   }
    #[test]
    fn the_built_in_plugins_verify_and_a_changed_one_is_marked() {
       let source = compiled("message-logger").unwrap();
