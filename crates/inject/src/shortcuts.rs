@@ -279,8 +279,9 @@ fn route_links(links: &[PathBuf], app: &Path, launcher: &Path) {
 }
 
 /// What the routed shortcut `lnk` (with icon `icon`) started before, and the
-/// install it belongs to: its saved original, else the install its icon or
-/// its name points at, else `app`.
+/// install it belongs to: its saved original while that target still exists
+/// (an update removes old build folders), else where its owner starts now;
+/// without one, the install its icon or its name points at, else `app`.
 fn original(
    lnk: &Path,
    icon: &Path,
@@ -294,6 +295,9 @@ fn original(
    };
    if let Some((_, target, args)) = backup.iter().find(|(saved, ..)| same_path(saved, lnk)) {
       let owner = crate::startup::owner_of_path(installs, target).unwrap_or(app);
+      if !target.is_file() {
+         return from(owner);
+      }
       return (target.clone(), args.clone(), owner.to_owned());
    }
    if let Some(owner) = crate::startup::owner_of_path(installs, icon) {
@@ -726,6 +730,39 @@ mod tests {
       let mut shallow = Vec::new();
       collect_links(&fake.links, 0, &mut shallow);
       assert_eq!(shallow.len(), 3);
+   }
+
+   #[test]
+   fn a_backed_up_target_that_is_gone_falls_back_to_its_owner() {
+      let root = std::env::temp_dir().join(format!("fourcord-lnk-gone-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let channel = root.join("DiscordPTB");
+      let build = channel.join("phoenix-2.0.101");
+      fs::create_dir_all(&build).unwrap();
+      fs::write(channel.join("Update.exe"), b"MZ").unwrap();
+      fs::write(channel.join("DiscordPTB.exe"), b"MZ").unwrap();
+      fs::write(build.join("DiscordPTB.exe"), b"MZ").unwrap();
+      let installs = vec![build.clone()];
+      let lnk = root.join("Discord PTB.lnk");
+      let elsewhere = root.join("elsewhere");
+      // Routed from a build an update has since removed.
+      let gone = channel.join("phoenix-2.0.100").join("DiscordPTB.exe");
+      let backup = vec![(lnk.clone(), gone, "--x".to_owned())];
+      assert_eq!(
+         original(&lnk, Path::new(""), &backup, &installs, &elsewhere),
+         (
+            channel.join("DiscordPTB.exe"),
+            "--processStart DiscordPTB.exe".to_owned(),
+            build.clone()
+         )
+      );
+      // A target still there is given back as it was.
+      let kept = vec![(lnk.clone(), build.join("DiscordPTB.exe"), "--x".to_owned())];
+      assert_eq!(
+         original(&lnk, Path::new(""), &kept, &installs, &elsewhere),
+         (build.join("DiscordPTB.exe"), "--x".to_owned(), build.clone())
+      );
+      fs::remove_dir_all(root).unwrap();
    }
 
    fn release_links_for_test(fake: &Fake, installs: &[PathBuf], keep: &Path) {

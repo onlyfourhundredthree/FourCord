@@ -180,17 +180,21 @@ fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
    text.as_ref().encode_wide().chain([0]).collect()
 }
 
-/// The `Run` key, closed on drop.
+/// The `Run` key, or another key under `HKEY_CURRENT_USER`, closed on drop.
 struct RunKey(isize);
 
 impl RunKey {
    fn open() -> Option<Self> {
+      Self::open_at(RUN_KEY)
+   }
+
+   fn open_at(sub_key: &str) -> Option<Self> {
       let mut key = 0;
       // SAFETY: a NUL-terminated path and a slot for the handle.
       let status = unsafe {
          RegOpenKeyExW(
             HKEY_CURRENT_USER,
-            wide(RUN_KEY).as_ptr(),
+            wide(sub_key).as_ptr(),
             0,
             KEY_QUERY_SET,
             &raw mut key,
@@ -280,6 +284,7 @@ pub fn route(app: &Path, launcher: &Path) {
    };
    let values = key.values();
    let ours = values.iter().any(|(name, _)| name.eq_ignore_ascii_case(RUN_VALUE));
+   let mut taken = Vec::new();
    for (name, command) in &values {
       if name.eq_ignore_ascii_case(RUN_VALUE) {
          continue;
@@ -291,12 +296,120 @@ pub fn route(app: &Path, launcher: &Path) {
       let Some(rerouted) = reroute(command, app, launcher) else {
          continue;
       };
+      if ours || rerouted != *command {
+         taken.push((name.clone(), command.clone()));
+      }
       if ours {
          key.delete(name);
       } else if rerouted != *command {
          key.set(name, &rerouted);
       }
    }
+   if !taken.is_empty() {
+      let mut all = read_backup(launcher);
+      for entry in taken {
+         all.retain(|(name, _)| !name.eq_ignore_ascii_case(&entry.0));
+         all.push(entry);
+      }
+      save_backup(launcher, &all);
+   }
+}
+
+/// Where Discord's `Run` commands are kept, verbatim, from when 4Cord took
+/// them over, so uninstalling gives back exactly what Discord wrote. The
+/// launcher and the watcher in Discord (`ui-desktop`'s `claim_startup`) both
+/// add to it, as `name|command` lines.
+const BACKUP_FILE: &str = "routed-startup.txt";
+
+fn backup_file(launcher: &Path) -> PathBuf {
+   launcher.with_file_name(BACKUP_FILE)
+}
+
+/// `name|command` lines as names and commands.
+fn parse_backup(text: &str) -> Vec<(String, String)> {
+   text
+      .lines()
+      .filter_map(|line| {
+         let (name, command) = line.split_once('|')?;
+         Some((name.to_owned(), command.to_owned()))
+      })
+      .collect()
+}
+
+fn read_backup(launcher: &Path) -> Vec<(String, String)> {
+   parse_backup(&std::fs::read_to_string(backup_file(launcher)).unwrap_or_default())
+}
+
+fn save_backup(launcher: &Path, all: &[(String, String)]) {
+   let mut text = String::new();
+   for (name, command) in all {
+      for part in [name.as_str(), "|", command, "\n"] {
+         text.push_str(part);
+      }
+   }
+   let _ = std::fs::write(backup_file(launcher), text);
+}
+
+/// Discord's arguments in the launcher's `args`: everything after a leading
+/// `--`, which only separates the launcher's own arguments.
+fn client_args(args: &str) -> &str {
+   match args.strip_prefix("--") {
+      Some(rest) if rest.is_empty() || rest.starts_with(' ') => rest.trim_start(),
+      _ => args,
+   }
+}
+
+/// A fresh command starting `owner` the way the launcher's `args` did: the
+/// channel's updater entry, else Phoenix's executable for an install with no
+/// updater (`DiscordPhoenix\app`).
+fn fresh_command(owner: &Path, args: &str) -> Option<String> {
+   discord_command(owner, minimized(args))
+      .map(|(_, command)| command)
+      .or_else(|| crate::discord::client(owner).map(|exe| with_args(&exe, client_args(args))))
+}
+
+/// The install a `Run` value named `name` belongs to: the one its saved
+/// command starts, else, when `app` has a channel folder to tell names
+/// apart, the channel the name is, else `app`. An install without an updater
+/// may name its value like a channel (`Discord`), so for it the name decides
+/// nothing.
+fn run_owner<'a>(
+   name: &str,
+   saved: Option<&str>,
+   installs: &'a [PathBuf],
+   app: &'a Path,
+) -> &'a Path {
+   saved
+      .and_then(|command| owner_of_path(installs, Path::new(split(command).0)))
+      .or_else(|| {
+         crate::channel::root(app)
+            .is_some()
+            .then(|| owner_by_name(installs, name))
+            .flatten()
+      })
+      .unwrap_or(app)
+}
+
+/// What the routed value `name` (whose launcher arguments are `args`) goes
+/// back to, and its owner: the saved command, verbatim, while what it starts
+/// is still there, else a fresh one for its owner.
+fn give_back<'a>(
+   name: &str,
+   args: &str,
+   backup: &[(String, String)],
+   installs: &'a [PathBuf],
+   app: &'a Path,
+) -> (&'a Path, Option<String>) {
+   let saved = backup
+      .iter()
+      .find(|(saved, _)| saved.eq_ignore_ascii_case(name))
+      .map(|(_, command)| command.as_str());
+   let owner = run_owner(name, saved, installs, app);
+   let command = saved
+      .filter(|command| Path::new(split(command).0).is_file())
+      .map(str::to_owned)
+      .or_else(|| fresh_command(owner, args));
+   (owner, command)
 }
 
 /// Lowercased letters and digits only, so `Discord PTB` is `DiscordPTB`.
@@ -335,16 +448,23 @@ pub fn owner_of_path<'a>(installs: &'a [PathBuf], path: &Path) -> Option<&'a Pat
 }
 
 /// What `values` of the `Run` key become when the entries routed through
-/// `launcher` go back to Discord: each to the install its own name is, else
-/// `app`; and the one FourCord's own entry stood in for. With `keep`, that
-/// install's entries stay routed.
+/// `launcher` go back to Discord: each to its command in `backup`, else a
+/// fresh one for the install it belongs to ([`run_owner`]); and the ones
+/// 4Cord's own entry stood in for, which `route` deleted. With `keep`,
+/// that install's entries stay routed.
 fn restored(
    values: &[(String, String)],
+   backup: &[(String, String)],
    app: &Path,
    launcher: &Path,
    installs: &[PathBuf],
    keep: Option<&Path>,
 ) -> Vec<(String, String)> {
+   let kept = |owner: &Path| {
+      keep.is_some_and(|keep| {
+         crate::discord::saved_path(keep) == crate::discord::saved_path(owner)
+      })
+   };
    let mut sets = Vec::new();
    for (name, command) in values {
       if name.eq_ignore_ascii_case(RUN_VALUE) {
@@ -354,19 +474,33 @@ fn restored(
       if !same(Path::new(exe), launcher) {
          continue;
       }
-      let owner = owner_by_name(installs, name).unwrap_or(app);
-      if keep.is_some_and(|keep| {
-         crate::discord::saved_path(keep) == crate::discord::saved_path(owner)
-      }) {
+      let (owner, original) = give_back(name, args, backup, installs, app);
+      if kept(owner) {
          continue;
       }
-      if let Some((_, original)) = discord_command(owner, minimized(args)) {
+      if let Some(original) = original {
          sets.push((name.clone(), original));
       }
    }
    let ours = values
       .iter()
       .find(|(name, _)| name.eq_ignore_ascii_case(RUN_VALUE));
+   if ours.is_some() {
+      // A value Discord wrote again since stays as it is.
+      for (name, saved) in backup {
+         if values.iter().any(|(other, _)| other.eq_ignore_ascii_case(name))
+            || sets.iter().any(|(other, _)| other.eq_ignore_ascii_case(name))
+         {
+            continue;
+         }
+         let (owner, original) = give_back(name, split(saved).1, backup, installs, app);
+         if !kept(owner)
+            && let Some(original) = original
+         {
+            sets.push((name.clone(), original));
+         }
+      }
+   }
    if keep.is_none()
       && let Some((_, command)) = ours
       && sets.is_empty()
@@ -384,7 +518,8 @@ pub fn restore(app: &Path, launcher: &Path, installs: &[PathBuf]) {
    let Some(key) = RunKey::open() else {
       return;
    };
-   for (name, command) in restored(&key.values(), app, launcher, installs, None) {
+   let backup = read_backup(launcher);
+   for (name, command) in restored(&key.values(), &backup, app, launcher, installs, None) {
       key.set(&name, &command);
    }
 }
@@ -395,8 +530,58 @@ pub fn release_others(keep: &Path, launcher: &Path, installs: &[PathBuf]) {
    let Some(key) = RunKey::open() else {
       return;
    };
-   for (name, command) in restored(&key.values(), keep, launcher, installs, Some(keep)) {
-      key.set(&name, &command);
+   let mut backup = read_backup(launcher);
+   let sets = restored(&key.values(), &backup, keep, launcher, installs, Some(keep));
+   for (name, command) in &sets {
+      key.set(name, command);
+   }
+   if !sets.is_empty() {
+      backup.retain(|(name, _)| !sets.iter().any(|(done, _)| done.eq_ignore_ascii_case(name)));
+      save_backup(launcher, &backup);
+   }
+}
+
+/// `discord://` links' command key, which the watcher in Discord
+/// (`ui-desktop`'s `claim_links`) points at the launcher.
+const LINK_KEY: &str = r"Software\Classes\discord\shell\open\command";
+
+/// Discord's link command from before the watcher took it over, verbatim,
+/// beside the launcher. `ui-desktop` writes it.
+const LINK_BACKUP_FILE: &str = "routed-link.txt";
+
+/// What the link command `current` goes back to when it names `launcher`:
+/// the `saved` one while what it starts is still there, else `client` with
+/// the arguments the launcher passed on. `None` leaves it alone.
+fn link_command(
+   current: &str,
+   saved: Option<&str>,
+   launcher: &Path,
+   client: Option<&Path>,
+) -> Option<String> {
+   let launcher = launcher.to_string_lossy().to_lowercase();
+   if !current.to_lowercase().contains(&launcher) {
+      return None;
+   }
+   saved
+      .map(str::trim)
+      .filter(|saved| !saved.is_empty() && Path::new(split(saved).0).is_file())
+      .map(str::to_owned)
+      .or_else(|| client.map(|exe| format!("\"{}\" --url -- \"%1\"", exe.display())))
+}
+
+/// Gives `discord://` links back to Discord in `app` when they open
+/// `launcher`.
+pub fn restore_links(app: &Path, launcher: &Path) {
+   let Some(key) = RunKey::open_at(LINK_KEY) else {
+      return;
+   };
+   let Some((_, current)) = key.values().into_iter().find(|(name, _)| name.is_empty()) else {
+      return;
+   };
+   let saved = std::fs::read_to_string(launcher.with_file_name(LINK_BACKUP_FILE)).ok();
+   let client = crate::discord::client(app);
+   if let Some(command) = link_command(&current, saved.as_deref(), launcher, client.as_deref()) {
+      key.set("", &command);
    }
 }
 
@@ -510,14 +695,125 @@ mod tests {
          ("DiscordCanary".to_owned(), routed.clone()),
       ];
       // The picked install is Canary, yet Stable's entry goes back to Stable.
-      let sets = restored(&values, &installs[1], launcher, &installs, None);
+      let sets = restored(&values, &[], &installs[1], launcher, &installs, None);
       assert_eq!(sets.len(), 2);
       assert!(sets[0].1.contains(&format!("{}\\Discord.exe", root.join("Discord").display())));
       assert!(sets[1].1.contains("DiscordCanary.exe\" --processStart DiscordCanary.exe"));
       // Keeping Canary routed releases only Stable.
-      let sets = restored(&values, &installs[1], launcher, &installs, Some(&installs[1]));
+      let sets = restored(&values, &[], &installs[1], launcher, &installs, Some(&installs[1]));
       assert_eq!(sets.len(), 1);
       assert_eq!(sets[0].0, "Discord");
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   /// The official installer's `DiscordPhoenix\app` and a Stable channel
+   /// install beside it, in a temp folder, and a launcher in `FourCord`.
+   fn lone_and_stable(name: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
+      let root = std::env::temp_dir().join(format!(
+         "fourcord-run-{name}-{}",
+         std::process::id()
+      ));
+      let _ = fs::remove_dir_all(&root);
+      let lone = root.join("DiscordPhoenix").join("app");
+      let stable = root.join("Discord").join("phoenix-2.0.100");
+      for dir in [&lone, &stable] {
+         fs::create_dir_all(dir).unwrap();
+         fs::write(dir.join("Discord.exe"), b"MZ").unwrap();
+         fs::write(dir.join("discord_media.exe"), b"").unwrap();
+      }
+      fs::write(root.join("Discord").join("Update.exe"), b"MZ").unwrap();
+      fs::write(root.join("Discord").join("Discord.exe"), b"MZ").unwrap();
+      let launcher = root.join("FourCord").join("FourCord.exe");
+      fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+      (root, vec![lone, stable], launcher)
+   }
+
+   #[test]
+   fn backs_up_run_commands_beside_the_launcher() {
+      let (root, _, launcher) = lone_and_stable("backup");
+      assert_eq!(read_backup(&launcher), Vec::new());
+      let all = vec![
+         ("Discord".to_owned(), r#""C:\a b\Discord.exe" --start-minimized"#.to_owned()),
+         ("DiscordPTB".to_owned(), r#""C:\x\Update.exe" --processStart "a|b""#.to_owned()),
+      ];
+      save_backup(&launcher, &all);
+      assert!(root.join("FourCord").join(BACKUP_FILE).is_file());
+      assert_eq!(read_backup(&launcher), all);
+      assert_eq!(parse_backup("no separator\n"), Vec::new());
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn restores_the_saved_run_command_verbatim() {
+      let (root, installs, launcher) = lone_and_stable("verbatim");
+      let lone = &installs[0];
+      let routed = format!("\"{}\" --start-minimized", launcher.display());
+      let original = format!("\"{}\" --start-minimized --x", lone.join("Discord.exe").display());
+      let values = vec![("Discord".to_owned(), routed)];
+      let backup = vec![("Discord".to_owned(), original.clone())];
+
+      // The value named like the Stable channel goes back to the lone
+      // install it came from, exactly as Discord wrote it.
+      let sets = restored(&values, &backup, lone, &launcher, &installs, None);
+      assert_eq!(sets, vec![("Discord".to_owned(), original.clone())]);
+      // Keeping the lone install routed keeps its value, backup or not.
+      assert_eq!(restored(&values, &backup, lone, &launcher, &installs, Some(lone)), Vec::new());
+      assert_eq!(restored(&values, &[], lone, &launcher, &installs, Some(lone)), Vec::new());
+
+      // Without a backup, the lone install's own exe, not Stable's updater.
+      let sets = restored(&values, &[], lone, &launcher, &installs, None);
+      assert_eq!(
+         sets,
+         vec![(
+            "Discord".to_owned(),
+            format!("\"{}\" --start-minimized", lone.join("Discord.exe").display())
+         )]
+      );
+
+      // A value FourCord's own entry stood in for comes back from the backup.
+      let ours = vec![("FourCord".to_owned(), format!("\"{}\"", launcher.display()))];
+      let sets = restored(&ours, &backup, lone, &launcher, &installs, None);
+      assert_eq!(sets, vec![("Discord".to_owned(), original)]);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn a_saved_command_whose_exe_is_gone_starts_its_owner_afresh() {
+      let (root, installs, launcher) = lone_and_stable("gone");
+      let stable = &installs[1];
+      let old = stable.with_file_name("phoenix-2.0.99").join("Discord.exe");
+      let backup = vec![("Discord".to_owned(), format!("\"{}\"", old.display()))];
+      let values = vec![("Discord".to_owned(), format!("\"{}\"", launcher.display()))];
+      let sets = restored(&values, &backup, &installs[0], &launcher, &installs, None);
+      // The removed build was Stable's, so Stable's updater starts it now.
+      assert_eq!(
+         sets,
+         vec![(
+            "Discord".to_owned(),
+            format!(
+               "\"{}\" --processStart Discord.exe",
+               root.join("Discord").join("Discord.exe").display()
+            )
+         )]
+      );
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn gives_discord_links_back() {
+      let (root, installs, launcher) = lone_and_stable("links");
+      let client = installs[0].join("Discord.exe");
+      let ours = format!("\"{}\" -- --url -- \"%1\"", launcher.display());
+      let saved = format!("\"{}\" --url -- \"%1\"", client.display());
+      let gone = r#""C:\nowhere\Discord.exe" --url -- "%1""#;
+      assert_eq!(link_command(&ours, Some(&saved), &launcher, None), Some(saved.clone()));
+      assert_eq!(
+         link_command(&ours, Some(gone), &launcher, Some(&client)),
+         Some(saved.clone())
+      );
+      assert_eq!(link_command(&ours, None, &launcher, None), None);
+      // Another app's registration stays.
+      assert_eq!(link_command(gone, Some(&saved), &launcher, Some(&client)), None);
       fs::remove_dir_all(root).unwrap();
    }
 }

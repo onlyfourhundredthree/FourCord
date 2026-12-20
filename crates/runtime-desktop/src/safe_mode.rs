@@ -45,19 +45,57 @@ pub enum Reason {
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 static REASON: OnceLock<Reason> = OnceLock::new();
+/// The streak [`boot`] found, before it counted this start.
+static BOOT_STREAK: OnceLock<u32> = OnceLock::new();
 
-/// Counts this start as a bad session until it proves healthy, and turns safe
-/// mode on for the runtime when it should be. Runs before plugins load.
+/// Why feature patches stay off this start: after [`LIMIT`] bad sessions in a
+/// row, which a crash while hooking counts too, only the patches the settings
+/// UI needs go in.
+pub const PATCHES_OFF: &str = "safe mode";
+
+/// Counts this start as a bad session before [`crate::prepare`] hooks
+/// anything, so a hook that crashes Discord counts, and says whether feature
+/// patches stay off ([`PATCHES_OFF`]). [`begin`] reuses the count.
+pub fn boot(home: &Path) -> Option<&'static str> {
+   let _ = HOME.set(home.to_path_buf());
+   let streak = count_start(home);
+   let _ = BOOT_STREAK.set(streak);
+   patches_off(streak).inspect(|_| {
+      log::warn!("safe mode: feature patches stay off this start ({streak} bad sessions in a row)");
+   })
+}
+
+/// [`PATCHES_OFF`] when `streak` bad sessions in a row reach [`LIMIT`].
+const fn patches_off(streak: u32) -> Option<&'static str> {
+   if streak >= LIMIT { Some(PATCHES_OFF) } else { None }
+}
+
+/// The streak `home` holds, which it then holds one more of.
+fn count_start(home: &Path) -> u32 {
+   let streak = read_streak(home);
+   if let Err(err) = std::fs::write(home.join(STREAK_FILE), streak.saturating_add(1).to_string()) {
+      log::warn!("safe mode: {STREAK_FILE}: {err}");
+   }
+   streak
+}
+
+fn read_streak(home: &Path) -> u32 {
+   std::fs::read_to_string(home.join(STREAK_FILE))
+      .ok()
+      .and_then(|text| text.trim().parse::<u32>().ok())
+      .unwrap_or(0)
+}
+
+/// Counts this start as a bad session until it proves healthy (unless
+/// [`boot`] already did), and turns safe mode on for the runtime when it
+/// should be. Runs before plugins load.
 pub fn begin(home: &Path) {
    let _ = HOME.set(home.to_path_buf());
    // Developer mode lets an author's own plugin files load before review.
    phoenix_runtime::set_developer_plugins(crate::config::load().developer_mode);
    crate::language::init();
    let asked = std::fs::remove_file(home.join(ASKED_FILE)).is_ok();
-   let streak = std::fs::read_to_string(home.join(STREAK_FILE))
-      .ok()
-      .and_then(|text| text.trim().parse::<u32>().ok())
-      .unwrap_or(0);
+   let streak = BOOT_STREAK.get().copied().unwrap_or_else(|| count_start(home));
    let reason = if asked {
       Some(Reason::Asked)
    } else if streak >= LIMIT {
@@ -70,7 +108,6 @@ pub fn begin(home: &Path) {
       let _ = REASON.set(reason);
       phoenix_runtime::set_safe_mode(true);
    }
-   write_streak(streak.saturating_add(1));
    // SAFETY: `clean_exit` takes no locks and only writes a file.
    unsafe { atexit(clean_exit) };
    let _ = std::thread::Builder::new()
@@ -135,4 +172,42 @@ extern "C" fn clean_exit() {
 
 unsafe extern "C" {
    fn atexit(callback: extern "C" fn()) -> i32;
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      LIMIT,
+      PATCHES_OFF,
+      count_start,
+      patches_off,
+   };
+
+   #[test]
+   fn unfinished_boots_turn_feature_patches_off() {
+      let home = std::env::temp_dir().join(format!("fourcord-safe-mode-{}", std::process::id()));
+      std::fs::create_dir_all(&home).unwrap();
+      let _ = std::fs::remove_file(home.join(super::STREAK_FILE));
+      // Two starts that never reached the steady point.
+      let streaks = (0..=LIMIT).map(|_| count_start(&home)).collect::<Vec<_>>();
+      assert_eq!(streaks, [0, 1, 2]);
+      assert_eq!(patches_off(streaks[1]), None);
+      let off = patches_off(streaks[2]);
+      assert_eq!(off, Some(PATCHES_OFF));
+
+      // `prepare` hands the reason to every feature installer.
+      crate::health::skip_features(off.unwrap());
+      let mut ran = false;
+      crate::health::feature("test_safe_mode_feature", || ran = true);
+      assert!(!ran);
+      let health = crate::health::snapshot();
+      let patch = health
+         .patches
+         .iter()
+         .find(|patch| patch.name == "test_safe_mode_feature")
+         .unwrap();
+      assert_eq!(patch.skipped.as_deref(), Some(PATCHES_OFF));
+      assert!(patch.error.is_none());
+      let _ = std::fs::remove_dir_all(&home);
+   }
 }

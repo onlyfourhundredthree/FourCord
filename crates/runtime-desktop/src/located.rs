@@ -532,7 +532,19 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       for _ in 0..workers {
          scope.spawn(|| {
             while let Some(locator) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-               locator.run(ix);
+               // `get` already catches the locator's own panic; this keeps
+               // anything else from unwinding through the scope, which would
+               // panic `prepare` itself. `AssertUnwindSafe` as in
+               // `locate_caught`.
+               let ran =
+                  std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| locator.run(ix)));
+               if let Err(payload) = ran {
+                  log::error!(
+                     "locators: prefetching {} panicked: {}",
+                     locator.name(),
+                     crate::health::panic_message(payload.as_ref())
+                  );
+               }
             }
          });
       }
@@ -616,7 +628,7 @@ pub fn get<T: Serialize + DeserializeOwned>(
       }
       return found;
    }
-   let found = locate();
+   let found = locate_caught(name, locate);
    if let Some(cache) = cache().as_mut()
       && let Ok(value) = serde_json::to_value(&found)
    {
@@ -625,6 +637,22 @@ pub fn get<T: Serialize + DeserializeOwned>(
       cache.found += 1;
    }
    found
+}
+
+/// What `locate` finds, or a miss naming its panic, which [`get`] saves like
+/// any other so a locator that panics on this build is not run again.
+fn locate_caught<T>(name: &str, locate: impl FnOnce() -> Found<T>) -> Found<T> {
+   // `AssertUnwindSafe`: a panicking locator's partial result is dropped; what
+   // locators share is the index's `OnceLock`, which a panicking init leaves
+   // empty, and the cache mutex, read through `PoisonError::into_inner`.
+   std::panic::catch_unwind(std::panic::AssertUnwindSafe(locate)).unwrap_or_else(|payload| {
+      let why = format!(
+         "panicked: {}",
+         crate::health::panic_message(payload.as_ref())
+      );
+      log::error!("locators: {name} {why}");
+      Err(why)
+   })
 }
 
 /// Writes what changed for the next start, and logs how many results were
@@ -673,4 +701,43 @@ fn fnv(bytes: &[u8]) -> u64 {
    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
       (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   // The only test touching the process-wide cache.
+   #[test]
+   fn a_panicking_locator_is_saved_as_a_miss() {
+      let dir = std::env::temp_dir().join(format!("fourcord-located-{}", std::process::id()));
+      fs::create_dir_all(&dir).unwrap();
+      let path = dir.join(FILE);
+      *cache() = Some(Cache {
+         path:    path.clone(),
+         saved:   Saved {
+            key:     "test".to_owned(),
+            base:    0,
+            end:     0,
+            results: Map::new(),
+         },
+         changed: false,
+         reused:  0,
+         found:   0,
+      });
+
+      let found = get::<usize>("test::panics", || panic!("moved on this build"));
+      assert_eq!(found, Err("panicked: moved on this build".to_owned()));
+      // Reused, so not run again.
+      let again = get::<usize>("test::panics", || Ok(1));
+      assert_eq!(again, Err("panicked: moved on this build".to_owned()));
+
+      save();
+      let saved: Saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+      assert_eq!(
+         saved.results.get("test::panics"),
+         Some(&serde_json::json!({ "Err": "panicked: moved on this build" }))
+      );
+      let _ = fs::remove_dir_all(&dir);
+   }
 }

@@ -36,6 +36,8 @@ use phoenix_sigs::{
    },
 };
 
+use crate::health::Outcome;
+
 /// The DM list's row badge, `fn(out, id: &str, count: u32, _, _) -> out`.
 type BadgeFn = unsafe extern "C" fn(*mut u8, *const u8, usize, u32, usize, usize) -> *mut u8;
 /// One row's badge since 2.0.101321, `fn(out, count: u32, _) -> out`.
@@ -99,12 +101,12 @@ enum Returns {
 
 /// Hooks what draws and computes the counts from [`crate::prepare`], before
 /// Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::PENDING_COUNTS.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("pending counts: {err}, the counts stay");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // They read the friend requests count's code, so they look before it is
@@ -118,94 +120,123 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let tallies = crate::located::get("counts::relationship_counts", || {
       counts::relationship_counts(ix)
    });
+   // Every part or none: a count hidden in one place and shown in another
+   // reads as a bug.
+   let (home, home_state, tallies) = match (home, home_state, tallies) {
+      (Ok(home), Ok(home_state), Ok(tallies)) => (home, home_state, tallies),
+      (Err(err), ..) | (_, Err(err), _) | (.., Err(err)) => {
+         log::warn!("pending counts: {err}, the counts stay");
+         return Outcome::Failed(err);
+      },
+   };
 
-   attach_badges(image, &found.badges);
+   let mut hooks = Hooks::default();
+   attach_badges(image, &found.badges, &mut hooks);
    // SAFETY: as above, for the count's ABI.
-   if let Some(original) = unsafe {
+   if let Some(original) = hooks.note("friend requests count", unsafe {
       attach::<CountFn>(
          image,
          Ok(found.friend_requests),
          friend_requests as *const () as usize,
          Returns::Registers,
       )
-   } {
+   }) {
       let _ = FRIEND_REQUESTS.set(original);
    }
    // SAFETY: the locator found the count with this signature on this build.
    let _ = MESSAGE_REQUESTS
       .set(unsafe { std::mem::transmute::<usize, CountFn>(found.message_requests) });
-   if let Ok(home) = &home {
-      let subtracts = match home.friend_requests {
-         FriendRequests::Inlined | FriendRequests::Tallied => true,
-         FriendRequests::Called => false,
-      };
-      HOME_INLINES_FRIENDS.store(subtracts, Ordering::Release);
-   }
+   let subtracts = match home.friend_requests {
+      FriendRequests::Inlined | FriendRequests::Tallied => true,
+      FriendRequests::Called => false,
+   };
+   HOME_INLINES_FRIENDS.store(subtracts, Ordering::Release);
    // SAFETY: as above, for the count's ABI.
-   if let Some(original) = unsafe {
+   if let Some(original) = hooks.note("Home count", unsafe {
       attach::<CountFn>(
          image,
-         home.map(|home| home.func),
+         Ok(home.func),
          home_count as *const () as usize,
          Returns::Registers,
       )
-   } {
+   }) {
       let _ = HOME_COUNT.set(original);
    }
    // A badge calling the friend requests count already gets the hooked count.
-   let calls_friends = home_state
-      .as_ref()
-      .is_ok_and(|home| home.friend_requests == FriendRequests::Called);
-   // SAFETY: as above, for the Home badge's ABI.
-   if !calls_friends
-      && let Some(original) = unsafe {
-         attach::<home_badge::Original>(
-            image,
-            home_state.map(|home| home.func),
-            home_badge::detour_addr(),
-            Returns::Registers,
-         )
-      }
+   if home_state.friend_requests != FriendRequests::Called
+      && let Some(original) = hooks.note(
+         "Home badge",
+         // SAFETY: as above, for the Home badge's ABI.
+         unsafe {
+            attach::<home_badge::Original>(
+               image,
+               Ok(home_state.func),
+               home_badge::detour_addr(),
+               Returns::Registers,
+            )
+         },
+      )
    {
       home_badge::set(original);
    }
-   let tallies = match tallies {
-      Ok(tallies) => tallies,
-      Err(err) => {
-         log::warn!("pending counts: {err}");
-         return;
-      },
-   };
    for (index, &func) in tallies.iter().enumerate() {
       // SAFETY: as above, for the tally's ABI.
-      if let Some(original) = unsafe {
+      if let Some(original) = hooks.note("relationship tally", unsafe {
          attach::<TallyFn>(
             image,
             Ok(func),
             TALLY_DETOURS[index] as usize,
             Returns::Slot,
          )
-      } {
+      }) {
          let _ = TALLY[index].set(original);
+      }
+   }
+   hooks.outcome()
+}
+
+/// What [`install`] hooked and what did not go in.
+#[derive(Default)]
+struct Hooks {
+   hooked: usize,
+   missed: Vec<String>,
+}
+
+impl Hooks {
+   /// Counts `original` as `what` hooked, or as missed when there is none.
+   fn note<F>(&mut self, what: &str, original: Option<F>) -> Option<F> {
+      if original.is_some() {
+         self.hooked += 1;
+      } else {
+         self.missed.push(format!("the {what} is not hooked"));
+      }
+      original
+   }
+
+   fn outcome(self) -> Outcome {
+      if self.hooked == 0 {
+         Outcome::Failed("no count is hooked".to_owned())
+      } else {
+         Outcome::degraded_by(&self.missed)
       }
    }
 }
 
 /// Hooks the DM list's row badges.
-fn attach_badges(image: &Image<'static>, badges: &Badges) {
+fn attach_badges(image: &Image<'static>, badges: &Badges, hooks: &mut Hooks) {
    match badges {
       Badges::ById(funcs) => {
          for (index, &func) in funcs.iter().take(BADGES).enumerate() {
             // SAFETY: runs before Discord's threads, and the detour has the
             // badge's ABI.
-            if let Some(original) = unsafe {
+            if let Some(original) = hooks.note("DM badge", unsafe {
                attach::<BadgeFn>(
                   image,
                   Ok(func),
                   BADGE_DETOURS[index] as usize,
                   Returns::Slot,
                )
-            } {
+            }) {
                let _ = BADGE[index].set(original);
             }
          }
@@ -219,10 +250,11 @@ fn attach_badges(image: &Image<'static>, badges: &Badges) {
             (message_requests, row_badge::<MESSAGE_REQUESTS_ROW>),
          ];
          for (index, (func, detour)) in rows.into_iter().enumerate() {
-            // SAFETY: as above, for the row badge's ABI.
-            if let Some(original) =
-               unsafe { attach::<RowBadgeFn>(image, Ok(func), detour as usize, Returns::Slot) }
-            {
+            if let Some(original) = hooks.note(
+               "DM row badge",
+               // SAFETY: as above, for the row badge's ABI.
+               unsafe { attach::<RowBadgeFn>(image, Ok(func), detour as usize, Returns::Slot) },
+            ) {
                let _ = ROW_BADGE[index].set(original);
             }
          }

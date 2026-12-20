@@ -339,7 +339,10 @@ fn seen(path: &[&[u8]]) -> bool {
 
 /// Locates what element rules hook where they run, and says nothing elsewhere
 /// until a theme brings them.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> crate::health::Outcome {
    if !elements_target(Isa::HOST, image.format) {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) =
          Some(
@@ -348,7 +351,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             )
             .to_owned(),
          );
-      return;
+      return crate::health::Outcome::Skipped("not supported on this platform".to_owned());
    }
    let found = (|| {
       let layout = crate::located::ELEMENT_LAYOUT.get(ix)?;
@@ -369,8 +372,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match found {
       Ok(found) => {
          let _ = FOUND.set(found);
+         crate::health::Outcome::Installed
       },
-      Err(err) => off(err),
+      Err(err) => {
+         off(err.clone());
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

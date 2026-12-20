@@ -1,5 +1,6 @@
 use std::{
    ffi::c_void,
+   ops::ControlFlow,
    path::{
       Path,
       PathBuf,
@@ -1022,14 +1023,71 @@ fn set_autostart(mode: Autostart) -> Result<(), Error> {
 /// is closed would open it without FourCord. Registrations naming another exe,
 /// like the Electron client's, stay untouched.
 fn claim_links() -> Result<(), Error> {
-   let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
+   let launcher = installed_launcher()?;
+   let command = format!("\"{}\" -- --url -- \"%1\"", launcher.display());
    let phoenix = phoenix_exe()?;
    let watched = open_key(PROTOCOL_KEY, KEY_NOTIFY)?;
    spawn_watch("discord links", watched, move || {
-      let reclaim = read_value(LINK_KEY, "")
-         .is_none_or(|current| current != command && current.to_lowercase().contains(&phoenix));
-      if reclaim { write_value(LINK_KEY, "", Some(&command)) } else { Ok(()) }
+      if uninstalled(&launcher) {
+         return Ok(ControlFlow::Break(()));
+      }
+      let current = read_value(LINK_KEY, "");
+      let reclaim = current
+         .as_ref()
+         .is_none_or(|current| *current != command && current.to_lowercase().contains(&phoenix));
+      if !reclaim {
+         return Ok(ControlFlow::Continue(()));
+      }
+      // Discord's own command, verbatim, for the uninstaller to give back.
+      if let Some(current) = current {
+         let _ = std::fs::write(launcher.with_file_name(LINK_BACKUP_FILE), current);
+      }
+      write_value(LINK_KEY, "", Some(&command)).map(|()| ControlFlow::Continue(()))
    })
+}
+
+/// Left beside the launcher while 4Cord is uninstalled (the launcher's
+/// `UNINSTALL_MARKER`).
+const UNINSTALL_MARKER: &str = "uninstalling";
+
+/// Discord's `Run` commands from before 4Cord took them over, as
+/// `name|command` lines beside the launcher. The launcher's `startup.rs`
+/// reads and adds to it too.
+const STARTUP_BACKUP_FILE: &str = "routed-startup.txt";
+
+/// Discord's `discord://` command from before 4Cord took it over, beside
+/// the launcher, for the launcher's uninstall to give back.
+const LINK_BACKUP_FILE: &str = "routed-link.txt";
+
+/// Whether 4Cord is being or has been removed: its launcher is gone or the
+/// uninstaller left its marker. The watchers stop then, so they don't take
+/// back what the uninstall gives Discord.
+fn uninstalled(launcher: &Path) -> bool {
+   !launcher.is_file() || launcher.with_file_name(UNINSTALL_MARKER).exists()
+}
+
+/// `text` (`name|command` lines) with `name`'s line set to `command`.
+fn with_backup_line(text: &str, name: &str, command: &str) -> String {
+   let mut out = String::new();
+   for line in text.lines().filter(|line| {
+      line
+         .split_once('|')
+         .is_some_and(|(saved, _)| !saved.eq_ignore_ascii_case(name))
+   }) {
+      out.push_str(line);
+      out.push('\n');
+   }
+   for part in [name, "|", command, "\n"] {
+      out.push_str(part);
+   }
+   out
+}
+
+/// Saves Discord's `Run` value `name` before it is taken over.
+fn back_up_startup(launcher: &Path, name: &str, command: &str) {
+   let file = launcher.with_file_name(STARTUP_BACKUP_FILE);
+   let text = std::fs::read_to_string(&file).unwrap_or_default();
+   let _ = std::fs::write(&file, with_backup_line(&text, name, command));
 }
 
 /// Sends Discord's own start-at-login entry through the launcher. Discord's
@@ -1037,12 +1095,16 @@ fn claim_links() -> Result<(), Error> {
 /// at login without FourCord, behind the access gate. Where FourCord's own entry
 /// exists the value is deleted instead, so login never starts Discord twice.
 fn claim_startup() -> Result<(), Error> {
-   let launcher = installed_launcher()?.display().to_string();
+   let launcher_path = installed_launcher()?;
+   let launcher = launcher_path.display().to_string();
    let launcher_lower = launcher.to_lowercase();
    let phoenix = phoenix_exe()?;
    let root = channel_root(&phoenix);
    let watched = open_key(RUN_KEY, KEY_NOTIFY)?;
    spawn_watch("discord startup", watched, move || {
+      if uninstalled(&launcher_path) {
+         return Ok(ControlFlow::Break(()));
+      }
       let ours = read_value(RUN_KEY, RUN_VALUE).is_some();
       for (name, command) in string_values(RUN_KEY)? {
          if name == RUN_VALUE {
@@ -1050,13 +1112,16 @@ fn claim_startup() -> Result<(), Error> {
          }
          let lower = command.to_lowercase();
          let rerouted = reroute_startup(&command, &launcher, &phoenix, root.as_deref());
+         if rerouted.is_some() && !lower.contains(&launcher_lower) {
+            back_up_startup(&launcher_path, &name, &command);
+         }
          if ours && (rerouted.is_some() || lower.contains(&launcher_lower)) {
             write_value(RUN_KEY, &name, None)?;
          } else if let Some(rerouted) = rerouted {
             write_value(RUN_KEY, &name, Some(&rerouted))?;
          }
       }
-      Ok(())
+      Ok(ControlFlow::Continue(()))
    })
 }
 
@@ -1119,11 +1184,11 @@ fn phoenix_exe() -> Result<String, Error> {
 }
 
 /// Runs `check` now and again after every change under `watched`, on a thread
-/// of its own, until it fails.
+/// of its own, until it fails or breaks.
 fn spawn_watch(
    what: &'static str,
    watched: isize,
-   mut check: impl FnMut() -> Result<(), Error> + Send + 'static,
+   mut check: impl FnMut() -> Result<ControlFlow<()>, Error> + Send + 'static,
 ) -> Result<(), Error> {
    let watch = move || {
       // SAFETY: an unnamed auto-reset event with default security.
@@ -1144,9 +1209,16 @@ fn spawn_watch(
             log::warn!("{what}: RegNotifyChangeKeyValue: {err}");
             return;
          }
-         if let Err(err) = check() {
-            log::warn!("{what}: {err}");
-            return;
+         match check() {
+            Ok(ControlFlow::Continue(())) => {},
+            Ok(ControlFlow::Break(())) => {
+               log::info!("{what}: FourCord was removed, no longer watching");
+               return;
+            },
+            Err(err) => {
+               log::warn!("{what}: {err}");
+               return;
+            },
          }
          // SAFETY: `changed` is a live event handle.
          unsafe { WaitForSingleObject(changed, INFINITE) };
@@ -1919,6 +1991,29 @@ mod startup_tests {
 
    fn route(command: &str) -> Option<String> {
       reroute_startup(command, LAUNCHER, PHOENIX, Some(ROOT))
+   }
+
+   #[test]
+   fn watchers_stop_once_fourcord_is_removed() {
+      let home = std::env::temp_dir().join(format!("fourcord-watch-{}", std::process::id()));
+      let _ = std::fs::remove_dir_all(&home);
+      std::fs::create_dir_all(&home).unwrap();
+      let launcher = home.join("FourCord.exe");
+      assert!(super::uninstalled(&launcher));
+      std::fs::write(&launcher, b"MZ").unwrap();
+      assert!(!super::uninstalled(&launcher));
+      std::fs::write(home.join(super::UNINSTALL_MARKER), b"").unwrap();
+      assert!(super::uninstalled(&launcher));
+      std::fs::remove_dir_all(home).unwrap();
+   }
+
+   #[test]
+   fn keeps_one_backup_line_per_value() {
+      let text = super::with_backup_line("", "Discord", r#""C:\a\Discord.exe""#);
+      assert_eq!(text, "Discord|\"C:\\a\\Discord.exe\"\n");
+      let text = super::with_backup_line(&text, "DiscordPTB", "b|c");
+      let text = super::with_backup_line(&text, "discord", "new");
+      assert_eq!(text, "DiscordPTB|b|c\ndiscord|new\n");
    }
 
    #[test]

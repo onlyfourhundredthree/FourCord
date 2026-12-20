@@ -24,7 +24,12 @@ use std::{
    sync::{
       Mutex,
       MutexGuard,
+      OnceLock,
       PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering as AtomicOrdering,
+      },
    },
    thread,
 };
@@ -162,6 +167,16 @@ impl Channel {
 /// first asked, or what [`select_channel`] set since.
 static CHANNEL: Mutex<Option<Channel>> = Mutex::new(None);
 
+/// The channel this run started on, set by the first [`select_channel`].
+static STARTED_ON: OnceLock<Channel> = OnceLock::new();
+
+/// Whether the user switched channels in this run ([`select_channel`]), the
+/// one case that may install a loader that isn't newer. The flag dies with
+/// the run: after a restart only newer loaders are offered again. Desktop
+/// switches through its launcher instead, which records the channel the
+/// installed loader came from (`crates/inject/src/main.rs`).
+static SWITCHED: AtomicBool = AtomicBool::new(false);
+
 /// Where every platform keeps the channel, beside the desktop launchers'
 /// other settings.
 const CONF: &str = "launcher.conf";
@@ -242,7 +257,15 @@ pub fn select_channel(channel: Channel) -> Result<(), String> {
    };
    atomic_file::replace(&path, with_channel(&text, channel).as_bytes())
       .map_err(|err| format!("{}: {err}", path.display()))?;
-   *CHANNEL.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
+   let before = CHANNEL
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .replace(channel)
+      .unwrap_or_else(|| Channel::from_conf(&text));
+   // The running loader came from the channel this run started on; switching
+   // back to it is no switch.
+   let started = *STARTED_ON.get_or_init(|| before);
+   SWITCHED.store(channel != started, AtomicOrdering::Relaxed);
    // What the last check found came from the other channel.
    *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
    log::info!("update channel: {}", channel.name());
@@ -321,17 +344,44 @@ fn loader_updates() -> LoaderUpdates {
    crate::platform().map_or_else(LoaderUpdates::default, crate::Platform::loader_updates)
 }
 
-/// Whether the site's `loader` is one to install over `running`: a newer
-/// build, or after a channel switch any build other than this one, which may
-/// be older.
-fn wanted(loader: &str, running: &str, channel: Channel) -> bool {
-   loader > running || (Channel::of_version(running) != channel && loader != running)
+/// Whether the site's `loader` is one to install over `running`: a strictly
+/// newer build, or after the user `switched` channels any build other than
+/// this one, which may be older. A manifest the CDN still caches from before
+/// the running build's release lists an older loader, which is no update.
+fn wanted(loader: &str, running: &str, switched: bool) -> bool {
+   newer_loader(loader, running) || (switched && loader != running)
 }
 
 /// Whether to offer the site's `loader` to an install whose `running` loader
 /// `updates` replaces.
-fn offered(loader: &str, running: &str, channel: Channel, updates: &LoaderUpdates) -> bool {
-   !updates.development() && wanted(loader, running, channel)
+fn offered(loader: &str, running: &str, switched: bool, updates: &LoaderUpdates) -> bool {
+   !updates.development() && wanted(loader, running, switched)
+}
+
+/// A loader version's order: the commit's UTC date and time
+/// (`2026.12.07.1200`) as numbers, then the prerelease run (`-pre.<run>`, 0
+/// for a stable build). The short hash in between doesn't order anything.
+/// `None` when `version` isn't one `build.rs` writes.
+fn loader_order(version: &str) -> Option<(Vec<u64>, u64)> {
+   let version = version.trim();
+   let date = version.split_once('-').map_or(version, |(date, _)| date);
+   let date = date
+      .split('.')
+      .map(|part| part.parse().ok())
+      .collect::<Option<Vec<u64>>>()?;
+   let run = match version.rsplit_once("-pre.") {
+      Some((_, run)) => run.parse().ok()?,
+      None => 0,
+   };
+   Some((date, run))
+}
+
+/// Whether loader `listed` is strictly newer than `running`. Unreadable
+/// versions never are, so a broken manifest offers nothing.
+fn newer_loader(listed: &str, running: &str) -> bool {
+   loader_order(listed)
+      .zip(loader_order(running))
+      .is_some_and(|(listed, running)| listed > running)
 }
 
 #[derive(serde::Deserialize)]
@@ -575,11 +625,11 @@ fn query() -> Result<Option<Update>, String> {
    // launcher keeps the loader it lists for it, and the site's plugins are
    // the newest loader's.
    let updates = loader_updates();
-   let channel = channel();
+   let switched = SWITCHED.load(AtomicOrdering::Relaxed);
    // A development build is never offered the site's loader, but the site's
    // plugins may need it, so each changed one is checked for what it declares.
-   let screen = updates.development() && wanted(&site.loader, VERSION, channel);
-   let loader = (kept.is_none() && offered(&site.loader, VERSION, channel, &updates))
+   let screen = updates.development() && wanted(&site.loader, VERSION, switched);
+   let loader = (kept.is_none() && offered(&site.loader, VERSION, switched, &updates))
       .then(|| site.loader.clone());
    // Plugins come along with an in-app loader update, so one tap brings both.
    // Elsewhere the site's plugins would run on this older loader, so they wait
@@ -702,16 +752,12 @@ pub fn launcher_crcs() -> BTreeMap<String, u32> {
 /// Downloads `plugins/<asset>` and checks that it starts with `magic` and
 /// has CRC-32 `expected_crc`, for files `version.json` lists without a
 /// version marker (the desktop launchers).
+///
+/// It comes from the running channel's site, the same `dist` path whose
+/// `version.json` listed the CRC (`scripts/publish-dist.py` puts the launcher
+/// there).
 pub fn download_verified(asset: &str, magic: &[u8], expected_crc: u32) -> Result<Vec<u8>, String> {
    let bytes = fetch_asset(asset)?;
-   verify_asset(asset, magic, expected_crc, &bytes)?;
-   Ok(bytes)
-}
-
-/// [`download_verified`] from the latest GitHub release instead of the site.
-pub fn download_released(asset: &str, magic: &[u8], expected_crc: u32) -> Result<Vec<u8>, String> {
-   let bytes = crate::fetch::get(&format!("{RELEASES}{asset}"))
-      .map_err(|err| format!("download {asset}: {err}"))?;
    verify_asset(asset, magic, expected_crc, &bytes)?;
    Ok(bytes)
 }
@@ -1540,21 +1586,51 @@ mod tests {
    }
 
    #[test]
-   fn offers_older_loaders_only_across_channels() {
-      let same = Channel::of_build();
-      let other = if same == Channel::Stable {
-         Channel::Prerelease
-      } else {
-         Channel::Stable
-      };
-      assert!(!wanted(VERSION, VERSION, same) && !wanted(VERSION, VERSION, other));
-      assert!(!wanted("", VERSION, same));
-      assert!(wanted("", VERSION, other));
-      assert!(wanted(&format!("{VERSION}z"), VERSION, same));
+   fn orders_loader_versions_by_date_then_run() {
+      const RUNNING: &str = "2026.12.07.1200-abc1234";
+      assert!(newer_loader("2026.12.07.1201-0000000", RUNNING));
+      assert!(newer_loader("2026.12.10.0000-fff0000", RUNNING));
+      assert!(newer_loader("2027.01.01.0000-0000000", "2026.12.31.2359-fffffff"));
+      // Equal, older, or the same minute with another hash: no update.
+      assert!(!newer_loader(RUNNING, RUNNING));
+      assert!(!newer_loader("2026.12.07.1200-fffffff", RUNNING));
+      assert!(!newer_loader("2026.12.01.0900-0123456", RUNNING));
+      // A later prerelease run of the same commit is newer, numerically.
+      assert!(newer_loader(
+         "2026.12.07.1200-abc1234-pre.10",
+         "2026.12.07.1200-abc1234-pre.9"
+      ));
+      assert!(!newer_loader(
+         "2026.12.07.1200-abc1234-pre.9",
+         "2026.12.07.1200-abc1234-pre.10"
+      ));
+      // An unversioned build (`0`) is older than any site build.
+      assert!(newer_loader(RUNNING, "0"));
+      // Unreadable versions never are.
+      assert!(!newer_loader("", RUNNING));
+      assert!(!newer_loader("garbage", RUNNING));
+      assert!(!newer_loader(RUNNING, "garbage"));
    }
 
-   /// Every combination of who updates the loader, which channel the install
-   /// follows, and how the site's loader compares with the running one.
+   #[test]
+   fn offers_older_loaders_only_after_a_switch() {
+      const RUNNING: &str = "2026.12.07.1200-abc1234";
+      const NEWER: &str = "2026.12.08.0900-def5678";
+      const OLDER: &str = "2026.12.01.0900-0123456";
+      for switched in [false, true] {
+         assert!(wanted(NEWER, RUNNING, switched));
+         assert!(!wanted(RUNNING, RUNNING, switched));
+      }
+      // A stale manifest from the CDN is no update without a switch.
+      assert!(!wanted(OLDER, RUNNING, false));
+      assert!(wanted(OLDER, RUNNING, true));
+      // The version string no longer decides the channel: a prerelease install
+      // running a build without `-pre.` takes only newer ones.
+      assert!(!wanted(OLDER, "2026.12.07.1200-abc1234-pre.42", false));
+   }
+
+   /// Every combination of who updates the loader, whether the user switched
+   /// channels, and how the site's loader compares with the running one.
    #[test]
    fn offers_the_site_loader_only_to_installs_that_take_it() {
       const RUNNING: &str = "2026.12.07.1200-abc1234";
@@ -1564,46 +1640,32 @@ mod tests {
       let cases = [
          // Managed (in-app) and by hand behave alike: a newer loader, or after
          // a channel switch any other one.
-         (LoaderUpdates::InApp, Channel::Stable, NEWER, true),
-         (LoaderUpdates::InApp, Channel::Stable, OLDER, false),
-         (LoaderUpdates::InApp, Channel::Stable, RUNNING, false),
-         (LoaderUpdates::InApp, Channel::Prerelease, NEWER, true),
-         (LoaderUpdates::InApp, Channel::Prerelease, OLDER, true),
-         (LoaderUpdates::InApp, Channel::Prerelease, RUNNING, false),
-         (LoaderUpdates::ByHand, Channel::Stable, NEWER, true),
-         (LoaderUpdates::ByHand, Channel::Prerelease, OLDER, true),
-         (LoaderUpdates::ByHand, Channel::Stable, RUNNING, false),
+         (LoaderUpdates::InApp, false, NEWER, true),
+         (LoaderUpdates::InApp, false, OLDER, false),
+         (LoaderUpdates::InApp, false, RUNNING, false),
+         (LoaderUpdates::InApp, true, NEWER, true),
+         (LoaderUpdates::InApp, true, OLDER, true),
+         (LoaderUpdates::InApp, true, RUNNING, false),
+         (LoaderUpdates::ByHand, false, NEWER, true),
+         (LoaderUpdates::ByHand, false, OLDER, false),
+         (LoaderUpdates::ByHand, true, OLDER, true),
+         (LoaderUpdates::ByHand, false, RUNNING, false),
          // A development build never is, whatever the site has.
-         (dev.clone(), Channel::Stable, NEWER, false),
-         (dev.clone(), Channel::Stable, OLDER, false),
-         (dev.clone(), Channel::Stable, RUNNING, false),
-         (dev.clone(), Channel::Prerelease, NEWER, false),
-         (dev.clone(), Channel::Prerelease, OLDER, false),
-         (dev.clone(), Channel::Prerelease, RUNNING, false),
-         (
-            LoaderUpdates::Development(None),
-            Channel::Prerelease,
-            NEWER,
-            false,
-         ),
+         (dev.clone(), false, NEWER, false),
+         (dev.clone(), false, OLDER, false),
+         (dev.clone(), false, RUNNING, false),
+         (dev.clone(), true, NEWER, false),
+         (dev.clone(), true, OLDER, false),
+         (dev, true, RUNNING, false),
+         (LoaderUpdates::Development(None), true, NEWER, false),
       ];
-      for (updates, channel, site, expected) in cases {
+      for (updates, switched, site, expected) in cases {
          assert_eq!(
-            offered(site, RUNNING, channel, &updates),
+            offered(site, RUNNING, switched, &updates),
             expected,
-            "{updates:?} on {channel:?} offered {site} over {RUNNING}"
+            "{updates:?} (switched: {switched}) offered {site} over {RUNNING}"
          );
       }
-      // A prerelease build on the prerelease channel takes only newer ones.
-      let pre = "2026.12.07.1200-abc1234-pre.42";
-      assert!(!offered(
-         OLDER,
-         pre,
-         Channel::Prerelease,
-         &LoaderUpdates::InApp
-      ));
-      assert!(offered(OLDER, pre, Channel::Stable, &LoaderUpdates::InApp));
-      assert!(!offered(OLDER, pre, Channel::Stable, &dev));
    }
 
    #[test]

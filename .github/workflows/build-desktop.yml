@@ -3,6 +3,12 @@ name: build-desktop
 on:
   push:
     branches: [main]
+    # The site's panel commits official plugins straight to main; FourCord
+    # downloads those from GitHub, so a plugin-only push needs no new build or
+    # release. A push that also touches code still runs (paths-ignore skips
+    # only when every changed file matches).
+    paths-ignore:
+      - "official-plugins/**"
   pull_request:
   workflow_dispatch:
 
@@ -63,23 +69,36 @@ jobs:
           name: FourCord-windows-x86_64
           path: artifacts/win
 
+      # The release `dist` serves now becomes `previous/` in the new one, a
+      # known-good copy to roll back to by hand (see scripts/publish-dist.py).
+      # The first run has no dist branch and skips it.
+      - name: Fetch the current dist branch
+        run: |
+          set -euo pipefail
+          if git fetch --depth=1 origin refs/heads/dist:refs/remotes/origin/dist; then
+            mkdir -p previous-dist
+            git archive refs/remotes/origin/dist | tar -x -C previous-dist
+          else
+            echo "No dist branch yet; no previous release is kept."
+          fi
+
       - name: Build dist branch payload
         run: |
+          set -euo pipefail
+          previous=()
+          if [ -d previous-dist ]; then
+            previous=(--previous previous-dist)
+          fi
           python3 scripts/publish-dist.py \
             --dll artifacts/win/FourCord.dll \
             --exe artifacts/win/FourCord.exe \
-            --out dist-branch
+            --out dist-branch \
+            "${previous[@]}"
 
-      - name: Push dist branch
-        run: |
-          set -euo pipefail
-          git -C dist-branch init -b dist
-          git -C dist-branch config user.name "github-actions[bot]"
-          git -C dist-branch config user.email "github-actions[bot]@users.noreply.github.com"
-          git -C dist-branch add -A
-          git -C dist-branch commit -m "Publish 4Cord dist (${{ github.sha }})"
-          git -C dist-branch push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/dist
-
+      # The release goes first: launchers that predate the dist copy of the
+      # exe download it from the release and verify it against the CRC-32 in
+      # dist's version.json, so dist must never list a launcher the release
+      # doesn't hold yet. A failed release leaves dist on the last build.
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,3 +125,13 @@ jobs:
               --title "4Cord Latest" \
               --notes "Automated Windows desktop build from \`${{ github.sha }}\`."
           fi
+
+      - name: Push dist branch
+        run: |
+          set -euo pipefail
+          git -C dist-branch init -b dist
+          git -C dist-branch config user.name "github-actions[bot]"
+          git -C dist-branch config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C dist-branch add -A
+          git -C dist-branch commit -m "Publish 4Cord dist (${{ github.sha }})"
+          git -C dist-branch push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/dist

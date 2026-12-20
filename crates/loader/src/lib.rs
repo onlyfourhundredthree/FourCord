@@ -76,6 +76,12 @@ pub unsafe extern "system" fn DllMain(
 #[cfg(windows)]
 fn desktop() {
    logging();
+   phoenix_runtime::console::persist(home().join("fourcord.log"), PERSISTED);
+   if gate_only() {
+      // The launcher's `--gate-only`/`--no-runtime`: Discord as shipped.
+      log::warn!("FOURCORD_GATE_ONLY is set: no patches and no plugin runtime this start");
+      return;
+   }
    windows::name_timezone();
    let started = std::time::Instant::now();
    match panic::catch_unwind(AssertUnwindSafe(|| {
@@ -90,6 +96,21 @@ fn desktop() {
    let _ = std::thread::Builder::new()
       .name("fourcord-init".to_owned())
       .spawn(run);
+}
+
+/// Info lines kept in `fourcord.log` besides every warning and error: start-up
+/// (this crate), patch health and safe mode.
+#[cfg(windows)]
+const PERSISTED: &[&str] = &[
+   module_path!(),
+   "phoenix_runtime_desktop::health",
+   "phoenix_runtime_desktop::safe_mode",
+];
+
+/// Whether the launcher asked for Discord without patches or plugins.
+#[cfg(windows)]
+fn gate_only() -> bool {
+   env::var_os("FOURCORD_GATE_ONLY").is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 #[cfg(windows)]

@@ -5,13 +5,17 @@ use std::{
       BTreeMap,
       VecDeque,
    },
+   fs,
+   path::PathBuf,
    sync::{
       Mutex,
+      OnceLock,
       PoisonError,
       atomic::{
          AtomicU32,
          Ordering,
       },
+      mpsc,
    },
 };
 
@@ -122,6 +126,108 @@ pub fn problems() -> u32 {
    PROBLEMS.load(Ordering::Relaxed)
 }
 
+/// How large the log file grows before it moves to `<file>.1`.
+pub const LOG_LIMIT: u64 = 1024 * 1024;
+
+/// Where [`Tee`] also sends lines, once [`persist`] set it up.
+struct Persist {
+   lines:        mpsc::Sender<String>,
+   info_targets: &'static [&'static str],
+}
+
+static PERSIST: OnceLock<Persist> = OnceLock::new();
+
+/// Also appends every later warning and error to `path`, scrubbed like the
+/// kept lines.
+///
+/// Info lines go too when their target starts with one of `info_targets`. A
+/// thread of its own writes them, so logging never waits on the disk. The
+/// file moves to `<path>.1` past [`LOG_LIMIT`].
+pub fn persist(path: PathBuf, info_targets: &'static [&'static str]) {
+   if PERSIST.get().is_some() {
+      return;
+   }
+   let (lines, written) = mpsc::channel::<String>();
+   let spawned = std::thread::Builder::new()
+      .name("fourcord-log".to_owned())
+      .spawn(move || {
+         if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+         }
+         let mut file = LogFile::new(path, LOG_LIMIT);
+         let opened = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+         file.write(&format!("--- {} log opened, unix time {opened} ---\n", clock()));
+         for line in written {
+            file.write(&line);
+         }
+      });
+   if spawned.is_ok() {
+      let _ = PERSIST.set(Persist {
+         lines,
+         info_targets,
+      });
+   }
+}
+
+/// A log file that moves to `<path>.1`, replacing the one before, once the
+/// next line would take it past `limit`.
+struct LogFile {
+   path:  PathBuf,
+   limit: u64,
+   file:  Option<fs::File>,
+   size:  u64,
+}
+
+impl LogFile {
+   fn new(path: PathBuf, limit: u64) -> Self {
+      let size = fs::metadata(&path).map_or(0, |meta| meta.len());
+      Self {
+         path,
+         limit,
+         file: None,
+         size,
+      }
+   }
+
+   /// Appends `line`. Never logs: it runs for every line logged.
+   fn write(&mut self, line: &str) {
+      use std::io::Write as _;
+
+      let len = line.len() as u64;
+      if self.size > 0 && self.size.saturating_add(len) > self.limit {
+         self.rotate();
+      }
+      if self.file.is_none() {
+         self.file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+      }
+      let Some(file) = &mut self.file else {
+         return;
+      };
+      if file.write_all(line.as_bytes()).is_ok() {
+         self.size = self.size.saturating_add(len);
+      } else {
+         // Reopened for the next line.
+         self.file = None;
+      }
+   }
+
+   fn rotate(&mut self) {
+      // Closed first: Windows renames no file that is open without sharing.
+      self.file = None;
+      let mut older = self.path.clone().into_os_string();
+      older.push(".1");
+      let _ = fs::remove_file(&older);
+      let _ = fs::rename(&self.path, &older);
+      self.size = fs::metadata(&self.path).map_or(0, |meta| meta.len());
+   }
+}
+
 /// Logs through `L` and keeps a copy of each line.
 pub struct Tee<L>(pub L);
 
@@ -138,6 +244,19 @@ impl<L: Log> Log for Tee<L> {
          PROBLEMS.fetch_add(1, Ordering::Relaxed);
       }
       let text = scrub(record.args().to_string());
+      let time = clock();
+      if let Some(persist) = PERSIST.get()
+         && (record.level() <= log::Level::Warn
+            || persist
+               .info_targets
+               .iter()
+               .any(|target| record.target().starts_with(target)))
+      {
+         // Unbounded, so it never waits on the writer thread or the disk.
+         let _ = persist
+            .lines
+            .send(format!("{time} {:<5} {text}\n", record.level()));
+      }
       self.0.log(
          &Record::builder()
             .args(format_args!("{text}"))
@@ -150,7 +269,7 @@ impl<L: Log> Log for Tee<L> {
 
       let line = Line {
          level: record.level(),
-         time: clock(),
+         time,
          text,
       };
       {
@@ -253,5 +372,35 @@ mod tests {
 
       redact(Owner::Wasm("translate".to_owned()), []);
       assert_eq!(scrub("xabcx wasm key".to_owned()), "x[redacted]x wasm key");
+   }
+
+   #[test]
+   fn the_log_file_rotates_past_its_limit() {
+      let dir = std::env::temp_dir().join(format!("fourcord-log-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&dir);
+      fs::create_dir_all(&dir).unwrap();
+      let path = dir.join("fourcord.log");
+      let older = dir.join("fourcord.log.1");
+
+      let mut file = LogFile::new(path.clone(), 32);
+      file.write("first line, 20 b..\n");
+      file.write("second line, 20 b.\n");
+      assert_eq!(fs::read_to_string(&older).unwrap(), "first line, 20 b..\n");
+      assert_eq!(fs::read_to_string(&path).unwrap(), "second line, 20 b.\n");
+
+      // Only one older file is kept.
+      file.write("third line, 20 b..\n");
+      assert_eq!(fs::read_to_string(&older).unwrap(), "second line, 20 b.\n");
+      assert_eq!(fs::read_to_string(&path).unwrap(), "third line, 20 b..\n");
+      drop(file);
+
+      // A later start picks up the size it left.
+      let mut file = LogFile::new(path.clone(), 32);
+      file.write("x\n");
+      assert_eq!(fs::read_to_string(&path).unwrap(), "third line, 20 b..\nx\n");
+      file.write("fourth line, 20 b.\n");
+      assert_eq!(fs::read_to_string(&older).unwrap(), "third line, 20 b..\nx\n");
+      drop(file);
+      let _ = fs::remove_dir_all(&dir);
    }
 }

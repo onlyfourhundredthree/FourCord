@@ -268,11 +268,10 @@ fn notify_if_behind(installed: &str) {
    let title = t("Discord Phoenix güncellemesi var");
    let body = format!("v{installed} → v{latest}");
    log::info!("discord latest build: {installed} -> {latest}");
-   phoenix_ui_desktop::notify(title, Some(&body));
    let notice = Notice {
       source: "4Cord".to_owned(),
       title: title.to_owned(),
-      body: Some(body),
+      body: Some(body.clone()),
       accent: Some(WARNING),
       duration: None,
       pressable: false,
@@ -280,8 +279,10 @@ fn notify_if_behind(installed: &str) {
       actions: Vec::new(),
    };
    // Banners can't draw until the overlay hook is in, which a startup check
-   // can beat.
-   let _ = notices::show_when_ready(notice, Duration::from_secs(60));
+   // can beat; the OS notification is only the fallback, not a second copy.
+   if notices::show_when_ready(notice, Duration::from_secs(60)).is_none() {
+      phoenix_ui_desktop::notify(title, Some(&body));
+   }
    if let Some(path) = home_file(NOTIFIED)
       && let Err(err) = std::fs::write(&path, &latest)
    {
@@ -320,18 +321,19 @@ fn warn_if_unsupported_after_update(installed: &str) {
       &[&installed, &failed],
    );
    log::warn!("discord version: {installed} after an update: {failed} patches failed");
-   phoenix_ui_desktop::notify(title, Some(&body));
    let notice = Notice {
       source: "4Cord".to_owned(),
       title: title.to_owned(),
-      body: Some(body),
+      body: Some(body.clone()),
       accent: Some(WARNING),
       duration: None,
       pressable: false,
       picture: None,
       actions: Vec::new(),
    };
-   let _ = notices::show_when_ready(notice, Duration::from_secs(60));
+   if notices::show_when_ready(notice, Duration::from_secs(60)).is_none() {
+      phoenix_ui_desktop::notify(title, Some(&body));
+   }
 }
 
 /// Orders dotted versions part by part, `None` when either is not one.

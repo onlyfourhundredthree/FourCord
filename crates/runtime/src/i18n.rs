@@ -186,6 +186,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Arama Boşta Kalmayı Kapat", "DisableCallIdle"),
    ("Görsel Kalitesini Düzelt", "FixImagesQuality"),
    ("Oyun Etkinliği Düğmesi", "GameActivityToggle"),
+   ("Aynı Kanalda Kal", "KeepCurrentChannel"),
    ("Henüz yüklenmedi, açınca indirilir", "Not installed yet, downloaded when switched on"),
    ("Gönder", "Submit"),
    ("Sil", "Delete"),

@@ -290,7 +290,10 @@ type Offered = HashMap<(String, String, String), String>;
 const MOST_OFFERED: usize = 4096;
 type Suggested = HashMap<(String, String), (String, Vec<Suggestion>)>;
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> crate::health::Outcome {
    let located = crate::located::BUILTIN_TABLE.get(ix).and_then(|table| {
       Ok((
          table,
@@ -304,6 +307,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    });
    let off = |why: &dyn std::fmt::Display| {
       log::warn!("built-in commands: {why}, so plugin commands are not listed");
+      crate::health::Outcome::Failed(why.to_string())
    };
    let (table, code, submit, run, lookup, analytics) = match located {
       Ok(located) => located,
@@ -352,6 +356,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
    // SAFETY: as above.
    let (choices, sections) = unsafe { hook_lists(image, choices, sections) };
+   let missing = [
+      (choices.is_none(), "no suggestions"),
+      (layout.is_none(), "no option bounds or channel types"),
+      (sections.is_none(), "listed as Built-In"),
+   ]
+   .into_iter()
+   .filter(|&(missing, _)| missing)
+   .map(|(_, what)| what.to_owned())
+   .collect::<Vec<_>>();
    log::info!(
       "built-in commands: listed from {:#x}, run at {:#x}, {} suggestions, {} section",
       code.collect.func,
@@ -372,6 +385,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       ok_tag,
       shrug: format!("-{kind}"),
    });
+   crate::health::Outcome::degraded_by(&missing)
 }
 
 /// Why the located layouts don't hold together: every field written or read

@@ -133,8 +133,6 @@ mod windows {
       "fourcord-windows-x86_64.exe"
    };
    const SITE: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/FourCord/dist";
-   /// The released launchers.
-   const RELEASES: &str = "https://github.com/onlyfourhundredthree/FourCord/releases/latest/download";
    const LOADER_ASSET: &str = if cfg!(target_arch = "aarch64") {
       "phoenix-windows-aarch64.dll"
    } else {
@@ -1893,6 +1891,9 @@ mod windows {
          no_runtime,
       );
       clear_boot_fallback(&local, &app);
+      // An uninstall that couldn't remove `home` left its marker, which would
+      // keep this Discord's startup and link watchers off.
+      let _ = fs::remove_file(home.join(UNINSTALL_MARKER));
       launch(&exe, &app, &dll, &args).context(tr(
          "4Cord, Discord'u başlatamadı. Bir antivirüs engellediyse 4Cord'a izin verip \
           tekrar açın.",
@@ -1905,12 +1906,74 @@ mod windows {
    /// and restores `distribution = "phoenix"` in `launcher_settings.toml` so
    /// restarting Discord via FourCord never triggers Phoenix's automatic
    /// fallback to the Electron client.
+   ///
+   /// Once 4Cord's own starts have failed [`FALLBACK_STREAK`] times in a row
+   /// (`unclean-starts` in its home, which the runtime counts), Phoenix's
+   /// fallback is left alone: it is how a broken build gets the user back in.
    fn clear_boot_fallback(local: &Path, app: &Path) {
-      let _ = fs::remove_file(crate::discord::data_dir(local, app).join("boot-state"));
+      let data = crate::discord::data_dir(local, app);
+      if unclean_starts(&data.join("fourcord")) >= FALLBACK_STREAK {
+         return;
+      }
+      let _ = fs::remove_file(data.join("boot-state"));
       if let Some(root) = crate::channel::root(app) {
          let _ = fs::remove_file(root.join("install-state").join("handoff.toml"));
-         let _ = fs::write(root.join("launcher_settings.toml"), "distribution = \"phoenix\"");
+         let file = root.join("launcher_settings.toml");
+         let text = fs::read_to_string(&file).unwrap_or_default();
+         let set = with_phoenix_distribution(&text);
+         if set != text {
+            let _ = fs::write(&file, set);
+         }
       }
+   }
+
+   /// Unfinished 4Cord starts in a row after which Phoenix's own boot
+   /// fallback is kept.
+   const FALLBACK_STREAK: u32 = 2;
+
+   /// The unfinished-start streak the runtime keeps in 4Cord's `home`;
+   /// none recorded is 0.
+   fn unclean_starts(home: &Path) -> u32 {
+      fs::read_to_string(home.join("unclean-starts"))
+         .ok()
+         .and_then(|text| text.trim().parse().ok())
+         .unwrap_or(0)
+   }
+
+   /// `launcher_settings.toml`'s `text` with its top-level `distribution` set
+   /// to `"phoenix"`, every other line kept.
+   fn with_phoenix_distribution(text: &str) -> String {
+      const LINE: &str = "distribution = \"phoenix\"";
+      let mut lines = Vec::new();
+      let mut set = false;
+      let mut top = true;
+      for line in text.lines() {
+         let trimmed = line.trim_start();
+         if trimmed.starts_with('[') {
+            if !set {
+               lines.push(LINE);
+               set = true;
+            }
+            top = false;
+         }
+         let is_key = trimmed
+            .strip_prefix("distribution")
+            .is_some_and(|rest| rest.trim_start().starts_with('='));
+         if top && is_key {
+            if !set {
+               lines.push(LINE);
+               set = true;
+            }
+            continue;
+         }
+         lines.push(line);
+      }
+      if !set {
+         lines.push(LINE);
+      }
+      let mut out = lines.join("\n");
+      out.push('\n');
+      out
    }
 
    /// `--install-discord`: installs the build the user picks in place of the
@@ -2220,6 +2283,10 @@ mod windows {
    /// and a Discord build in `app` the newest loader no longer runs on gets
    /// the one the site keeps for it. One older than the channel's pin keeps
    /// a loader that downloads that pin until it is staged.
+   #[expect(
+      clippy::too_many_lines,
+      reason = "the launcher's update steps, each in order"
+   )]
    fn install(
       local: &Path,
       home: &Path,
@@ -2274,7 +2341,11 @@ mod windows {
       let dll = home.join("FourCord.dll");
       let auto = auto_update(local, app);
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
-      let switching = Channel::of_version(installed.trim()) != channel;
+      let switching = switching(
+         fs::read_to_string(home.join(INSTALLED_CHANNEL)).ok().as_deref(),
+         installed.trim(),
+         channel,
+      );
       // A missing DLL is always downloaded, whatever the setting says.
       if keeps_dll(dll.is_file(), auto, switching, repair) {
          return Ok(Some(dll));
@@ -2293,7 +2364,7 @@ mod windows {
          if auto
             && !self_updated
             && let Some(expected) = listed_crc(&manifest, LAUNCHER_ASSET)
-            && self_update(&site, &launcher, expected).unwrap_or(false)
+            && self_update(&site, home, &launcher, expected).unwrap_or(false)
          {
             return Ok(false);
          }
@@ -2334,7 +2405,11 @@ mod windows {
                   ))?,
             }
          };
-         update(&source, home, &dll).map(|()| true)
+         update(&source, home, &dll)?;
+         // Also when `update` found this version already in place: the next
+         // start then knows the loader is this channel's and stops switching.
+         let _ = fs::write(home.join(INSTALLED_CHANNEL), channel.name());
+         Ok(true)
       });
       match updated {
          Ok(false) => Ok(None),
@@ -2357,6 +2432,23 @@ mod windows {
    /// again.
    const fn keeps_dll(exists: bool, auto: bool, switching: bool, repair: bool) -> bool {
       exists && !auto && !switching && !repair
+   }
+
+   /// Beside `version.txt`: the channel the installed loader was fetched
+   /// from. `launcher.conf` names the channel the user wants; the two differ
+   /// only after the user switched, and the loader's version can't tell, since
+   /// every channel may serve the same build.
+   const INSTALLED_CHANNEL: &str = "channel.txt";
+
+   /// Whether this start switches to `channel`: the loader in place came from
+   /// another one. `recorded` is [`INSTALLED_CHANNEL`]'s text; installs from
+   /// before it existed fall back to the `-pre.` mark in `installed`, the
+   /// loader's version, which keeps a stable install as it was.
+   fn switching(recorded: Option<&str>, installed: &str, channel: Channel) -> bool {
+      recorded
+         .and_then(Channel::parse)
+         .unwrap_or_else(|| Channel::of_version(installed))
+         != channel
    }
 
    /// The Discord build `site`'s newest loader is released with, when
@@ -2384,38 +2476,83 @@ mod windows {
 
    /// Replaces `launcher` with the site's when its CRC-32 is not `expected`,
    /// and starts the new one with this one's arguments. True once it runs.
-   fn self_update(site: &str, launcher: &Path, expected: u32) -> misstep::Result<bool> {
+   /// Discord waits on this, so a failure is remembered in `home`
+   /// ([`LAUNCHER_FAILED`]) and the same launcher isn't tried again for
+   /// [`LAUNCHER_RETRY`].
+   fn self_update(site: &str, home: &Path, launcher: &Path, expected: u32) -> misstep::Result<bool> {
       if crc32fast::hash(&fs::read(launcher)?) == expected {
+         let _ = fs::remove_file(home.join(LAUNCHER_FAILED));
+         return Ok(false);
+      }
+      let failed = home.join(LAUNCHER_FAILED);
+      let now = unix_now();
+      if fs::read_to_string(&failed).is_ok_and(|record| backs_off(&record, expected, now)) {
          return Ok(false);
       }
       let fresh = launcher.with_file_name(format!("FourCord.exe.{}.new", std::process::id()));
-      // A local test site serves its own launcher.
-      let url = if site == SITE {
-         format!("{RELEASES}/{LAUNCHER_ASSET}")
-      } else {
-         format!("{site}/plugins/{LAUNCHER_ASSET}")
+      // From the same `dist` path whose `version.json` listed `expected`: the
+      // latest GitHub release is published separately and can lag or lead it.
+      let url = format!("{site}/plugins/{LAUNCHER_ASSET}");
+      let fetch = |url: &str| -> misstep::Result<bool> {
+         crate::http::download(url, &fresh, LAUNCHER_TIMEOUT)?;
+         Ok(is_launcher(&fs::read(&fresh)?, expected))
       };
-      let installed = crate::http::download(&url, &fresh, Duration::from_secs(60)).and_then(|()| {
-         if !is_launcher(&fs::read(&fresh)?, expected) {
-            misstep::bail!(
-               "{}",
-               tr(
-                  "indirilen FourCord.exe, version.json'un listelediğiyle eşleşmiyor",
-                  "the downloaded FourCord.exe doesn't match the one version.json lists",
-               )
-            );
-         }
-         Ok(replace(launcher, &fresh)?)
-      });
+      // Right after a release the CDN can still hand out the old launcher for
+      // up to five minutes; one request past its cache settles it.
+      let installed = fetch(&url)
+         .and_then(|ok| if ok { Ok(true) } else { fetch(&fresh_url(&url)) })
+         .and_then(|ok| {
+            if !ok {
+               misstep::bail!(
+                  "{}",
+                  tr(
+                     "indirilen FourCord.exe, version.json'un listelediğiyle eşleşmiyor",
+                     "the downloaded FourCord.exe doesn't match the one version.json lists",
+                  )
+               );
+            }
+            Ok(replace(launcher, &fresh)?)
+         });
       if installed.is_err() {
          let _ = fs::remove_file(&fresh);
+         let _ = fs::write(&failed, format!("{expected} {now}\n"));
       }
       installed?;
+      let _ = fs::remove_file(&failed);
       Command::new(launcher)
          .args(env::args_os().skip(1))
          .env(SELF_UPDATED, "1")
          .spawn()?;
       Ok(true)
+   }
+
+   /// In `home`: `<crc> <unix seconds>` of the last launcher that failed to
+   /// download or verify.
+   const LAUNCHER_FAILED: &str = "launcher-update.failed";
+   /// How long a failed launcher isn't tried again. Another CRC-32 (the next
+   /// release) is tried at once.
+   const LAUNCHER_RETRY: Duration = Duration::from_hours(6);
+   /// Per request; the loader, which Discord needs, gets the full minute.
+   const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(30);
+
+   fn unix_now() -> u64 {
+      std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+         .map_or(0, |time| time.as_secs())
+   }
+
+   /// Whether [`LAUNCHER_FAILED`]'s `record` says launcher `expected` failed
+   /// less than [`LAUNCHER_RETRY`] before `now`. A clock set back counts as
+   /// expired, so it never blocks updates for good.
+   fn backs_off(record: &str, expected: u32, now: u64) -> bool {
+      let mut fields = record.split_whitespace();
+      let (Some(crc), Some(at)) = (fields.next(), fields.next()) else {
+         return false;
+      };
+      crc.parse() == Ok(expected)
+         && at
+            .parse::<u64>()
+            .is_ok_and(|at| at <= now && now - at < LAUNCHER_RETRY.as_secs())
    }
 
    /// Whether `bytes` are a PE image with CRC-32 `expected`.
@@ -2640,6 +2777,56 @@ mod windows {
       fs::remove_dir_all(home)
    }
 
+   /// Left in `home` while uninstalling; `ui-desktop`'s registry watchers stop
+   /// when they see it (`windows.rs`, same name).
+   const UNINSTALL_MARKER: &str = "uninstalling";
+
+   /// Asks to close every Discord in `installs` that has 4Cord loaded, and
+   /// closes the ones the user agrees to: `false` when one is running and the
+   /// user would rather keep it, which cancels the uninstall.
+   fn close_fourcord_discords(installs: &[PathBuf]) -> bool {
+      let dll = OsStr::new("FourCord.dll");
+      let mut injected = Vec::new();
+      for app in installs {
+         let Some(exe) = crate::discord::client(app) else {
+            continue;
+         };
+         let open = running(&exe);
+         if open.iter().any(|&(_, pid)| has_module(pid, dll)) {
+            injected.extend(open);
+         } else {
+            for (process, _) in open {
+               // SAFETY: opened by `running`, closed once.
+               unsafe { CloseHandle(process) };
+            }
+         }
+      }
+      if injected.is_empty() {
+         return true;
+      }
+      let close = ask(tr(
+         "Discord şu anda 4Cord ile çalışıyor ve kaldırmadan önce kapatılması gerekiyor.\n\n\
+          Discord kapatılıp 4Cord kaldırılsın mı? Mevcut sesli görüşme sonlanacaktır.",
+         "Discord is running with 4Cord right now and has to be closed before uninstalling.\n\n\
+          Close Discord and remove 4Cord? A voice call in progress will end.",
+      ));
+      for &(process, _) in &injected {
+         if close {
+            // SAFETY: opened with TERMINATE by `running`.
+            unsafe { TerminateProcess(process, 0) };
+         }
+      }
+      for (process, _) in injected {
+         if close {
+            // SAFETY: opened with SYNCHRONIZE by `running`.
+            unsafe { WaitForSingleObject(process, 5000) };
+         }
+         // SAFETY: opened by `running`, closed once.
+         unsafe { CloseHandle(process) };
+      }
+      close
+   }
+
    /// Removes the shortcuts and `home`. Files a running Discord or launcher
    /// still holds stay until they exit, and the user is told so. Discord's
    /// shortcuts go back to the install `asked` names, else the saved one,
@@ -2653,8 +2840,17 @@ mod windows {
          .unwrap_or_else(|| default_app(local));
       // Every routed shortcut goes back to its own channel, not all to `app`.
       let installs = crate::discord::installs(local);
-      let _ = crate::shortcuts::sync(&app, &home.join("FourCord.exe"), true, &installs);
-      crate::startup::restore(&app, &home.join("FourCord.exe"), &installs);
+      if !close_fourcord_discords(&installs) {
+         return;
+      }
+      // Before anything is given back: the startup and link watchers in a
+      // Discord that still runs FourCord stop at this, instead of taking the
+      // restored entries over again.
+      let _ = fs::write(home.join(UNINSTALL_MARKER), b"");
+      let launcher = home.join("FourCord.exe");
+      let _ = crate::shortcuts::sync(&app, &launcher, true, &installs);
+      crate::startup::restore(&app, &launcher, &installs);
+      crate::startup::restore_links(&app, &launcher);
       // SAFETY: both strings are NUL-terminated and outlive the call. A
       // value that isn't there is not an error worth reporting.
       unsafe {
@@ -2693,6 +2889,35 @@ mod windows {
             super::append_quoted(&mut command, arg.as_ref());
             assert_eq!(String::from_utf16(&command).unwrap(), quoted);
          }
+      }
+
+      #[test]
+      fn sets_only_the_distribution_key() {
+         let set = super::with_phoenix_distribution;
+         assert_eq!(set(""), "distribution = \"phoenix\"\n");
+         assert_eq!(
+            set("a = 1\ndistribution = \"electron\"\nb = 2"),
+            "a = 1\ndistribution = \"phoenix\"\nb = 2\n"
+         );
+         assert_eq!(
+            set("a = 1\n[t]\ndistribution = \"x\""),
+            "a = 1\ndistribution = \"phoenix\"\n[t]\ndistribution = \"x\"\n"
+         );
+         let already = "distribution = \"phoenix\"\nkeep = true\n";
+         assert_eq!(set(already), already);
+      }
+
+      #[test]
+      fn reads_the_unclean_start_streak() {
+         let home = std::env::temp_dir().join(format!("fourcord-streak-{}", std::process::id()));
+         let _ = std::fs::remove_dir_all(&home);
+         assert_eq!(super::unclean_starts(&home), 0);
+         std::fs::create_dir_all(&home).unwrap();
+         std::fs::write(home.join("unclean-starts"), "2\n").unwrap();
+         assert!(super::unclean_starts(&home) >= super::FALLBACK_STREAK);
+         std::fs::write(home.join("unclean-starts"), "junk").unwrap();
+         assert_eq!(super::unclean_starts(&home), 0);
+         std::fs::remove_dir_all(home).unwrap();
       }
 
       #[test]
@@ -2817,6 +3042,71 @@ mod windows {
          assert!(!keeps_dll(true, false, false, true));
          assert!(!keeps_dll(false, false, false, false));
          assert!(!keeps_dll(true, true, false, false));
+      }
+
+      /// The prerelease channel served stable's build (no `-pre.`), so every
+      /// start counted as a switch: it fetched the manifest and replaced the
+      /// loader with updates off.
+      #[test]
+      fn honours_updates_off_on_every_channel() {
+         use super::{
+            Channel,
+            keeps_dll,
+            switching,
+         };
+         const BUILD: &str = "2026.12.07.1200-abc1234";
+         for channel in [Channel::Stable, Channel::Prerelease] {
+            let recorded = Some(channel.name());
+            assert!(!switching(recorded, BUILD, channel), "{channel:?}");
+            assert!(keeps_dll(true, false, switching(recorded, BUILD, channel), false));
+         }
+         // `channel.txt` wins over the version, also with a trailing newline.
+         assert!(!switching(
+            Some("prerelease\n"),
+            "2026.12.07.1200-abc1234",
+            Channel::Prerelease
+         ));
+         assert!(!switching(Some("stable"), "2026.12.07.1200-abc1234-pre.3", Channel::Stable));
+      }
+
+      #[test]
+      fn switches_only_when_the_saved_channel_changed() {
+         use super::{
+            Channel,
+            keeps_dll,
+            switching,
+         };
+         const BUILD: &str = "2026.12.07.1200-abc1234";
+         // The user switched since the last install: fetched with updates off.
+         assert!(switching(Some("stable"), BUILD, Channel::Prerelease));
+         assert!(switching(Some("prerelease"), BUILD, Channel::Stable));
+         assert!(!keeps_dll(true, false, true, false));
+         // Installs from before `channel.txt`: a stable one stays as it was,
+         // and a prerelease one fetches once, which then records its channel.
+         assert!(!switching(None, BUILD, Channel::Stable));
+         assert!(switching(None, BUILD, Channel::Prerelease));
+         assert!(!switching(None, "2026.12.07.1200-abc1234-pre.3", Channel::Prerelease));
+         // An unreadable record falls back the same way.
+         assert!(!switching(Some("beta"), BUILD, Channel::Stable));
+      }
+
+      #[test]
+      fn backs_off_a_failed_launcher_download() {
+         use super::{
+            LAUNCHER_RETRY,
+            backs_off,
+         };
+         let now = 1_800_000_000;
+         let retry = LAUNCHER_RETRY.as_secs();
+         assert!(backs_off(&format!("42 {now}\n"), 42, now));
+         assert!(backs_off(&format!("42 {}", now - retry + 1), 42, now));
+         // Expired, another release, a clock set back, or a broken record.
+         assert!(!backs_off(&format!("42 {}", now - retry), 42, now));
+         assert!(!backs_off(&format!("42 {now}"), 43, now));
+         assert!(!backs_off(&format!("42 {}", now + 60), 42, now));
+         assert!(!backs_off("", 42, now));
+         assert!(!backs_off("42", 42, now));
+         assert!(!backs_off("x y", 42, now));
       }
 
       #[test]

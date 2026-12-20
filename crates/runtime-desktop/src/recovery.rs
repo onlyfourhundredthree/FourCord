@@ -72,12 +72,29 @@ fn run() {
       );
       return;
    }
+   // One question per Discord build and FourCord version, not one per start.
+   let key = answered_key();
+   let home = phoenix_runtime::state().map(|state| state.home.clone());
+   if let (Some(home), Some(key)) = (&home, &key)
+      && is_answered(home, key)
+   {
+      log::info!("recovery: already answered for {key}");
+      return;
+   }
+   let remember = || {
+      if let (Some(home), Some(key)) = (&home, &key)
+         && let Err(err) = record_answered(home, key)
+      {
+         log::info!("recovery: {ANSWERED}: {err}");
+      }
+   };
    let asked = format!(
       "4Cord {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
        updated before 4Cord did. Check for a 4Cord update and install it now?"
    );
    if !confirm(TITLE, &asked) {
       log::info!("recovery: update declined");
+      remember();
       return;
    }
    let update = match update::check_blocking() {
@@ -94,12 +111,14 @@ fn run() {
    };
    let Some((version, update)) = update.and_then(|update| Some((update.loader.clone()?, update)))
    else {
+      remember();
       alert(
          TITLE,
          &format!(
             "4Cord {VERSION} is already the latest release. Discord likely updated before a \
-             4Cord build for it shipped.\n\nUntil one does, start 4Cord in access-gate-only \
-             mode (--gate-only) to use Discord without plugins, or wait for an update."
+             4Cord build for it shipped.\n\nUntil one does, start Discord with 4Cord's patches \
+             off (--gate-only), or wait for an update. This is not asked again for this \
+             Discord build and 4Cord version."
          ),
       );
       return;
@@ -132,6 +151,29 @@ fn run() {
          ),
       );
    }
+}
+
+/// In FourCord's home, the (Discord build, FourCord version) pairs the update
+/// question was answered for, one per line.
+const ANSWERED: &str = "recovery-prompt.answered";
+
+fn answered_key() -> Option<String> {
+   crate::discord_version::installed().map(|build| format!("{build} {VERSION}"))
+}
+
+fn is_answered(home: &Path, key: &str) -> bool {
+   std::fs::read_to_string(home.join(ANSWERED))
+      .is_ok_and(|text| text.lines().any(|line| line == key))
+}
+
+fn record_answered(home: &Path, key: &str) -> std::io::Result<()> {
+   use std::io::Write as _;
+
+   let mut file = std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(home.join(ANSWERED))?;
+   writeln!(file, "{key}")
 }
 
 /// Spawns the launcher to start Discord again once this process exits, then
@@ -227,7 +269,9 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
    if crc32fast::hash(&have) == expected {
       return Ok(false);
    }
-   let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
+   // From the channel's `dist` path, which lists `expected`: the latest
+   // GitHub release can lag or lead it, and its launcher then never matches.
+   let bytes = update::download_verified(LAUNCHER, b"MZ", expected)?;
    swap(launcher, &bytes)?;
    // Held only when a launcher still runs; its next start removes it then.
    let _ = std::fs::remove_file(launcher.with_file_name("fourcord.exe.old"));
@@ -457,6 +501,22 @@ fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn answer_is_remembered_per_build_and_version() {
+      let home = std::env::temp_dir().join(format!("fourcord-recovery-{}", std::process::id()));
+      std::fs::create_dir_all(&home).unwrap();
+      let _ = std::fs::remove_file(home.join(super::ANSWERED));
+      assert!(!super::is_answered(&home, "1.0 0.5"));
+      super::record_answered(&home, "1.0 0.5").unwrap();
+      assert!(super::is_answered(&home, "1.0 0.5"));
+      assert!(!super::is_answered(&home, "1.1 0.5"));
+      assert!(!super::is_answered(&home, "1.0 0.6"));
+      super::record_answered(&home, "1.1 0.5").unwrap();
+      assert!(super::is_answered(&home, "1.0 0.5"));
+      assert!(super::is_answered(&home, "1.1 0.5"));
+      let _ = std::fs::remove_dir_all(&home);
+   }
+
    #[test]
    fn reads_values_from_generated_launchers() {
       let linux = "#!/bin/sh\nhome='/home/a/.local/share/fourcord'\nsite='https://assets.fourcord.tools'\n\

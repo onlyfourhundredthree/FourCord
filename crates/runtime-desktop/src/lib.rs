@@ -461,14 +461,23 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    use health::{
       critical,
       feature,
+      guard,
       require,
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   // Before any hook, so a hook that crashes Discord counts as a bad session.
+   if let Some(why) = safe_mode::boot(home) {
+      health::skip_features(why);
+   }
+   // Patches outside `feature` that only features need.
+   let features_on = health::skipping().is_none();
    let image = phoenix_runtime::target()?;
-   located::load(&image, home);
+   let _ = guard("locators: load", || located::load(&image, home));
    let ix = located::LazyIndex::new(&image);
-   located::prefetch(&ix);
+   if features_on {
+      let _ = guard("locators: prefetch", || located::prefetch(&ix));
+   }
    #[cfg(target_os = "macos")]
    if !X86_CODE {
       feature("webview_pages", || keep_pages_over_frame(&image, &ix));
@@ -482,7 +491,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          "launcher.conf exists but cannot be read, leaving build expiry as shipped"
       ),
    }
-   settings::install(&image, &ix);
+   let _ = guard("settings", || settings::install(&image, &ix));
    critical(
       "gpui",
       require(gpui::located(), "GPUI builders did not decode"),
@@ -498,18 +507,18 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("restart", || restart::install(&image));
    feature("staff", || staff::prepare(&ix));
    #[cfg(windows)]
-   modal::install_redraw(&ix);
+   let _ = guard("modal redraw", || modal::install_redraw(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("targeted_redraw", || redraw::install(&image, &ix));
-   modal::install(&image, &ix);
+   let _ = guard("modal", || modal::install(&image, &ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("gpui_shortcuts", || gpui_shortcuts::install(&image, &ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("ctrl_enter", || ctrl_enter::install(&image, &ix));
    feature("modal_dismiss", || modal::install_dismiss(&ix));
-   if X86_CODE {
-      selectable::install(&ix);
-      edge_scroll::install(&ix);
+   if X86_CODE && features_on {
+      let _ = guard("selectable", || selectable::install(&ix));
+      let _ = guard("edge_scroll", || edge_scroll::install(&ix));
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
@@ -523,7 +532,14 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("mark_read", || read_state::install(&ix));
    feature("builtin_commands", || builtins::install(&image, &ix));
-   let header = X86_CODE.then(|| headers::locate(&image, &ix));
+   // Skipped with `headers` below when feature patches are off.
+   let header = X86_CODE.then(|| {
+      if features_on {
+         guard("headers", || headers::locate(&image, &ix)).unwrap_or_else(Err)
+      } else {
+         Err(String::new())
+      }
+   });
    feature("accessories", || accessories::install(&image, &ix));
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
@@ -547,8 +563,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
-   if X86_CODE {
-      views::install(&ix);
+   if X86_CODE && features_on {
+      let _ = guard("views", || views::install(&ix));
    }
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
@@ -609,25 +625,47 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("ready", || ready::install(&image, &ix));
       #[cfg(arm64_desktop)]
       feature("direct_calls", || route_direct_calls(&image));
-      discord::install(&image, &ix);
+      let _ = guard("discord", || once("discord", || discord::install(&image, &ix)));
       critical(
          "discord",
          require(discord::hooked(), "the HTTP transport is not hooked"),
       );
-      feature("gateway_send", || gateway_send::install(&image, &ix));
-      feature("dispatch_observers", || observers::install(&image, &ix));
+      feature("gateway_send", || {
+         once("gateway_send", || gateway_send::install(&image, &ix));
+      });
+      feature("dispatch_observers", || {
+         once("dispatch_observers", || observers::install(&image, &ix));
+      });
       feature("optimistic_delete", || {
          accessories::install_optimistic_delete(&image, &ix);
       });
       feature("pending_delete", || pending_delete::install(&image, &ix));
    }
    feature("message", || message::install(&ix));
-   health::log_summary();
-   located::save();
+   let _ = guard("patch health", health::log_summary);
+   let _ = guard("locators: save", located::save);
    // The indexes are tens of MB and nothing reads them after startup.
    drop(ix);
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
    Ok(())
+}
+
+/// Hooks [`once`] ran, so [`start`]'s fallback never hooks what [`prepare`]
+/// already did.
+static INSTALLED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Runs `install` unless a call for `name` already did. Counted before it
+/// runs, so one that panicked halfway is not run again either.
+fn once(name: &'static str, install: impl FnOnce()) {
+   {
+      let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+      if installed.contains(&name) {
+         log::info!("desktop: {name} is already hooked");
+         return;
+      }
+      installed.push(name);
+   }
+   install();
 }
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
@@ -650,9 +688,11 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       let image = phoenix_runtime::target()?;
       let registry = phoenix_runtime::hook(&image)?;
       let ix = located::LazyIndex::new(&image);
-      discord::install(&image, &ix);
-      gateway_send::install(&image, &ix);
-      observers::install(&image, &ix);
+      once("discord", || discord::install(&image, &ix));
+      if health::skipping().is_none() {
+         once("gateway_send", || gateway_send::install(&image, &ix));
+         once("dispatch_observers", || observers::install(&image, &ix));
+      }
       phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled)
    })();
    // Without a runtime `started` never runs, so the offer to update is made
