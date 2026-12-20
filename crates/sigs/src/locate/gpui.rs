@@ -65,6 +65,12 @@ pub struct Gpui {
    pub text_block:       usize,
    pub switch_new:       usize,
    pub switch_into_div:  usize,
+   /// Whether `switch_into_div` takes a pointer after the switch, to an
+   /// `Option<SharedString>` of 24 bytes it copies into the switch. Builds
+   /// since 2.0.101966 read it before they write the register, so calling it
+   /// with two arguments crashes on them.
+   #[serde(default)]
+   pub switch_into_div_text: bool,
    pub button_new:       usize,
    pub action_row:       usize,
    pub alloc_or_oom:     usize,
@@ -455,6 +461,16 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
    Abi::sret(&[Ptr, Ptr]).check(ix, "text block", text_block)?;
    Abi::sret(&[Ptr, Scalar, Scalar]).check(ix, "Switch::new", switch_new)?;
    Abi::sret(&[Ptr]).check(ix, "Switch into Div", switch_into_div)?;
+   // The register after the return slot and the switch: `r8` on x86-64.
+   let switch_into_div_text = match ix.isa.slot_arg(1) {
+      Some(reg) => super::image::reads_before_writing(
+         ix.isa,
+         Some(ix.image),
+         &ix.func(switch_into_div)?.flat_steps(),
+         reg,
+      ),
+      None => false,
+   };
    Abi::sret(&[Ptr, Scalar, Ptr]).check(ix, "Button::new", button_new)?;
    Abi::sret(&[Ptr, Ptr, Ptr]).check(ix, "action row", action_row)?;
    Abi::plain(&[Scalar, Scalar]).check(ix, "alloc_or_oom", alloc_or_oom)?;
@@ -479,6 +495,7 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
       text_block,
       switch_new,
       switch_into_div,
+      switch_into_div_text,
       button_new,
       action_row,
       alloc_or_oom,

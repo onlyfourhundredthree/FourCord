@@ -394,6 +394,20 @@ fn account() -> Option<(u64, String, Option<String>)> {
    Some((id, name, avatar))
 }
 
+/// The signed-in account's id, as last read off the UI thread (in
+/// [`refresh_reviews`] or [`submit`]). The Plugins tab asks this instead of
+/// reading Discord's store while it draws.
+static SIGNED_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The signed-in Discord account's id, once a background read has seen it.
+#[must_use]
+pub fn signed_in() -> Option<u64> {
+   match SIGNED_IN.load(std::sync::atomic::Ordering::Relaxed) {
+      0 => None,
+      id => Some(id),
+   }
+}
+
 #[derive(serde::Deserialize)]
 struct Answer {
    ok:       bool,
@@ -435,6 +449,7 @@ pub fn submit(id: &str) -> Result<String, String> {
    let source = format!("{}\n{}", info.header(), body(&code));
    let (user, username, avatar) = account()
       .ok_or(t("Discord hesabın okunamadı, Discord'a giriş yaptığından emin ol"))?;
+   SIGNED_IN.store(user, std::sync::atomic::Ordering::Relaxed);
    let body = serde_json::json!({
       "id": id,
       "source": source,
@@ -467,13 +482,15 @@ pub fn refresh_reviews_if_stale(max_age: std::time::Duration) {
    }
 }
 
-/// Reads the review state of the account's sent drafts in the background.
+/// Reads the review state of the account's sent drafts in the background. The
+/// account is read there too, never while Discord's UI thread draws.
 pub fn refresh_reviews() {
-   let Some(user) = crate::account::current_user() else {
-      return;
-   };
    *lock(&ASKED) = Some(std::time::Instant::now());
-   std::thread::spawn(move || {
+   std::thread::spawn(|| {
+      let Some(user) = crate::account::current_user() else {
+         return;
+      };
+      SIGNED_IN.store(user, std::sync::atomic::Ordering::Relaxed);
       #[derive(serde::Deserialize)]
       struct Mine {
          #[serde(default)]

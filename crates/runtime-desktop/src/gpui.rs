@@ -464,6 +464,17 @@ type TextBlockFn =
    unsafe extern "C" fn(*mut RawDiv, *const SharedString, *const SharedString) -> *mut RawDiv;
 type SwitchNewFn = unsafe extern "C" fn(*mut RawSwitch, *const u8, usize, u8) -> *mut RawSwitch;
 type SwitchIntoDivFn = unsafe extern "C" fn(*mut RawDiv, *mut RawSwitch) -> *mut RawDiv;
+/// `switch_into_div(out, switch, text)` on builds that also take the switch's
+/// trailing text, a pointer to an `Option<SharedString>` of 24 bytes.
+type SwitchIntoDivTextFn = unsafe extern "C" fn(*mut RawDiv, *mut RawSwitch, *const u8) -> *mut RawDiv;
+
+/// How the build turns a `Switch` into its `Div`. Builds since 2.0.101966
+/// read a third argument, and calling them with two crashes Discord.
+#[derive(Clone, Copy)]
+enum SwitchIntoDiv {
+   Plain(SwitchIntoDivFn),
+   WithText(SwitchIntoDivTextFn),
+}
 type ButtonNewFn =
    unsafe extern "C" fn(*mut RawButton, *const u8, usize, *const SharedString) -> *mut RawButton;
 type ActionRowFn = unsafe extern "C" fn(
@@ -493,7 +504,7 @@ struct GpuiSymbols {
    str_into_any:     Option<StrIntoAnyFn>,
    text_block:       TextBlockFn,
    switch_new:       SwitchNewFn,
-   switch_into_div:  SwitchIntoDivFn,
+   switch_into_div:  SwitchIntoDiv,
    button_new:       ButtonNewFn,
    action_row:       ActionRowFn,
    alloc_or_oom:     AllocOrOomFn,
@@ -960,6 +971,7 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
          text_block,
          switch_new,
          switch_into_div,
+         switch_into_div_text,
          button_new,
          action_row,
          alloc_or_oom,
@@ -994,7 +1006,11 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
             .map(|addr| std::mem::transmute::<usize, StrIntoAnyFn>(addr)),
          text_block:       std::mem::transmute::<usize, TextBlockFn>(text_block),
          switch_new:       std::mem::transmute::<usize, SwitchNewFn>(switch_new),
-         switch_into_div:  std::mem::transmute::<usize, SwitchIntoDivFn>(switch_into_div),
+         switch_into_div:  if switch_into_div_text {
+            SwitchIntoDiv::WithText(std::mem::transmute::<usize, SwitchIntoDivTextFn>(switch_into_div))
+         } else {
+            SwitchIntoDiv::Plain(std::mem::transmute::<usize, SwitchIntoDivFn>(switch_into_div))
+         },
          button_new:       std::mem::transmute::<usize, ButtonNewFn>(button_new),
          action_row:       std::mem::transmute::<usize, ActionRowFn>(action_row),
          alloc_or_oom:     std::mem::transmute::<usize, AllocOrOomFn>(alloc_or_oom),
@@ -1838,8 +1854,22 @@ fn new_switch(
    sw.put(at.on_change + 8, vtbl);
 
    let mut out = RawDiv::zeroed();
-   // SAFETY: moves the `Switch` into its `Div`.
-   unsafe { (sym.switch_into_div)(&raw mut out, &raw mut sw) };
+   match sym.switch_into_div {
+      // SAFETY: moves the `Switch` into its `Div`.
+      SwitchIntoDiv::Plain(into_div) => unsafe {
+         into_div(&raw mut out, &raw mut sw);
+      },
+      // SAFETY: moves the `Switch` into its `Div` with the text it takes. It
+      // is `None`, whose tag byte is 0xff and which owns nothing, the same
+      // value a new `Switch` holds there.
+      SwitchIntoDiv::WithText(into_div) => {
+         let mut none = [0u8; 32];
+         none[0] = 0xFF;
+         unsafe {
+            into_div(&raw mut out, &raw mut sw, none.as_ptr());
+         }
+      },
+   }
    out
 }
 
@@ -2820,7 +2850,9 @@ pub fn render_fourcord_page(
       .clone();
    ui.tab = ui.tab.or_general();
    let plugins = phoenix_runtime::plugins();
-   page::render(&b, &ui, &plugins, sret, window, app);
+   // `img` on current builds looks something up in the `App`, which the
+   // section's render passes.
+   with_app(app, || page::render(&b, &ui, &plugins, sret, window, app));
    true
 }
 

@@ -185,17 +185,40 @@ fn listed_page(name: &str) -> Option<PageModalSpec> {
    })
 }
 
+/// The version and author the site lists for plugin `name`: its own entry for
+/// official plugins, the community index's for community ones, and the
+/// signed-in account as the site names it for a draft. A plugin the site
+/// lists nowhere has neither.
+fn listed(name: &str) -> (Option<String>, Option<String>) {
+   if let Some(official) = crate::official::find(name) {
+      let author = author_name(official.author_id(), official.author.as_deref());
+      return (Some(official.version), author);
+   }
+   if let Some(entry) = phoenix_runtime::community::find(name) {
+      let author = author_name(entry.author_id(), Some(&entry.author));
+      return (Some(entry.version), author);
+   }
+   let me = phoenix_runtime::drafts::signed_in()
+      .and_then(phoenix_runtime::authors::get)
+      .map(|found| found.name);
+   (None, me)
+}
+
+/// The name the site gives an author: what `/api/users/{id}.json` last
+/// answered, else the copy in the plugin's index entry.
+fn author_name(id: Option<u64>, name: Option<&str>) -> Option<String> {
+   id.and_then(phoenix_runtime::authors::get)
+      .map(|found| found.name)
+      .or_else(|| name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned))
+}
+
 /// What the plugin is, reaches, supports on desktop, and last failed with.
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    let mut about = Vec::new();
-   // An author who is a Discord id shows by name once the site has told us
-   // it, and as the id until then.
-   let author = plugin.header.author.as_ref().map(|author| {
-      phoenix_runtime::authors::user_id(author)
-         .and_then(phoenix_runtime::authors::get)
-         .map_or_else(|| author.clone(), |found| found.name)
-   });
-   match (&plugin.header.version, &author) {
+   let (version, author) = listed(&plugin.name);
+   // A draft the site does not list yet keeps the version its own file says.
+   let version = version.or_else(|| plugin.header.version.clone());
+   match (&version, &author) {
       (Some(version), Some(author)) => about.push(tf("v{} · Geliştirici: {}", &[version, author])),
       (Some(version), None) => about.push(format!("v{version}")),
       (None, Some(author)) => about.push(tf("Geliştirici: {}", &[author])),

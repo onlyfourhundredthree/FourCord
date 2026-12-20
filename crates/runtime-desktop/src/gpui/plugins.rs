@@ -73,6 +73,8 @@ pub(super) fn render_tab(
    // FourCord's own plugins, like Vencord's fixed set, then the community
    // plugins the maintainers approved. Nothing is downloaded until a plugin is
    // first switched on; other files in the plugins folder are never offered.
+   // What a card shows (name, description, version, author) is what the site
+   // lists, never what a file on this machine says.
    let cards = crate::official::list()
       .iter()
       .filter_map(|official| {
@@ -83,19 +85,7 @@ pub(super) fn render_tab(
             || matches_query(&official.name, None, &query)
             || matches_query(&official.id, Some(&official.tags.join(" ")), &query);
          (ui.filter.keeps(on) && found).then(|| {
-            let version = info
-               .and_then(|plugin| plugin.header.version.clone())
-               .or_else(|| Some(official.version.clone()));
-            // The author is a Discord id in the plugin's header, which the
-            // site turns into a name and avatar. A plugin not installed yet
-            // has its header only in the copy built into this loader.
-            let author = info
-               .and_then(|plugin| plugin.header.author.clone())
-               .or_else(|| {
-                  phoenix_runtime::official::compiled(&official.id)
-                     .and_then(|source| phoenix_runtime::Header::from(source).author)
-               });
-            let meta = official_meta(b, version.as_deref(), author.as_deref());
+            let meta = official_meta(b, official);
             plugin_card(
                b,
                &official.id,
@@ -119,10 +109,10 @@ pub(super) fn render_tab(
    phoenix_runtime::drafts::refresh_reviews_if_stale(REFRESH_EVERY);
    let entries = phoenix_runtime::community::entries();
    let drafts = phoenix_runtime::drafts::list();
+   // A published plugin stays in this list even while its author keeps a
+   // draft of it, so it shows next to the author's avatar and name.
    let community = entries
       .iter()
-      // The user's draft of their own published plugin stands in for it.
-      .filter(|entry| !drafts.contains(&entry.id))
       .filter_map(|entry| {
          let info = plugins.iter().find(|plugin| plugin.name == entry.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
@@ -140,7 +130,8 @@ pub(super) fn render_tab(
                desc.push_str(t(" · İzinler: "));
                desc.push_str(&names.join(", "));
             }
-            plugin_card(b, &entry.id, &entry.name, &desc, community_meta(b, entry), info)
+            let meta = community_meta(b, entry);
+            plugin_card(b, &entry.id, &entry.name, &desc, meta, info)
          })
       })
       .collect();
@@ -159,7 +150,9 @@ pub(super) fn render_tab(
    let root = b.push_div(root, grid(b, t("Topluluk Eklentileri"), community, &empty));
 
    // The plugins the user writes here, tried on this machine and sent for
-   // review from their cards.
+   // review from their cards. Their author is the signed-in account as the
+   // site names it.
+   let me = phoenix_runtime::drafts::signed_in().and_then(phoenix_runtime::authors::get);
    let own_drafts = drafts
       .iter()
       .filter_map(|id| {
@@ -169,7 +162,7 @@ pub(super) fn render_tab(
             .unwrap_or_default();
          let on = info.is_some_and(|plugin| plugin.state.is_on());
          (ui.filter.keeps(on) && matches_query(id, Some(description), &query))
-            .then(|| draft_card(b, id, description, info))
+            .then(|| draft_card(b, id, description, info, me.as_ref()))
       })
       .collect();
    b.push_div(
@@ -196,22 +189,55 @@ pub(super) fn open_folder() {
 /// the drafts' review states again.
 const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// An official card's last line: the version, then the author's avatar and
-/// name, which open their Discord profile. An author who isn't a Discord id,
-/// or whom the site hasn't named yet, is left out.
-fn official_meta(b: &Builder, version: Option<&str>, author: Option<&str>) -> Option<RawDiv> {
-   let version = version.and_then(|version| b.chip(&format!("v{version}"), TAG, 0.12));
-   let author = author
-      .and_then(phoenix_runtime::authors::user_id)
-      .and_then(phoenix_runtime::authors::get)
-      .map(|author| author_line(b, &author));
-   match (version, author) {
-      (Some(version), Some(author)) => {
-         let meta = b.push_div(b.h_row(10.0, false), version);
-         Some(b.push_div(meta, author))
-      },
-      (version, author) => version.or(author),
+/// An author's avatar and name, as the site has them: what
+/// `/api/users/{id}.json` last answered, else the copy in the plugin's index
+/// entry. `None` when the site names nobody. The line opens `target`.
+fn site_author(
+   b: &Builder,
+   id: Option<u64>,
+   name: Option<&str>,
+   avatar: Option<&str>,
+   target: String,
+) -> Option<RawDiv> {
+   if let Some(known) = id.and_then(phoenix_runtime::authors::get) {
+      return Some(author_line(b, &known));
    }
+   let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+   let mut line = b.h_row(6.0, false);
+   if let Some(id) = id {
+      let url = phoenix_runtime::community::avatar_cdn(id, avatar);
+      if let Some(mut image) = super::image_any(&url, 20.0, 20.0, 10.0) {
+         b.push_any(&mut line, &mut image);
+      }
+   }
+   if let Some(text) = b.text_line_weighted(name, b.theme.text, 13.0, Some(500.0)) {
+      line = b.push_div(line, text);
+   }
+   Some(b.clickable(line, Action::OpenLink(target)))
+}
+
+/// An official card's last line: the version the site lists, then the
+/// author's avatar and name, which open their Discord profile (or the
+/// plugin's page on the site when the index has no id for them).
+fn official_meta(b: &Builder, official: &phoenix_runtime::official::Official) -> Option<RawDiv> {
+   let mut meta = b.h_row(10.0, false);
+   let mut any = false;
+   if let Some(chip) = b.chip(&format!("v{}", official.version), TAG, 0.12) {
+      meta = b.push_div(meta, chip);
+      any = true;
+   }
+   let author = site_author(
+      b,
+      official.author_id(),
+      official.author.as_deref(),
+      official.avatar.as_deref(),
+      official.profile().unwrap_or_else(|| official.page()),
+   );
+   if let Some(author) = author {
+      meta = b.push_div(meta, author);
+      any = true;
+   }
+   any.then_some(meta)
 }
 
 /// A Discord user's avatar and name, which open their profile.
@@ -231,27 +257,25 @@ fn author_line(b: &Builder, author: &phoenix_runtime::authors::Author) -> RawDiv
 /// when the index has no id for them).
 fn community_meta(b: &Builder, entry: &phoenix_runtime::community::Entry) -> Option<RawDiv> {
    let mut meta = b.h_row(10.0, false);
+   let mut any = false;
    if let Some(chip) = b.chip(&format!("v{}", entry.version), COMMUNITY, 0.12) {
       meta = b.push_div(meta, chip);
+      any = true;
    }
    // The site names the author from Discord with its bot, so a rename or a
    // new avatar shows; the index's copy stands in until it answers.
-   if let Some(known) = entry.author_id().and_then(phoenix_runtime::authors::get) {
-      meta = b.push_div(meta, author_line(b, &known));
-      return Some(meta);
+   let author = site_author(
+      b,
+      entry.author_id(),
+      Some(&entry.author),
+      entry.avatar.as_deref(),
+      entry.profile().unwrap_or_else(|| entry.page()),
+   );
+   if let Some(author) = author {
+      meta = b.push_div(meta, author);
+      any = true;
    }
-   let mut author = b.h_row(6.0, false);
-   if let Some(url) = entry.avatar_url()
-      && let Some(mut image) = super::image_any(&url, 20.0, 20.0, 10.0)
-   {
-      b.push_any(&mut author, &mut image);
-   }
-   if let Some(name) = b.text_line_weighted(&entry.author, b.theme.text, 13.0, Some(500.0)) {
-      author = b.push_div(author, name);
-   }
-   let link = entry.profile().unwrap_or_else(|| entry.page());
-   meta = b.push_div(meta, b.clickable(author, Action::OpenLink(link)));
-   Some(meta)
+   any.then_some(meta)
 }
 
 /// A plugin's card: its name, description and `meta` line, then the settings
@@ -308,9 +332,15 @@ fn plugin_card(
    frame(b, text, controls)
 }
 
-/// A draft's card: its id, description and review state, the edit, send and
-/// delete buttons under them, and its switch.
-fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo>) -> RawDiv {
+/// A draft's card: its id, description, review state and its author's avatar
+/// and name, the edit, send and delete buttons under them, and its switch.
+fn draft_card(
+   b: &Builder,
+   id: &str,
+   description: &str,
+   info: Option<&PluginInfo>,
+   author: Option<&phoenix_runtime::authors::Author>,
+) -> RawDiv {
    let mut desc = description.to_owned();
    if let Some(err) = info
       .and_then(|plugin| plugin.state.error())
@@ -320,7 +350,18 @@ fn draft_card(b: &Builder, id: &str, description: &str, info: Option<&PluginInfo
       desc.push_str(err);
    }
    let (review, rejected) = crate::drafts::review_line(id);
-   let badge = b.chip(&review, if rejected { BROKEN } else { DRAFT }, 0.12);
+   let mut badge = b.chip(&review, if rejected { BROKEN } else { DRAFT }, 0.12);
+   if let Some(author) = author {
+      let line = author_line(b, author);
+      badge = Some(match badge {
+         Some(chip) => {
+            let mut stack = b.v_stack(6.0);
+            stack = b.push_div(stack, chip);
+            b.push_div(stack, line)
+         },
+         None => line,
+      });
+   }
    let title = match info.and_then(|plugin| plugin.header.version.as_deref()) {
       Some(version) => format!("{id} v{version}"),
       None => id.to_owned(),

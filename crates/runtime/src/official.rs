@@ -4,10 +4,14 @@
 //! plugin's update ships with the loader's own update and a site that hasn't
 //! synced can never hold one back or serve an old one.
 //!
-//! The site only switches them: `<site>/api/official/switches.json` names the
-//! ones switched off in its admin panel, which are not offered and are
-//! removed where installed. One the site has never heard of is on. The last
-//! list read is kept in `home/official-switches.json`, so it holds offline.
+//! The site switches them and says what they are: `<site>/api/official/switches.json`
+//! names the ones switched off in its admin panel, which are not offered and
+//! are removed where installed, and `<site>/api/official/index.json` lists
+//! each one's name, description, tags, version and author, which is what the
+//! Plugins tab shows. One the site has never heard of is on and keeps the
+//! built-in description. The last lists read are kept in
+//! `home/official-switches.json` and `home/official-index.json`, so they hold
+//! offline.
 //!
 //! An installed official plugin runs only as the exact built-in file: any
 //! other copy is put back. A file of any other name in the plugins folder is
@@ -38,6 +42,11 @@ use crate::{
 /// site's address.
 const SWITCHES_PATH: &str = "/api/official/switches.json";
 const CACHE: &str = "official-switches.json";
+
+/// Where the site lists the official plugins it has, with what it says about
+/// each one, below the site's address.
+const INDEX_PATH: &str = "/api/official/index.json";
+const INDEX_CACHE: &str = "official-index.json";
 
 /// Plugins that were official once and are not listed any more. A copy of one
 /// that an older loader installed is removed even though no index this
@@ -82,6 +91,15 @@ pub struct Official {
    pub version:     String,
    /// The listed file's SHA-256, lowercase hex.
    pub sha256:      String,
+   /// The author's Discord id, as the site's index names it.
+   #[serde(default, rename = "authorId")]
+   pub author_id:   Option<String>,
+   /// The author's name, as the site resolved it.
+   #[serde(default)]
+   pub author:      Option<String>,
+   /// The author's Discord avatar hash, when they have one.
+   #[serde(default)]
+   pub avatar:      Option<String>,
 }
 
 impl Official {
@@ -100,6 +118,28 @@ impl Official {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
       id_ok && sha_ok && !self.name.is_empty()
+   }
+
+   /// The author's Discord id, when the index gave a plain one.
+   #[must_use]
+   pub fn author_id(&self) -> Option<u64> {
+      self
+         .author_id
+         .as_deref()
+         .filter(|id| (17..=20).contains(&id.len()))
+         .and_then(|id| id.parse().ok())
+   }
+
+   /// The author's Discord profile.
+   #[must_use]
+   pub fn profile(&self) -> Option<String> {
+      self.author_id().map(|id| format!("https://discord.com/users/{id}"))
+   }
+
+   /// The plugin's page on the FourCord site.
+   #[must_use]
+   pub fn page(&self) -> String {
+      format!("{}/eklentiler/{}", community::site(), self.id)
    }
 }
 
@@ -156,6 +196,9 @@ static COMPILED: LazyLock<Vec<Official>> = LazyLock::new(|| {
 /// The ids the site switched off, as last fetched or cached: `None` until
 /// one of them filled it.
 static DISABLED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// What the site's index says about each official plugin, as last fetched or
+/// cached: `None` until one of them filled it.
+static LISTED: Mutex<Option<Vec<Official>>> = Mutex::new(None);
 /// Whether a fetch is running.
 static FETCHING: Mutex<bool> = Mutex::new(false);
 /// When the last fetch started.
@@ -169,17 +212,72 @@ fn cache_path() -> Option<PathBuf> {
    crate::state().map(|state| state.home.join(CACHE))
 }
 
+fn index_path() -> Option<PathBuf> {
+   crate::state().map(|state| state.home.join(INDEX_CACHE))
+}
+
+/// The valid entries of the site's `index.json` body, or why it can't be read.
+fn parse_index(body: &[u8]) -> Result<Vec<Official>, String> {
+   #[derive(serde::Deserialize)]
+   struct Index {
+      schema:  u32,
+      #[serde(default)]
+      plugins: Vec<Official>,
+   }
+   let index: Index = serde_json::from_slice(body).map_err(|err| format!("official index.json: {err}"))?;
+   if index.schema != 1 {
+      return Err(format!("official index.json: unknown schema {}", index.schema));
+   }
+   Ok(index.plugins.into_iter().filter(|entry| entry.valid()).collect())
+}
+
+/// What the site says about the official plugins, read from the cache the
+/// first time.
+fn listed() -> Vec<Official> {
+   let mut listed = lock(&LISTED);
+   if listed.is_none() {
+      *listed = Some(
+         index_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|body| parse_index(&body).ok())
+            .unwrap_or_default(),
+      );
+   }
+   listed.clone().unwrap_or_default()
+}
+
+/// `entry` as the site describes it, where the site lists it. Only what a
+/// card shows comes from the site: the code stays the copy built into this
+/// loader, whose SHA-256 is the one checked.
+fn with_site(mut entry: Official, listed: &[Official]) -> Official {
+   if let Some(found) = listed.iter().find(|found| found.id == entry.id) {
+      entry.name = found.name.clone();
+      entry.description = found.description.clone();
+      entry.tags = found.tags.clone();
+      entry.version = found.version.clone();
+      entry.author_id = found.author_id.clone();
+      entry.author = found.author.clone();
+      entry.avatar = found.avatar.clone();
+   }
+   entry
+}
+
 /// FourCord's official plugins: the ones this loader was built with, less
-/// the ones the site switched off (as last fetched, else cached).
+/// the ones the site switched off (as last fetched, else cached), each shown
+/// as the site describes it.
 #[must_use]
 pub fn list() -> Vec<Official> {
-   let mut disabled = lock(&DISABLED);
-   if disabled.is_none() {
-      *disabled = cache_path()
-         .and_then(|path| std::fs::read(path).ok())
-         .and_then(|body| parse_switches(&body).ok());
-   }
-   switched_on(&COMPILED, disabled.as_deref().unwrap_or_default())
+   let switched = {
+      let mut disabled = lock(&DISABLED);
+      if disabled.is_none() {
+         *disabled = cache_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|body| parse_switches(&body).ok());
+      }
+      switched_on(&COMPILED, disabled.as_deref().unwrap_or_default())
+   };
+   let listed = listed();
+   switched.into_iter().map(|entry| with_site(entry, &listed)).collect()
 }
 
 /// `built_in` less the plugins `disabled` names and the retired ones.
@@ -292,9 +390,9 @@ pub fn refresh_if_stale(max_age: Duration) {
    }
 }
 
-/// Reads which plugins the site switched off in the background, unless a
-/// read is already running, then brings installed official plugins in line
-/// with that and with the copies built in.
+/// Reads which plugins the site switched off and what it says about the ones
+/// it lists, in the background, unless a read is already running, then brings
+/// installed official plugins in line with that and with the copies built in.
 pub fn refresh() {
    {
       let mut fetching = lock(&FETCHING);
@@ -305,12 +403,15 @@ pub fn refresh() {
    }
    *lock(&FETCHED) = Some(Instant::now());
    std::thread::spawn(|| {
-      let url = format!("{}{SWITCHES_PATH}", community::site());
-      let result = crate::fetch::get(&url)
+      let site = community::site();
+      let switches = crate::fetch::get(&format!("{site}{SWITCHES_PATH}"))
          .map_err(|err| err.to_string())
          .and_then(|body| parse_switches(&body).map(|disabled| (disabled, body)));
+      let index = crate::fetch::get(&format!("{site}{INDEX_PATH}"))
+         .map_err(|err| err.to_string())
+         .and_then(|body| parse_index(&body).map(|entries| (entries, body)));
       let previous = list();
-      match result {
+      match switches {
          Ok((disabled, body)) => {
             if let Some(path) = cache_path()
                && let Err(err) = atomic_file::replace(&path, &body)
@@ -322,6 +423,19 @@ pub fn refresh() {
          // Offline, the last switches read hold; the built-in copies still
          // replace older installed ones.
          Err(err) => log::info!("official switches: {err}"),
+      }
+      match index {
+         Ok((entries, body)) => {
+            if let Some(path) = index_path()
+               && let Err(err) = atomic_file::replace(&path, &body)
+            {
+               log::warn!("official index: saving the cache: {err}");
+            }
+            *lock(&LISTED) = Some(entries);
+         },
+         // Offline, the last index read holds, so the cards keep what the
+         // site last said about each plugin.
+         Err(err) => log::info!("official index: {err}"),
       }
       sync(&previous);
       *lock(&FETCHING) = false;
@@ -400,6 +514,9 @@ mod tests {
          tags:        Vec::new(),
          version:     "1.0.0".to_owned(),
          sha256:      "ab".repeat(32),
+         author_id:   None,
+         author:      None,
+         avatar:      None,
       }
    }
 
@@ -506,6 +623,47 @@ mod tests {
             plugin.id
          );
       }
+   }
+
+   #[test]
+   fn the_sites_index_is_read_and_its_invalid_entries_dropped() {
+      let sha = "ab".repeat(32);
+      let body = format!(
+         r#"{{"schema":1,"plugins":[
+            {{"id":"message-logger","name":"MessageLogger","description":"d","tags":["Sohbet"],"version":"2.0.0","sha256":"{sha}","authorId":"1078973188718993418","author":"Zemheri","avatar":"a_0123"}},
+            {{"id":"../evil","name":"x","description":"","version":"1.0.0","sha256":"{sha}"}}
+         ]}}"#
+      );
+      let entries = parse_index(body.as_bytes()).unwrap();
+      assert_eq!(entries.len(), 1);
+      assert_eq!(entries[0].version, "2.0.0");
+      assert_eq!(entries[0].author_id(), Some(1_078_973_188_718_993_418));
+      assert_eq!(entries[0].author.as_deref(), Some("Zemheri"));
+      assert_eq!(
+         entries[0].profile().as_deref(),
+         Some("https://discord.com/users/1078973188718993418")
+      );
+      assert!(parse_index(br#"{"schema":2,"plugins":[]}"#).is_err());
+   }
+
+   #[test]
+   fn the_site_describes_a_built_in_plugin_but_its_code_stays_the_built_in_one() {
+      let built_in = entry("message-logger");
+      let mut site = entry("message-logger");
+      site.name = "Yeni Ad".to_owned();
+      site.description = "yeni açıklama".to_owned();
+      site.version = "9.9.9".to_owned();
+      site.sha256 = "cd".repeat(32);
+      site.author_id = Some("1078973188718993418".to_owned());
+      site.author = Some("Zemheri".to_owned());
+      let shown = with_site(built_in.clone(), &[site]);
+      assert_eq!(shown.name, "Yeni Ad");
+      assert_eq!(shown.description, "yeni açıklama");
+      assert_eq!(shown.version, "9.9.9");
+      assert_eq!(shown.author.as_deref(), Some("Zemheri"));
+      assert_eq!(shown.sha256, built_in.sha256, "the file checked is still the built-in one");
+      // A plugin the site says nothing about keeps what this loader was built with.
+      assert_eq!(with_site(built_in.clone(), &[entry("other")]), built_in);
    }
 
    fn listed_as(source: &str) -> Official {
