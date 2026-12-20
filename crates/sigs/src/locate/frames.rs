@@ -271,7 +271,7 @@ fn presents(ix: &Index<'_>, slots: &[isize], conv: CallConv) -> Vec<(usize, usiz
          .any(|step| slot_call(ix, step).is_some_and(|slot| slots.contains(&slot)))
          && head.iter().any(|step| {
             matches!(step.op, Op::Store {
-               value: Value::Imm(0) | Value::Reg(_),
+               value: Value::Imm(0),
                offset: RC_VALUE,
                size: 1,
                ..
@@ -295,10 +295,6 @@ fn presents(ix: &Index<'_>, slots: &[isize], conv: CallConv) -> Vec<(usize, usiz
 /// false after calling a `slots` method with a field of `self` still in its
 /// second argument. The call goes through the slot itself or through the
 /// register the slot was loaded into.
-///
-/// 2.0.102034 sets the cell to a `bool` field of `self` instead of to false
-/// (`movzx edx, byte [rsi+4BC8h]; mov [rcx+10h], dl`), so a byte read
-/// through `self` counts as well as zero.
 fn cleared_cell(
    steps: &[Step],
    slots: &[isize],
@@ -312,8 +308,6 @@ fn cleared_cell(
    let mut called = false;
    // The field of `self` each register was loaded from.
    let mut fields = [None::<isize>; 16];
-   // Registers holding a byte read through `self`.
-   let mut flags = 0u32;
    for step in steps {
       let held = |reg: Reg| holders & 1 << reg != 0;
       let calls = flow::calls(step);
@@ -325,7 +319,6 @@ fn cleared_cell(
       };
       let mut passes = false;
       let mut loaded = None;
-      let mut flag = None;
       match step.op {
          Op::Offset { reg, base, .. } if reg == conv.second && held(base) => passes = true,
          Op::Load {
@@ -334,21 +327,12 @@ fn cleared_cell(
             offset,
             size: 8,
          } if called && held(base) => loaded = Some((reg, offset)),
-         Op::Load {
-            reg, base, size: 1, ..
-         } if held(base) => flag = Some(reg),
          Op::Store {
-            value,
+            value: Value::Imm(0),
             base,
             offset: RC_VALUE,
             size: 1,
-         } if called
-            && match value {
-               Value::Imm(0) => true,
-               Value::Reg(reg) => flags & 1 << reg != 0,
-               Value::Imm(_) => false,
-            } =>
-         {
+         } if called => {
             if let Some(field) = fields.get(usize::from(base)).copied().flatten() {
                return usize::try_from(field).ok();
             }
@@ -356,10 +340,6 @@ fn cleared_cell(
          _ => {},
       }
       let clobbered = step.writes | if calls { conv.volatile } else { 0 };
-      flags &= !clobbered;
-      if let Some(reg) = flag {
-         flags |= 1 << reg;
-      }
       for (reg, field) in fields.iter_mut().enumerate() {
          if clobbered & 1 << reg != 0 {
             *field = None;
@@ -493,44 +473,6 @@ mod tests {
       );
       assert_eq!(
          cleared_cell(&steps, &[PRESENT_SLOT + 8], win64, loaded_slot),
-         None
-      );
-   }
-
-   #[test]
-   fn the_cell_may_be_set_to_a_flag_of_self_but_not_to_another_value() {
-      let win64 = CallConv::of(true);
-      let store_dl = step(
-         Op::Store {
-            value:  Value::Reg(RDX),
-            base:   RSI,
-            offset: RC_VALUE,
-            size:   1,
-         },
-         0,
-      );
-      let flag_of_self = step(
-         Op::Load {
-            reg:    RDX,
-            base:   RBX,
-            offset: 0x4BC8,
-            size:   1,
-         },
-         1 << RDX,
-      );
-      let mut steps = present_steps();
-      steps.pop();
-      steps.extend([flag_of_self, store_dl]);
-      assert_eq!(
-         cleared_cell(&steps, &[PRESENT_SLOT], win64, loaded_slot),
-         Some(0x2F0)
-      );
-      // A byte from elsewhere is not the window's own flag.
-      let mut steps = present_steps();
-      steps.pop();
-      steps.extend([load(RDX, R8, 0), store_dl]);
-      assert_eq!(
-         cleared_cell(&steps, &[PRESENT_SLOT], win64, loaded_slot),
          None
       );
    }

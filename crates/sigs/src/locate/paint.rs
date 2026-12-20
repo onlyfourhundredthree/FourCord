@@ -125,27 +125,20 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
       .collect::<Vec<_>>();
    if found.is_empty() {
       // 2.0.102020 inserts every primitive through one function, which takes
-      // a `Primitive` whose tag tells them apart. Where the tag sits changed
-      // in 2.0.102034, so each layout is tried in turn, the first to find one
-      // pair winning.
-      for tag_at in TAGS_AT {
-         found = calls
-            .iter()
-            .filter_map(|&call| {
-               let insert = ix.func(call).ok()?;
-               let inserts = Inserts::Tagged(insert, tag_at);
-               (inserts.callers().len() >= 4 && !inserts.kinds(ix, &image).is_empty())
-                  .then_some(inserts)
-            })
-            .filter_map(|inserts| {
-               let glyph = glyph_of(&inserts)?;
-               Some((inserts, glyph))
-            })
-            .collect();
-         if !found.is_empty() {
-            break;
-         }
-      }
+      // a `Primitive` whose tag tells them apart.
+      found = calls
+         .iter()
+         .filter_map(|&call| {
+            let insert = ix.func(call).ok()?;
+            let inserts = Inserts::Tagged(insert);
+            (inserts.callers().len() >= 4 && !inserts.kinds(ix, &image).is_empty())
+               .then_some(inserts)
+         })
+         .filter_map(|inserts| {
+            let glyph = glyph_of(&inserts)?;
+            Some((inserts, glyph))
+         })
+         .collect();
    }
    let [(ref inserts, glyph)] = found[..] else {
       return Err(format!(
@@ -226,13 +219,15 @@ pub fn debug(ix: &Index<'_>) -> String {
       let Ok(insert) = ix.func(call) else {
          continue;
       };
-      let kinds = TAGS_AT.map(|tag_at| Inserts::Tagged(insert, tag_at).kinds(ix, &image));
+      let tagged = Inserts::Tagged(insert);
       let _ = writeln!(
          out,
-         "callee {call:#x}: {} bytes, {} calls, {} callers, copies {copies:?}, tagged kinds {kinds:?}",
+         "callee {call:#x}: {} bytes, {} calls, {} callers, copies {copies:?}, tagged kinds {:?}, tagged callers {}",
          func.size(),
          func.calls().len(),
          func.callers().len(),
+         tagged.kinds(ix, &image),
+         tagged.callers().len(),
       );
    }
    out
@@ -246,7 +241,7 @@ pub fn debug(ix: &Index<'_>) -> String {
 fn glyph_of(ix: &Index<'_>, inserts: &Inserts<'_>, image: usize, head: usize) -> Option<usize> {
    let (kinds, from) = match inserts {
       Inserts::Copies(_) => (2, ix.source("src/window.rs")),
-      Inserts::Tagged(..) => (1, inserts.callers()),
+      Inserts::Tagged(_) => (1, inserts.callers()),
    };
    let glyph = from
       .iter()
@@ -700,8 +695,7 @@ impl Held {
 /// each kind, or through one insert taking a tagged `Primitive`.
 enum Inserts<'ix> {
    Copies(Funcs<'ix>),
-   /// The insert, and where the `Primitive` keeps its tag ([`TAGS_AT`]).
-   Tagged(Func<'ix>, (isize, u8)),
+   Tagged(Func<'ix>),
 }
 
 impl<'ix> Inserts<'ix> {
@@ -709,7 +703,7 @@ impl<'ix> Inserts<'ix> {
    fn callers(&self) -> Funcs<'ix> {
       match self {
          Self::Copies(copies) => copies.callers(),
-         Self::Tagged(insert, _) => insert.callers(),
+         Self::Tagged(insert) => insert.callers(),
       }
    }
 
@@ -722,7 +716,7 @@ impl<'ix> Inserts<'ix> {
             calls.retain(|&call| copies.iter().any(|insert| insert.start == call));
             calls
          },
-         Self::Tagged(insert, tag_at) => tags(ix, func, insert.start, *tag_at),
+         Self::Tagged(insert) => tags(ix, func, insert.start),
       };
       kinds.sort_unstable();
       kinds.dedup();
@@ -730,18 +724,12 @@ impl<'ix> Inserts<'ix> {
    }
 }
 
-/// Where a `Primitive` keeps its tag: `(offset, size)` in bytes.
-/// 2.0.102020 stores a word at its start; 2.0.102034 a dword after a dword
-/// field (`mov dword ptr [primitive+4], 8` in `paint_image`).
-const TAGS_AT: [(isize, u8); 2] = [(0, 8), (4, 4)];
-
-/// The tag `func` stores at `tag_at` ([`TAGS_AT`]) in the `Primitive` it hands
-/// `insert` as its second argument, at each call.
-fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize, tag_at: (isize, u8)) -> Vec<usize> {
+/// The tag `func` stores at the start of the `Primitive` it hands `insert` as
+/// its second argument, at each call.
+fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize) -> Vec<usize> {
    let Some(primitive) = ix.isa.arg(1) else {
       return Vec::new();
    };
-   let (tag_offset, tag_size) = tag_at;
    let mut stored = HashMap::<isize, u64>::new();
    let mut found = Vec::new();
    flow::walk(ix.isa, &func.flat_steps(), |_, step, regs| {
@@ -750,17 +738,11 @@ fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize, tag_at: (isize, u8)) -> 
             value,
             base,
             offset,
-            size,
+            size: 8,
          } => {
             let Val::Stack(at) = regs[usize::from(base)] else {
                return;
             };
-            if size != tag_size {
-               // A store of another width over a slot leaves no known tag
-               // there.
-               stored.remove(&(at + offset));
-               return;
-            }
             let value = match value {
                Value::Imm(value) => Some(value),
                Value::Reg(reg) => match regs[usize::from(reg)] {
@@ -775,7 +757,7 @@ fn tags(ix: &Index<'_>, func: &Func<'_>, insert: usize, tag_at: (isize, u8)) -> 
          },
          Op::Call(callee) if callee == insert => {
             if let Val::Stack(at) = regs[usize::from(primitive)]
-               && let Some(&tag) = stored.get(&(at + tag_offset))
+               && let Some(&tag) = stored.get(&at)
                && let Ok(tag) = usize::try_from(tag)
             {
                found.push(tag);

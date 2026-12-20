@@ -12,7 +12,7 @@
 //!   the folder Discord left behind or from that mirror, and a home with older
 //!   ones than that left-behind folder takes those once.
 //!
-//! Only a new Windows loses the mirror too; the cloud backup covers that.
+//! Only a new Windows loses the mirror too; an exported backup file covers that.
 
 use std::{
    fs,

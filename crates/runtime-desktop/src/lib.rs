@@ -17,7 +17,6 @@ mod call_buttons;
 mod call_idle;
 mod channels;
 mod clients;
-mod cloud;
 mod codecs;
 mod commands;
 mod completions;
@@ -1339,7 +1338,6 @@ impl Platform for Desktop {
       }
       std::thread::spawn(discord_version::check);
       durable::start(state.home.clone());
-      cloud::start();
       #[cfg(any(windows, target_os = "linux"))]
       std::thread::spawn(discord_version::check_latest);
       match phoenix_ui_desktop::claim_links() {

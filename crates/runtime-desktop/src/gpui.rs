@@ -555,7 +555,7 @@ impl Tab {
          Self::Plugins => "Eklentiler",
          Self::Themes => "Temalar",
          Self::Updater => "Güncelleyici",
-         Self::Backup => "Bulut Yedekleme",
+         Self::Backup => "Yedekleme",
       })
    }
 
@@ -677,16 +677,6 @@ enum Action {
    EditQuickCss,
    ExportBackup,
    ImportBackup,
-   /// Bulut Yedekleme: links this computer through Discord's authorize screen.
-   CloudConnect,
-   CloudBackup,
-   CloudRestore,
-   CloudDeleteBackup,
-   CloudDisconnect,
-   /// The Otomatik yedekle switch.
-   CloudAuto,
-   /// The `Eklenti verilerini dahil et` switch.
-   CloudPluginData,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
 }
@@ -762,8 +752,6 @@ unsafe fn switch_callback(
          },
          Action::TogglePlugin(name) => crate::official::set_enabled(&name, on),
          Action::ToggleTheme(file) => themes::toggle(file, on),
-         Action::CloudAuto => crate::cloud::set_auto(on),
-         Action::CloudPluginData => crate::cloud::set_plugin_data(on),
          _ => {},
       }
    });
@@ -898,11 +886,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::EditQuickCss => crate::modal::open_quick_css(crate::mana_theme::quick_css()),
          Action::ExportBackup => backup_tab::export(),
          Action::ImportBackup => backup_tab::import(),
-         Action::CloudConnect => crate::cloud::connect(),
-         Action::CloudBackup => crate::cloud::backup_now(),
-         Action::CloudRestore => crate::cloud::restore(),
-         Action::CloudDeleteBackup => crate::cloud::delete_backup(),
-         Action::CloudDisconnect => crate::cloud::disconnect(),
          _ => {},
       }
    });
