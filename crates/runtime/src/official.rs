@@ -54,23 +54,11 @@ const RETIRED: &[&str] = &["call-timer", "copy-file-contents"];
 const COMPILED_INDEX: &str = include_str!("../../../official-plugins/index.json");
 
 /// The source of official plugin `id` this loader was built with, the only
-/// copy of it FourCord installs or runs. Every plugin in the compiled index
-/// needs an arm.
+/// copy of it FourCord installs or runs. `build.rs` writes the body from the
+/// compiled index, one arm per listed plugin, so none is added by hand.
 #[must_use]
 pub fn compiled(id: &str) -> Option<&'static str> {
-   match id {
-      "message-logger" => Some(include_str!("../../../official-plugins/message-logger.js")),
-      "relationship-notifier" => {
-         Some(include_str!("../../../official-plugins/relationship-notifier.js"))
-      },
-      "platform-indicators" => Some(include_str!("../../../official-plugins/platform-indicators.js")),
-      "always-expand-roles" => Some(include_str!("../../../official-plugins/always-expand-roles.js")),
-      "character-counter" => Some(include_str!("../../../official-plugins/character-counter.js")),
-      "disable-call-idle" => Some(include_str!("../../../official-plugins/disable-call-idle.js")),
-      "fix-images-quality" => Some(include_str!("../../../official-plugins/fix-images-quality.js")),
-      "game-activity-toggle" => Some(include_str!("../../../official-plugins/game-activity-toggle.js")),
-      _ => None,
-   }
+   include!(concat!(env!("OUT_DIR"), "/official_compiled.rs"))
 }
 
 /// One official plugin as the index lists it.

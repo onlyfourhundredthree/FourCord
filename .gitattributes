@@ -5,3 +5,6 @@ web/plugins/frida-* linguist-vendored
 **/bindings/*-linux-android.rs linguist-generated
 docs/phoenix-* linguist-generated
 *.lock linguist-generated
+# Official plugins are hashed byte for byte (index.json, the site, the DLL's
+# built-in copy): a Windows checkout must not turn their LF into CRLF.
+official-plugins/** text eol=lf
