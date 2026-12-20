@@ -1,5 +1,5 @@
-// @description Silinen ve düzenlenen mesajları kaydeder; hepsi gelen kutusundaki düğmeden görülebilir.
-// @version 1.3.0
+// @description Silinen ve düzenlenen mesajları kaydeder; hepsi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.
+// @version 1.4.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -14,6 +14,26 @@ const L = (tr, en) => (EN ? en : tr);
 // Vencord's "Delete Style" has two choices; here a deleted message always gets the red
 // overlay, since the red text style could not color every part of a message the same way.
 const settings = phoenix.settings.define({
+  // The log also opens from the inbox button; these put it where the plugin's settings are.
+  showLog: {
+    type: "button",
+    title: L("Kaydı Göster", "Show Log"),
+    description: L(
+      "Kaydedilen silinen ve düzenlenen mesajları aç",
+      "Open the logged deleted and edited messages",
+    ),
+    onPress() {
+      showHistory().catch((e) => phoenix.log.warn("message-logger: kayıt gösterilemedi", e));
+    },
+  },
+  clearLog: {
+    type: "button",
+    title: L("Kaydı Temizle", "Clear Log"),
+    description: L("Kaydedilen bütün mesajları sil", "Delete every logged message"),
+    onPress() {
+      clearAll().catch((e) => phoenix.log.warn("message-logger: kayıt temizlenemedi", e));
+    },
+  },
   logDeletes: {
     type: "switch",
     title: L("Silinenleri Kaydet", "Log Deletes"),

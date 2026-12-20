@@ -1,5 +1,5 @@
-// @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi gelen kutusundaki düğmeden görülebilir.
-// @version 1.2.0
+// @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.
+// @version 1.3.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord
@@ -12,6 +12,30 @@ const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
 const settings = phoenix.settings.define({
+  // The history also opens from the inbox button; these put it where the plugin's settings are.
+  showHistory: {
+    type: "button",
+    title: L("Geçmişi Göster", "Show History"),
+    description: L(
+      "Kaydedilen bütün ilişki bildirimlerini aç",
+      "Open every recorded relationship notification",
+    ),
+    onPress() {
+      try {
+        showHistory();
+      } catch (e) {
+        phoenix.log.warn("relationship-notifier: geçmiş gösterilemedi", e);
+      }
+    },
+  },
+  clearHistory: {
+    type: "button",
+    title: L("Geçmişi Temizle", "Clear History"),
+    description: L("Kaydedilen bütün bildirimleri sil", "Delete every recorded notification"),
+    onPress() {
+      clearHistory().catch((e) => phoenix.log.warn("relationship-notifier: geçmiş temizlenemedi", e));
+    },
+  },
   notices: {
     type: "switch",
     title: L("Ekranda Uyarı Göster", "Show On-Screen Notice"),

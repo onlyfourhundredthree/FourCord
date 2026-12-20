@@ -4,16 +4,16 @@
     "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.3.0",
-    "sha256": "55ef76004b88d452580c4cdccabdc49cdc256ee944de3fa2639ab2544a860345"
+    "version": "1.4.0",
+    "sha256": "49a9670a49e03f2b235306ee2d1ab86dbdcdd3a0f6f4cbeaa1feab839be4a4d6"
   },
   {
     "id": "relationship-notifier",
     "name": "İlişki Bildirici",
     "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
     "tags": ["Sosyal", "Bildirim"],
-    "version": "1.2.0",
-    "sha256": "d32a955b8422aa4496ed153c9933aa324dbf4900416df8cf0e55d287f0637fe4"
+    "version": "1.3.0",
+    "sha256": "c7bf8fcc3cc08f1b64349cce9d7a536f78ef2c74bb9141d4336ee049cfce950c"
   },
   {
     "id": "platform-indicators",
