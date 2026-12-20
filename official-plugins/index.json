@@ -62,5 +62,13 @@
     "tags": ["Sosyal", "Araç"],
     "version": "1.2.1",
     "sha256": "69c931c711b6abdc0768099283b7ff071f23c442a1bbaee616dd652950a1dbe4"
+  },
+  {
+    "id": "keep-current-channel",
+    "name": "Aynı Kanalda Kal",
+    "description": "Son açık kanalı başlangıçta ve hesap değişiminde geri yükler.",
+    "tags": [],
+    "version": "1.0.1",
+    "sha256": "e23b6244a313eec09a40a598730018c544b62f16d6f4cee18649640032071815"
   }
 ]
