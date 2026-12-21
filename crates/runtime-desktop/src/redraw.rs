@@ -11,6 +11,10 @@ use std::{
       OnceLock,
       PoisonError,
    },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_sigs::locate::gpui::{
@@ -20,8 +24,13 @@ use phoenix_sigs::locate::gpui::{
    ViewNotify,
 };
 
-const MAX_REGISTRATIONS: usize = 256;
+/// Views kept per kind of [`Target`] (all guilds' tooltips are one kind), so
+/// per-message or per-guild captures can't push out the workspace's own.
+const MAX_PER_KIND: usize = 64;
 const MAX_PENDING: usize = 256;
+/// A view not drawn for this long before the latest draw of any view is
+/// taken as off screen: notifying only it would redraw nothing.
+const STALE: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct EntityId {
@@ -45,9 +54,19 @@ pub enum Target {
 /// Work for [`with_app`], handed the live `&mut App`.
 pub type Task = Box<dyn FnOnce(*mut c_void) + Send>;
 
+/// A view seen rendering for `target`, last at `drawn`.
+struct Registration {
+   target: Target,
+   id:     EntityId,
+   drawn:  Instant,
+}
+
 #[derive(Default)]
 struct Queue {
-   registrations: Vec<(Target, EntityId)>,
+   /// Oldest draw first.
+   registrations: Vec<Registration>,
+   /// The latest draw of any registered view.
+   last_draw:     Option<Instant>,
    pending:       HashSet<EntityId>,
    tasks:         Vec<Task>,
    wake_pending:  bool,
@@ -60,18 +79,49 @@ enum Enqueue {
 }
 
 impl Queue {
+   #[cfg(test)]
    fn register(&mut self, key: Target, entity: EntityId) {
-      if self
+      self.register_at(key, entity, Instant::now());
+   }
+
+   /// Records `entity` drawn for `key` at `now`, moving a known entry to the
+   /// back and evicting the oldest of the same kind when that kind is full.
+   fn register_at(&mut self, key: Target, entity: EntityId, now: Instant) {
+      if let Some(at) = self
          .registrations
          .iter()
-         .any(|&(target, id)| id == entity && target == key)
+         .position(|entry| entry.id == entity && entry.target == key)
       {
-         return;
+         self.registrations.remove(at);
+      } else {
+         let kind = mem::discriminant(&key);
+         let mut same = self
+            .registrations
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| mem::discriminant(&entry.target) == kind);
+         if let Some((oldest, _)) = same.next()
+            && same.count() + 1 >= MAX_PER_KIND
+         {
+            self.registrations.remove(oldest);
+         }
       }
-      if self.registrations.len() == MAX_REGISTRATIONS {
-         self.registrations.remove(0);
-      }
-      self.registrations.push((key, entity));
+      self.registrations.push(Registration { target: key, id: entity, drawn: now });
+      self.last_draw = Some(self.last_draw.map_or(now, |last| last.max(now)));
+   }
+
+   /// The ids in `batch` drawn within [`STALE`] of the latest draw. GPUI only
+   /// redraws a window for a notified view drawn in its last frame.
+   fn drawn(&self, batch: &HashSet<EntityId>) -> HashSet<EntityId> {
+      let Some(last) = self.last_draw else {
+         return HashSet::new();
+      };
+      self
+         .registrations
+         .iter()
+         .filter(|entry| batch.contains(&entry.id) && last.duration_since(entry.drawn) <= STALE)
+         .map(|entry| entry.id)
+         .collect()
    }
 
    fn enqueue(&mut self, targets: &[Target]) -> Enqueue {
@@ -82,7 +132,7 @@ impl Queue {
       let entities = self
          .registrations
          .iter()
-         .filter_map(|&(target, id)| matches(target).then_some(id))
+         .filter_map(|entry| matches(entry.target).then_some(entry.id))
          .collect::<HashSet<_>>();
       if entities.is_empty()
          || self.pending.len() + entities.difference(&self.pending).count() > MAX_PENDING
@@ -103,9 +153,15 @@ impl Queue {
    }
 
    fn prune(&mut self, dead: &HashSet<EntityId>) {
-      self.registrations.retain(|(_, id)| !dead.contains(id));
+      self.registrations.retain(|entry| !dead.contains(&entry.id));
       self.pending.retain(|id| !dead.contains(id));
    }
+}
+
+/// Whether a notify that ran reached a view still on screen: one drawn
+/// recently that was not found dead.
+fn reached_drawn(notified: bool, drawn: &HashSet<EntityId>, dead: &HashSet<EntityId>) -> bool {
+   notified && drawn.difference(dead).next().is_some()
 }
 
 fn remove_dead(
@@ -292,7 +348,7 @@ pub fn ui_app() -> Option<*mut c_void> {
 
 pub fn register(target: Target, entity: EntityId) {
    if APP.get().is_some() {
-      queue().register(target, entity);
+      queue().register_at(target, entity, Instant::now());
    }
 }
 
@@ -523,7 +579,13 @@ fn drain() {
                }
             });
          }
-         let batch = mem::take(&mut queue().pending);
+         let (batch, drawn) = {
+            let mut queue = queue();
+            let batch = mem::take(&mut queue.pending);
+            let drawn = queue.drawn(&batch);
+            drop(queue);
+            (batch, drawn)
+         };
          let redraws = !batch.is_empty();
          let (dead, notified) = app.notify(batch);
          drop(app);
@@ -531,7 +593,7 @@ fn drain() {
          queue.prune(&dead);
          let post_failed = queue.complete() && !post(wake, &mut queue);
          drop(queue);
-         post_failed || redraws && !notified
+         post_failed || redraws && !reached_drawn(notified, &drawn, &dead)
       },
       Borrow::Busy => {
          if wake.retry() {
@@ -1006,17 +1068,79 @@ mod tests {
    #[test]
    fn registry_and_queue_are_bounded() {
       let mut queue = Queue::default();
-      for idx in 0..u32::try_from(MAX_REGISTRATIONS).unwrap() {
+      let per_kind = u32::try_from(MAX_PER_KIND).unwrap();
+      for idx in 0..=per_kind {
          queue.register(KEY, entity(idx));
       }
-      assert!(matches!(queue.enqueue(&[KEY]), Enqueue::Post));
-      queue.register(OTHER, entity(u32::MAX));
-      assert_eq!(queue.registrations.len(), MAX_REGISTRATIONS);
-      assert!(matches!(queue.enqueue(&[OTHER]), Enqueue::Unavailable));
-      assert_eq!(queue.pending.len(), MAX_PENDING);
-      queue.prune(&HashSet::from([entity(0), entity(1)]));
-      assert_eq!(queue.registrations.len(), MAX_REGISTRATIONS - 1);
-      assert!(matches!(queue.enqueue(&[OTHER]), Enqueue::Coalesced));
+      assert_eq!(queue.registrations.len(), MAX_PER_KIND);
+      assert!(queue.registrations.iter().all(|entry| entry.id != entity(0)));
+      queue.pending = (1000..1000 + u32::try_from(MAX_PENDING).unwrap())
+         .map(entity)
+         .collect();
+      queue.register(Target::Overlays, entity(u32::MAX));
+      assert!(matches!(queue.enqueue(&[Target::Overlays]), Enqueue::Unavailable));
+      queue.prune(&HashSet::from([entity(1000)]));
+      assert!(matches!(queue.enqueue(&[Target::Overlays]), Enqueue::Post));
+   }
+
+   #[test]
+   fn reregistering_moves_to_back() {
+      let mut queue = Queue::default();
+      for idx in 0..u32::try_from(MAX_PER_KIND).unwrap() {
+         queue.register(KEY, entity(idx));
+      }
+      queue.register(KEY, entity(0));
+      assert_eq!(queue.registrations.len(), MAX_PER_KIND);
+      assert_eq!(queue.registrations.last().map(|entry| entry.id), Some(entity(0)));
+      queue.register(KEY, entity(u32::MAX));
+      let ids = queue.registrations.iter().map(|entry| entry.id).collect::<HashSet<_>>();
+      assert!(ids.contains(&entity(0)));
+      assert!(!ids.contains(&entity(1)));
+   }
+
+   #[test]
+   fn flooding_one_kind_keeps_other_kinds() {
+      let mut queue = Queue::default();
+      let workspace = entity(u32::MAX);
+      queue.register(Target::Overlays, workspace);
+      for idx in 0..1000 {
+         queue.register(Target::Messages, entity(idx));
+         queue.register(Target::ServerTooltip(u64::from(idx)), entity(idx));
+      }
+      assert!(queue.registrations.len() <= 3 * MAX_PER_KIND);
+      assert!(matches!(queue.enqueue(&[Target::Overlays]), Enqueue::Post));
+      assert_eq!(queue.pending, HashSet::from([workspace]));
+   }
+
+   #[test]
+   fn only_recently_drawn_views_count_as_reached() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      let settings = entity(1);
+      let workspace = entity(2);
+      queue.register_at(Target::Overlays, settings, start);
+      queue.register_at(Target::Overlays, workspace, start);
+      queue.register_at(Target::Messages, entity(3), start + STALE * 2);
+      let batch = HashSet::from([settings, workspace]);
+      // Neither Overlays view drew in the latest frames: fall back.
+      assert!(queue.drawn(&batch).is_empty());
+      assert!(!reached_drawn(true, &queue.drawn(&batch), &HashSet::new()));
+
+      queue.register_at(Target::Overlays, workspace, start + STALE * 2);
+      let drawn = queue.drawn(&batch);
+      assert_eq!(drawn, HashSet::from([workspace]));
+      assert!(reached_drawn(true, &drawn, &HashSet::new()));
+      assert!(!reached_drawn(false, &drawn, &HashSet::new()));
+      assert!(!reached_drawn(true, &drawn, &HashSet::from([workspace])));
+   }
+
+   #[test]
+   fn idle_ui_keeps_views_drawn() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      queue.register_at(Target::Overlays, entity(1), start);
+      // Nothing drew since, however long ago: the last frame still shows it.
+      assert_eq!(queue.drawn(&HashSet::from([entity(1)])), HashSet::from([entity(1)]));
    }
 
    #[test]

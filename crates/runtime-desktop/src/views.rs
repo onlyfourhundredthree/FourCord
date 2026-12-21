@@ -56,13 +56,17 @@ static PATCHES: Mutex<Vec<Patch>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// The views of this build, from `prepare`.
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::VIEWS.get(ix) {
       Ok(found) => {
          log::info!("views: {} named render entries", found.entries.len());
          let _ = FOUND.set(found.entries);
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("views: {err}, phoenix.ui.patchView stays off"),
+      Err(err) => {
+         log::warn!("views: {err}, phoenix.ui.patchView stays off");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

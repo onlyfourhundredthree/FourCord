@@ -49,7 +49,7 @@ struct Edges {
 
 static EDGES: OnceLock<Edges> = OnceLock::new();
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let handle = crate::located::get("scroll::scroll_handle", || {
       phoenix_sigs::locate::scroll::scroll_handle(ix)
    });
@@ -58,17 +58,23 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
    });
    match (handle, moves) {
       (Ok(handle), Ok(moves)) => {
-         if let Some(left) = moves.left {
-            let _ = EDGES.set(Edges {
-               handle,
-               moves,
-               left,
-            });
-         } else {
+         let Some(left) = moves.left else {
             log::warn!("edge scroll: the left button's value did not decode, drags don't scroll");
-         }
+            return crate::health::Outcome::Failed(
+               "the left button's value did not decode".to_owned(),
+            );
+         };
+         let _ = EDGES.set(Edges {
+            handle,
+            moves,
+            left,
+         });
+         crate::health::Outcome::Installed
       },
-      (Err(err), _) | (_, Err(err)) => log::warn!("edge scroll: {err}, drags don't scroll"),
+      (Err(err), _) | (_, Err(err)) => {
+         log::warn!("edge scroll: {err}, drags don't scroll");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

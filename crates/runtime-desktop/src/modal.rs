@@ -2373,15 +2373,19 @@ pub fn force_redraw() {
 /// Locates the field GPUI's window procedure checks a forced redraw's
 /// `wParam` against, which [`force_redraw`] posts.
 #[cfg(windows)]
-pub fn install_redraw(ix: &crate::located::LazyIndex<'_>) {
+pub fn install_redraw(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("gpui::window_validation", || {
       phoenix_sigs::locate::gpui::window_validation(ix)
    }) {
       Ok(offset) => {
          WINDOW_VAL_OFFSET.store(offset, Ordering::Release);
          log::info!("desktop redraw: window validation +{offset:#x}");
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("desktop redraw: {err}, forced redraws do nothing"),
+      Err(err) => {
+         log::warn!("desktop redraw: {err}, forced redraws do nothing");
+         crate::health::Outcome::Failed(format!("window validation: {err}"))
+      },
    }
 }
 

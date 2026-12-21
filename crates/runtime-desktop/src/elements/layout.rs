@@ -399,19 +399,32 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
 /// Puts the theme's background picture first in `div`, a window's outermost
 /// container, laid over all of it and under everything else in it. A
 /// deferred element (a popup, a menu) lays out outermost too, but under the
-/// IDs of where it was made, so only a `Div` with none above it gets one.
+/// named IDs of where it was made, so only a `Div` with no name above it gets
+/// one. Every view pushes its unnamed entity ID, so the window root's `Div`
+/// has the root view's (and any wrapping view's) above it.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn wallpaper(window: usize, div: *mut u8) {
+   // Each says once, at `warn` so the log keeps it, which way this went.
+   macro_rules! once {
+      ($($arg:tt)+) => {{
+         static ONCE: Once = Once::new();
+         ONCE.call_once(|| log::warn!($($arg)+));
+      }};
+   }
+   once!("wallpaper: layout hook reached");
    let Some(found) = FOUND.get() else {
+      once!("wallpaper: skipped, elements not located");
       return;
    };
    if div.is_null() {
+      once!("wallpaper: skipped, null Div");
       return;
    }
    // SAFETY: the caller's live window.
    let Some(stack) = (unsafe { found.stack(window) }) else {
+      once!("wallpaper: skipped, no ID stack");
       return;
    };
    // SAFETY: as `style` reads them, from the `Div` being laid out.
@@ -419,25 +432,45 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
       !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
    };
-   if stack.len() > usize::from(has_id) {
+   let above = stack.len().saturating_sub(usize::from(has_id));
+   if (0..above).any(|index| stack.name(index).is_some()) {
+      once!(
+         "wallpaper: skipped a Div under named IDs (stack {}, own ID {has_id})",
+         stack.len()
+      );
       return;
    }
    let Some(url) = crate::wallpaper::url() else {
+      once!("wallpaper: skipped, no picture showing");
       return;
    };
    let app = crate::redraw::ui_app().unwrap_or(ptr::null_mut());
    let picture = gpui::with_app(app, || {
-      let mut image = gpui::image_filling(&url)?;
-      let mut holder = gpui::raw_div()?;
+      let Some(mut image) = gpui::image_filling(&url) else {
+         once!("wallpaper: no picture, img() not built (app null: {})", app.is_null());
+         return None;
+      };
+      let Some(mut holder) = gpui::raw_div() else {
+         once!("wallpaper: no picture, div() not built");
+         return None;
+      };
       // `Position::Absolute`.
       gpui::style_div(&mut holder, |s| {
          s.set(s.at.position, 1);
          s.lengths(&s.at.inset, gpui::gpui_px(0.0));
          s.lengths(&s.at.size, gpui::W_FULL);
       });
-      gpui::push_any(&mut holder, &mut image).then(|| gpui::div_any(holder)).flatten()
+      let picture = gpui::push_any(&mut holder, &mut image).then(|| gpui::div_any(holder)).flatten();
+      if picture.is_none() {
+         once!("wallpaper: no picture, holder not built");
+      }
+      picture
    });
    if let Some(picture) = picture {
+      once!(
+         "wallpaper: picture put in a root Div (stack {}, own ID {has_id}) from {url}",
+         stack.len()
+      );
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, vec![picture], Vec::new(), false) };
    }

@@ -524,7 +524,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("com beep", com_beep::install);
    feature("staff",|| staff::prepare(&ix));
    #[cfg(windows)]
-   let _ = guard("modal redraw", || modal::install_redraw(&ix));
+   // Forced redraws are how the modal, critical, paints in safe mode too.
+   health::always("modal_redraw", || modal::install_redraw(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("targeted_redraw", || redraw::install(&image, &ix));
    let _ = guard("modal", || modal::install(&image, &ix));
@@ -533,9 +534,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("ctrl_enter", || ctrl_enter::install(&image, &ix));
    feature("modal_dismiss", || modal::install_dismiss(&ix));
-   if X86_CODE && features_on {
-      let _ = guard("selectable", || selectable::install(&ix));
-      let _ = guard("edge_scroll", || edge_scroll::install(&ix));
+   if X86_CODE {
+      feature("selectable", || selectable::install(&ix));
+      feature("edge_scroll", || edge_scroll::install(&ix));
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
@@ -580,8 +581,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
-   if X86_CODE && features_on {
-      let _ = guard("views", || views::install(&ix));
+   if X86_CODE {
+      feature("views", || views::install(&ix));
    }
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));

@@ -104,7 +104,7 @@ pub fn show(plugin: &str, message: &str, color: Color, button: Option<String>) -
       color,
       button,
    });
-   crate::modal::refresh_overlays();
+   crate::notices::redraw();
    Some(id)
 }
 
@@ -116,7 +116,7 @@ pub fn dismiss(id: u64) -> bool {
    let gone = bars.len() != before;
    drop(bars);
    if gone {
-      crate::modal::refresh_overlays();
+      crate::notices::redraw();
    }
    gone
 }
@@ -133,7 +133,7 @@ pub fn remove_plugin(plugin: &str) {
    let gone = bars.len() != before;
    drop(bars);
    if gone {
-      crate::modal::refresh_overlays();
+      crate::notices::redraw();
    }
 }
 

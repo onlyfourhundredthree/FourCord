@@ -263,6 +263,13 @@ pub fn feature<R: Into<Outcome>>(name: &'static str, install: impl FnOnce() -> R
    record(name, Kind::Feature, run(name, skipping().as_deref(), install));
 }
 
+/// Runs and records a feature patch's installer as [`feature`] does, even when
+/// [`skip_features`] turned feature patches off: what it sets up, a critical
+/// patch needs too.
+pub fn always<R: Into<Outcome>>(name: &'static str, install: impl FnOnce() -> R) {
+   record(name, Kind::Feature, run(name, None, install));
+}
+
 /// What `install` came to, or [`Outcome::Skipped`] for `skip` without running
 /// it.
 fn run<R: Into<Outcome>>(name: &str, skip: Option<&str>, install: impl FnOnce() -> R) -> Outcome {

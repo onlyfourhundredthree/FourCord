@@ -43,9 +43,9 @@ static COPY: OnceLock<CopyFn> = OnceLock::new();
 /// The open page and its selection handle, [`Handle::words`] of it used.
 static HANDLE: Mutex<Option<(u64, [usize; 3])>> = Mutex::new(None);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = crate::located::SELECTABLE.get(ix);
-   match found {
+   let text = match found {
       Ok(found)
          if [found.text.size, found.scope.size, found.region_size]
             .iter()
@@ -56,16 +56,34 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
             "selectable text: text_into_any @ {:#x}",
             found.text_into_any
          );
+         Ok(())
       },
-      Ok(_) => log::warn!("selectable text: a value outgrew its room, page text stays plain"),
-      Err(err) => log::warn!("selectable text: {err}, page text stays plain"),
-   }
-   match crate::located::SELECTION_COPY.get(ix) {
+      Ok(_) => {
+         log::warn!("selectable text: a value outgrew its room, page text stays plain");
+         Err("selectable text: a value outgrew its room".to_owned())
+      },
+      Err(err) => {
+         log::warn!("selectable text: {err}, page text stays plain");
+         Err(format!("selectable text: {err}"))
+      },
+   };
+   let copy = match crate::located::SELECTION_COPY.get(ix) {
       Ok(copy) => {
          // SAFETY: `sigs` matched the copy function's shape on this build.
          let _ = COPY.set(unsafe { std::mem::transmute::<usize, CopyFn>(copy) });
+         Ok(())
       },
-      Err(err) => log::warn!("selectable text: {err}, Ctrl+C copies nothing"),
+      Err(err) => {
+         log::warn!("selectable text: {err}, Ctrl+C copies nothing");
+         Err(format!("selection copy: {err}"))
+      },
+   };
+   match (text, copy) {
+      (Ok(()), Ok(())) => crate::health::Outcome::Installed,
+      // Ctrl+C has nothing to copy without selectable text.
+      (Err(text), Ok(())) => crate::health::Outcome::Failed(text),
+      (Err(text), Err(copy)) => crate::health::Outcome::Failed(format!("{text}; {copy}")),
+      (Ok(()), Err(copy)) => crate::health::Outcome::Degraded(copy),
    }
 }
 

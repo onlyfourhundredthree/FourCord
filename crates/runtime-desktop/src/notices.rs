@@ -196,8 +196,15 @@ pub fn show(notice: Notice) -> Option<u64> {
       let extra = shown.len().saturating_sub(MAX_KEPT);
       shown.drain(..extra);
    }
-   crate::modal::refresh_overlays();
+   redraw();
    Some(id)
+}
+
+/// Redraws Discord for a banner or bar that came, went or ticked. The
+/// targeted notify falls back to a forced redraw when no `Overlays` view it
+/// reached was drawn lately (Settings' lingers after it closes).
+pub fn redraw() {
+   crate::modal::refresh_overlays();
 }
 
 /// Drops banners as they run out and redraws Discord, which nothing else does
@@ -222,7 +229,7 @@ fn expire(native_animation: bool) {
       if shown.len() != before || animate_at.is_some_and(|at| at <= now) {
          animate_at = None;
          drop(shown);
-         crate::modal::refresh_overlays();
+         redraw();
          continue;
       }
       let next = shown
@@ -244,7 +251,7 @@ fn expire(native_animation: bool) {
 
 pub fn dismiss(id: u64) {
    shown().retain(|shown| shown.id != id);
-   crate::modal::refresh_overlays();
+   redraw();
 }
 
 pub fn is_shown(id: u64) -> bool {
@@ -258,7 +265,7 @@ pub fn remove_plugin(plugin: &str) {
    shown.retain(|shown| shown.notice.source != plugin);
    if shown.len() != before {
       drop(shown);
-      crate::modal::refresh_overlays();
+      redraw();
    }
 }
 
