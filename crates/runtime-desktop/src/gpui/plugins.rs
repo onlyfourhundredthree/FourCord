@@ -81,7 +81,8 @@ pub(super) fn render_tab(
          let info = plugins.iter().find(|plugin| plugin.name == official.id);
          let on = info.is_some_and(|plugin| plugin.state.is_on());
          let name = phoenix_runtime::official::translated_name(official);
-         let found = matches_query(&name, Some(t(&official.description)), &query)
+         let description = official.translated_description();
+         let found = matches_query(&name, Some(&description), &query)
             || matches_query(&official.name, None, &query)
             || matches_query(&official.id, Some(&official.tags.join(" ")), &query);
          (ui.filter.keeps(on) && found).then(|| {
@@ -90,7 +91,7 @@ pub(super) fn render_tab(
                b,
                &official.id,
                &name,
-               t(&official.description),
+               &description,
                meta,
                info,
             )

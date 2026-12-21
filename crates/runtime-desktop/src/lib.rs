@@ -506,15 +506,17 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          "launcher.conf exists but cannot be read, leaving build expiry as shipped"
       ),
    }
-   let _ = guard("settings", || settings::install(&image, &ix));
+   let settings = guard("settings", || settings::install(&image, &ix));
    critical(
       "gpui",
       require(gpui::located(), "GPUI builders did not decode"),
    );
-   critical(
+   health::record(
       "settings",
-      require(
+      health::Kind::Critical,
+      critical_outcome(
          settings::hooked(),
+         settings,
          "the User Settings section render is not hooked",
       ),
    );
@@ -528,7 +530,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    health::always("modal_redraw", || modal::install_redraw(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("targeted_redraw", || redraw::install(&image, &ix));
-   let _ = guard("modal", || modal::install(&image, &ix));
+   let modal = guard("modal", || modal::install(&image, &ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("gpui_shortcuts", || gpui_shortcuts::install(&image, &ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -538,9 +540,13 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("selectable", || selectable::install(&ix));
       feature("edge_scroll", || edge_scroll::install(&ix));
    }
-   let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
+   let modal = critical_outcome(
+      modal::hooked(),
+      modal,
+      "Workspace::render_overlays is not hooked",
+   );
    health::record("notices", health::Kind::Feature, modal.clone());
-   critical("modal", modal);
+   health::record("modal", health::Kind::Critical, modal);
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("completions", || completions::install(&image, &ix));
@@ -643,10 +649,16 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("ready", || ready::install(&image, &ix));
       #[cfg(arm64_desktop)]
       feature("direct_calls", || route_direct_calls(&image));
-      let _ = guard("discord", || once("discord", || discord::install(&image, &ix)));
-      critical(
+      let discord = guard("discord", || once("discord", || discord::install(&image, &ix)));
+      health::record(
          "discord",
-         require(discord::hooked(), "the HTTP transport is not hooked"),
+         health::Kind::Critical,
+         // `None`: an earlier call already hooked it.
+         critical_outcome(
+            discord::hooked(),
+            discord.map(|outcome| outcome.unwrap_or(health::Outcome::Installed)),
+            "the HTTP transport is not hooked",
+         ),
       );
       // `once` runs either here first or not at all, so `None` never comes.
       feature("gateway_send", || {
@@ -669,6 +681,24 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    drop(ix);
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
    Ok(())
+}
+
+/// What a critical installer came to. Whether it counts as failed is decided by
+/// `hooked` alone, as before; the installer's own reason only replaces
+/// `missing` when it has one, and a hooked patch keeps its degraded notes.
+fn critical_outcome(
+   hooked: bool,
+   installed: Result<health::Outcome, String>,
+   missing: &str,
+) -> health::Outcome {
+   use health::Outcome;
+   let outcome = installed.unwrap_or_else(Outcome::Failed);
+   match (hooked, outcome) {
+      (false, Outcome::Failed(why)) => Outcome::Failed(why),
+      (false, _) => Outcome::Failed(missing.to_owned()),
+      (true, degraded @ Outcome::Degraded(_)) => degraded,
+      (true, _) => Outcome::Installed,
+   }
 }
 
 /// Hooks [`once`] ran, so [`start`]'s fallback never hooks what [`prepare`]

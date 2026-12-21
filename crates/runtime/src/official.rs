@@ -84,9 +84,22 @@ pub struct Official {
    /// The author's Discord avatar hash, when they have one.
    #[serde(default)]
    pub avatar:      Option<String>,
+   /// An English name, for plugins the site added without an `i18n.rs` pair.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub name_en:     Option<String>,
+   /// An English description, likewise.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub description_en: Option<String>,
 }
 
 impl Official {
+   /// The listed description in the interface language: an `i18n.rs` pair,
+   /// else `description_en` in English mode, else the Turkish text.
+   #[must_use]
+   pub fn translated_description(&self) -> String {
+      localized(&self.description, self.description_en.as_deref())
+   }
+
    /// Whether the entry is one FourCord can trust to name a file: a plain id
    /// and a full SHA-256.
    fn valid(&self) -> bool {
@@ -134,7 +147,19 @@ fn parse_compiled(body: &[u8]) -> Result<Vec<Official>, String> {
    check(entries)
 }
 
-fn check(entries: Vec<Official>) -> Result<Vec<Official>, String> {
+fn check(mut entries: Vec<Official>) -> Result<Vec<Official>, String> {
+   // A bad optional English text is dropped, as the site drops it, rather
+   // than rejecting the whole index over it.
+   let english = |text: &mut Option<String>| {
+      *text = text
+         .take()
+         .map(|text| text.trim().to_owned())
+         .filter(|text| !text.is_empty() && text.chars().count() <= 200);
+   };
+   for entry in &mut entries {
+      english(&mut entry.name_en);
+      english(&mut entry.description_en);
+   }
    let mut seen = std::collections::BTreeSet::new();
    for entry in &entries {
       if !entry.valid() || !seen.insert(entry.id.as_str()) {
@@ -239,7 +264,19 @@ pub fn display_name(id: &str) -> String {
 /// `plugin`'s listed name in the interface language.
 #[must_use]
 pub fn translated_name(plugin: &Official) -> String {
-   crate::i18n::t(&plugin.name).to_owned()
+   localized(&plugin.name, plugin.name_en.as_deref())
+}
+
+/// `turkish` in the interface language: the `i18n.rs` pair wins, then the
+/// index's own English text, then `turkish` itself.
+fn localized(turkish: &str, english: Option<&str>) -> String {
+   if crate::i18n::current() == crate::i18n::Language::English
+      && !crate::i18n::has_english(turkish)
+      && let Some(english) = english.filter(|text| !text.is_empty())
+   {
+      return english.to_owned();
+   }
+   crate::i18n::t(turkish).to_owned()
 }
 
 /// Whether FourCord loads and installs a plugin named `name`.
@@ -485,6 +522,8 @@ mod tests {
          author_id:   None,
          author:      None,
          avatar:      None,
+         name_en:     None,
+         description_en: None,
       }
    }
 
@@ -613,7 +652,7 @@ mod tests {
       let missing: Vec<_> = parse_compiled(COMPILED_INDEX.as_bytes())
          .unwrap()
          .into_iter()
-         .filter(|plugin| !crate::i18n::has_english(&plugin.name))
+         .filter(|plugin| plugin.name_en.is_none() && !crate::i18n::has_english(&plugin.name))
          .map(|plugin| format!("{:?} ({})", plugin.name, plugin.id))
          .collect();
       if !missing.is_empty() {

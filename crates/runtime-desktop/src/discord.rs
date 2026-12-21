@@ -62,6 +62,7 @@ mod outgoing;
 
 use crate::{
    clients,
+   health::Outcome,
    modal::{
       self,
       ChoiceOption,
@@ -490,15 +491,16 @@ pub fn hooked() -> bool {
 
 /// Locates Desktop Phoenix's `ReqwestTransport` and `SendFuture` vtable slots
 /// and installs request/response interception.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = crate::located::get("http::http_transport", || http::http_transport(ix));
    let mut found = match found {
       Ok(found) => found,
       Err(err) => {
          log::warn!("discord desktop: HTTP transport: {err}");
-         return;
+         return Outcome::Failed(format!("HTTP transport: {err}"));
       },
    };
+   let mut degraded = Vec::new();
    if !crate::X86_CODE
       && found.host_alloc.is_none()
       && let Some(alloc_or_oom) = crate::gpui::alloc_or_oom_addr()
@@ -510,7 +512,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             found.host_alloc = Some(alloc);
             found.host_dealloc = Some(dealloc);
          },
-         Err(err) => log::warn!("discord desktop: {err}, response bodies can't grow"),
+         Err(err) => {
+            log::warn!("discord desktop: {err}, response bodies can't grow");
+            degraded.push(format!("response bodies can't grow: {err}"));
+         },
       }
    }
    // Discord's API client calls `send` directly rather than through the
@@ -523,7 +528,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          Ok(trampoline) => trampoline,
          Err(err) => {
             log::warn!("discord desktop: HTTP send not hooked: {err}");
-            return;
+            return Outcome::Failed(format!("HTTP send not hooked: {err}"));
          },
       };
    // SAFETY: `http::http_transport` verified every target against
@@ -544,6 +549,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
       Err(ref err) => {
          log::warn!("discord desktop: responses are left alone: {err}");
+         degraded.push(format!("responses are left alone: {err}"));
          None
       },
    };
@@ -559,11 +565,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          .map(|addr| unsafe { std::mem::transmute::<usize, HostDeallocFn>(addr) }),
    };
    if INSTALLED.set(installed).is_err() {
-      return;
+      return Outcome::Skipped("the HTTP transport is already hooked".to_owned());
    }
    outgoing::install(ix, &found);
    let detour = match poll {
-      None => return,
+      None => return Outcome::degraded_by(&degraded),
       Some(Poll::Buffered(_)) => buffered_poll_detour as *const () as usize,
       Some(Poll::Streamed { .. }) => streamed_poll_detour as *const () as usize,
    };
@@ -582,8 +588,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             found.poll_slots.len(),
          );
       },
-      Err(err) => log::error!("discord desktop: failed to hook HTTP transport: {err}"),
+      Err(err) => {
+         log::error!("discord desktop: failed to hook HTTP transport: {err}");
+         degraded.push(format!("poll slots not hooked: {err}"));
+      },
    }
+   Outcome::degraded_by(&degraded)
 }
 
 /// # Safety

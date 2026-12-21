@@ -3,7 +3,9 @@ name: phoenix-watch
 # Watches Discord's Phoenix builds. A new build gets its signatures checked with
 # sigscan and one issue ("Yeni Phoenix sürümü: vX - imzalar: uyumlu|uyumsuz"),
 # which notifies the maintainer. A version that has an issue is never reported
-# twice. Scheduled runs start only from the default branch.
+# twice. Older open issues of this workflow for the same channel(s) are closed
+# with a comment once a newer build is reported. Scheduled runs start only from
+# the default branch.
 
 on:
   schedule:

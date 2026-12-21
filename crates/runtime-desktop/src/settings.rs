@@ -58,14 +58,17 @@ use phoenix_sigs::{
    },
 };
 
-use crate::gpui::{
-   self,
-   RawAnyElement,
-   RcFnVtbl,
-   Scratch,
-   SharedString,
-   Tab,
-   VecPusher,
+use crate::{
+   gpui::{
+      self,
+      RawAnyElement,
+      RcFnVtbl,
+      Scratch,
+      SharedString,
+      Tab,
+      VecPusher,
+   },
+   health::Outcome,
 };
 
 /// The last flag-gated settings page, `Other -> Phoenix` (24 up to 2.0.100825,
@@ -323,9 +326,12 @@ pub fn hooked() -> bool {
 
 /// Shows page 24, hooks `host::section`, and adds the FourCord entry, or takes
 /// page 24 over where the entry can't be added.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   if !patch_page_visibility(image, ix) || !gpui::locate(ix) {
-      return;
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
+   if !patch_page_visibility(image, ix) {
+      return Outcome::Failed("the settings page visibility guard is not patched".to_owned());
+   }
+   if !gpui::locate(ix) {
+      return Outcome::Failed("the GPUI builders did not locate".to_owned());
    }
    gpui::locate_select(ix);
    gpui::hosted::locate(ix);
@@ -333,7 +339,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       image,
       crate::located::get("locate::settings_section", || locate::settings_section(ix)),
    ) else {
-      return;
+      return Outcome::Failed("the User Settings section render is not hooked".to_owned());
    };
    if install_entry(image, ix, page_offset) {
       let _ = MODE.set(Mode::Entry);
@@ -341,8 +347,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "desktop settings: 4Cord has its own entry, page {} stays Phoenix",
          phoenix_page()
       );
+      Outcome::Installed
    } else {
-      relabel(image, ix);
+      relabel(image, ix)
    }
 }
 
@@ -355,7 +362,7 @@ fn found<T>(result: Found<T>) -> Option<T> {
 
 /// Falls back to page 24 as 403Cord (7-byte match for Phoenix): its `Phoenix`
 /// name and the `PHOENIX` that ends its id replaced in place.
-fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    const NAME: &[u8] = b"403Cord";
    const SUFFIX: &[u8] = b"403CORD";
    const _: () = assert!(NAME.len() == b"Phoenix".len());
@@ -364,7 +371,7 @@ fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let Some(label) = found(crate::located::get("locate::settings_label", || {
       locate::settings_label(ix)
    })) else {
-      return;
+      return Outcome::Degraded("the settings page label is not located".to_owned());
    };
    // SAFETY: exact-length string patches from `prepare`, before Discord's
    // threads run. The id holds the suffix, so it becomes `DESKTOP_403CORD`,
@@ -378,8 +385,12 @@ fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(()) => {
          let _ = MODE.set(Mode::TakeOver);
          log::info!("desktop settings: page {} is 403Cord", phoenix_page());
+         Outcome::Installed
       },
-      Err(err) => log::warn!("desktop settings: relabel failed: {err}"),
+      Err(err) => {
+         log::warn!("desktop settings: relabel failed: {err}");
+         Outcome::Degraded(format!("the settings page is not relabeled: {err}"))
+      },
    }
 }
 

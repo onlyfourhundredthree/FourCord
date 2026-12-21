@@ -11,9 +11,12 @@
   -Mode Report  for each listed version stages the build (`FourCord.exe
                 --stage-phoenix`), runs `sigscan <Discord.exe> check`, and opens
                 one issue per version: "Yeni Phoenix sürümü: vX - imzalar:
-                uyumlu|uyumsuz".
+                uyumlu|uyumsuz". Then it closes this workflow's older open
+                issues whose channels (the "- Kanallar:" body line) are all
+                covered by the new build, with a short comment pointing at it.
+                Issues lacking the auto-opened footer are never touched.
 
-  -DryRun prints what would be asked of GitHub and never creates an issue, and
+  -DryRun prints what would be asked of GitHub and never creates or closes an issue, and
   Detect then treats every version as new. The same script runs by hand.
 #>
 param(
@@ -53,6 +56,34 @@ function Test-Reported([string]$version) {
       if ($issue.title.StartsWith("$titleStart$version ") -or $issue.title -eq "$titleStart$version") { return $true }
    }
    return $false
+}
+
+# Closes this workflow's open issues for older builds once a newer one is reported.
+# The channels come from the "- Kanallar:" body line (titles carry none); an old
+# issue is closed only when all its channels moved on to the new build, so one
+# still current on another channel stays open. The footer line is the ownership
+# mark: issues without it were not opened by this workflow and are never touched.
+function Close-Superseded([string]$version, [string[]]$channels, [int]$newNumber) {
+   $footer = '`phoenix-watch` iş akışı tarafından otomatik açıldı'
+   try {
+      $open = gh issue list --state open --search "`"$titleStart`" in:title" --json number,title,body --limit 100 | ConvertFrom-Json
+      foreach ($old in $open) {
+         if ($old.number -eq $newNumber) { continue }
+         if ($old.title -notmatch '^Yeni Phoenix sürümü: v(\d+(?:\.\d+)+)(?: |$)') { continue }
+         $oldVersion = $Matches[1]
+         if (-not "$($old.body)".Contains($footer)) { continue }
+         if ("$($old.body)" -notmatch '(?m)^- Kanallar: (.+?)\s*$') { continue }
+         $oldChannels = @($Matches[1] -split ',\s*' | Where-Object { $_ })
+         if ($oldChannels.Count -eq 0 -or @($oldChannels | Where-Object { $channels -notcontains $_ }).Count -gt 0) { continue }
+         $older = $false
+         try { $older = [version]$oldVersion -lt [version]$version } catch { continue }
+         if (-not $older) { continue }
+         $refer = if ($newNumber -gt 0) { " (#$newNumber)" } else { '' }
+         gh issue close $old.number --comment "v$version yayınlandı$refer, bu sürüm artık güncel değil."
+      }
+   } catch {
+      Write-Warning "Eski issue'lar kapatılamadı: $($_.Exception.Message)"
+   }
 }
 
 if ($Mode -eq 'Detect') {
@@ -119,9 +150,13 @@ _Bu issue ``phoenix-watch`` iş akışı tarafından otomatik açıldı._
    if ($DryRun) {
       Write-Host "--- $title"
       Write-Host $body
+      Write-Host "--- (DryRun) açık, aynı kanallardaki ($((@($build.channels)) -join ', ')) daha eski phoenix-watch issue'ları v$version için kapatılırdı."
    } else {
       $file = Join-Path $dir 'issue.md'
       Set-Content -Encoding utf8 $file $body
-      gh issue create --title $title --body-file $file
+      $url = gh issue create --title $title --body-file $file
+      Write-Host $url
+      $number = if ("$url" -match '/issues/(\d+)\s*$') { [int]$Matches[1] } else { 0 }
+      Close-Superseded $version @($build.channels) $number
    }
 }

@@ -1,5 +1,5 @@
 // @description Üyenin, kanalın veya sunucunun izinlerini ve bu izinleri hangi rollerin verdiğini gösterir (Vencord PermissionsViewer).
-// @version 1.2.0
+// @version 1.3.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -606,9 +606,11 @@ if (phoenix.ui.addMenuAction) {
         if (g) openModal({ kind: "channel", id: ctx.channelId ?? ctx.id }, g);
       },
     }),
+    // The server list's right click menu (Vencord's "guild-context"): every
+    // role of the server, as Vencord lists them.
     phoenix.ui.addMenuAction({
       target: "guild",
-      label,
+      label: L("Sunucu İzinleri", "Server Permissions"),
       onPress: (ctx) => openModal({ kind: "guild", id: ctx.id }, ctx.guildId ?? ctx.id),
     }),
   );

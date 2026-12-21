@@ -923,6 +923,29 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Yüklenmemiş kullanıcıların etiketlerinde \"@unknown-user\" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.",
       "Shows the real name instead of \"@unknown-user\" for mentions of users the client hasn't loaded, fetching them from Discord and caching them.",
    ),
+   // Safe-mode recovery dialogs.
+   ("4Cord - Yama Hatası", "4Cord - Patch Error"),
+   (
+      "4Cord {} bu Discord sürümünü yamalayamadı:\n\n{}\n\nBu bir geliştirme sürümü{}; 4Cord geliştirme sürümlerini güncellemez. Daha yeni bir sürüm derleyin veya Discord'u kurulu 4Cord başlatıcısıyla açın.",
+      "4Cord {} could not patch this Discord build:\n\n{}\n\nThis is a development build{}, which 4Cord does not update. Build a newer one, or start Discord through the installed 4Cord launcher.",
+   ),
+   (
+      "4Cord {} bu Discord sürümünü yamalayamadı:\n\n{}\n\nDiscord büyük olasılıkla 4Cord'dan önce güncellendi. 4Cord güncellemesi aranıp şimdi yüklensin mi?",
+      "4Cord {} could not patch this Discord build:\n\n{}\n\nDiscord most likely updated before 4Cord did. Check for a 4Cord update and install it now?",
+   ),
+   (
+      "Güncelleme denetimi başarısız oldu: {}\n\nDaha sonra 4Cord tepsi menüsünden tekrar deneyin.",
+      "The update check failed: {}\n\nTry again later from the 4Cord tray menu.",
+   ),
+   (
+      "4Cord {} zaten en son sürüm. Discord büyük olasılıkla, bu sürüm için bir 4Cord derlemesi yayımlanmadan önce güncellendi.\n\nYayımlanana kadar Discord'u 4Cord yamaları kapalı (--gate-only) başlatın ya da bir güncelleme bekleyin. Bu soru, bu Discord sürümü ve 4Cord sürümü için bir daha sorulmaz.",
+      "4Cord {} is already the latest release. Discord likely updated before a 4Cord build for it shipped.\n\nUntil one does, start Discord with 4Cord's patches off (--gate-only), or wait for an update. This is not asked again for this Discord build and 4Cord version.",
+   ),
+   ("4Cord {} yüklenemedi: {}", "Installing 4Cord {} failed: {}"),
+   (
+      "4Cord {} sürümüne güncellendi ancak Discord yeniden başlatılamadı ({}). Discord'u kapatıp 4Cord'u tekrar açın.",
+      "4Cord updated to {}, but Discord could not be restarted ({}). Quit Discord and open 4Cord again.",
+   ),
 ];
 
 #[cfg(test)]

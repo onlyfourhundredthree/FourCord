@@ -44,16 +44,25 @@ foreach ($entry in $entries) {
    if (-not $version) { throw "$($entry.id).js: missing // @version in its header" }
    $listed[$entry.id] = $true
    $tags = ($entry.tags | ForEach-Object { ConvertTo-JsonText $_ }) -join ', '
-   $blocks += @(
+   # name_en / description_en are optional English texts; kept only when present,
+   # trimmed and at most 200 characters, as the runtime and the site keep them.
+   $english = @()
+   foreach ($key in 'name_en', 'description_en') {
+      $text = "$($entry.$key)".Trim()
+      if ($text -and $text.Length -le 200) { $english += "    `"$key`": $(ConvertTo-JsonText $text)," }
+   }
+   $lines = @(
       '  {',
       "    `"id`": $(ConvertTo-JsonText $entry.id),",
       "    `"name`": $(ConvertTo-JsonText $entry.name),",
-      "    `"description`": $(ConvertTo-JsonText $entry.description),",
+      "    `"description`": $(ConvertTo-JsonText $entry.description),"
+   ) + $english + @(
       "    `"tags`": [$tags],",
       "    `"version`": $(ConvertTo-JsonText $version),",
       "    `"sha256`": $(ConvertTo-JsonText $sha)",
       '  }'
-   ) -join "`n"
+   )
+   $blocks += ($lines -join "`n")
    Write-Host "$($entry.id) $version $sha"
 }
 

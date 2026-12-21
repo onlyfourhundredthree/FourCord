@@ -165,7 +165,7 @@ fn page_title(name: &str) -> String {
 /// what it is, with its switch on the card.
 fn listed_page(name: &str) -> Option<PageModalSpec> {
    let (description, version) = if let Some(official) = crate::official::find(name) {
-      (t(&official.description).to_owned(), official.version)
+      (official.translated_description(), official.version)
    } else {
       let entry = phoenix_runtime::community::find(name)?;
       (entry.description, entry.version)

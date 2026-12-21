@@ -19,6 +19,7 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n::tf;
 use phoenix_runtime::update::{
    self,
    Update,
@@ -31,7 +32,9 @@ use phoenix_ui_desktop::{
 
 use crate::managed;
 
-const TITLE: &str = "4Cord - Patch Error";
+fn title() -> &'static str {
+   phoenix_runtime::i18n::t("4Cord - Yama Hatası")
+}
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -63,11 +66,12 @@ fn run() {
          .as_ref()
          .map_or_else(String::new, |path| format!(" ({})", path.display()));
       alert(
-         TITLE,
-         &format!(
-            "4Cord {VERSION} could not patch this Discord build:\n\n{failed}\n\nThis is a \
-             development build{from}, which 4Cord does not update. Build a newer one, or start \
-             Discord through the installed 4Cord launcher."
+         title(),
+         &tf(
+            "4Cord {} bu Discord sürümünü yamalayamadı:\n\n{}\n\nBu bir geliştirme sürümü{}; \
+             4Cord geliştirme sürümlerini güncellemez. Daha yeni bir sürüm derleyin veya \
+             Discord'u kurulu 4Cord başlatıcısıyla açın.",
+            &[&VERSION, &failed, &from],
          ),
       );
       return;
@@ -88,11 +92,12 @@ fn run() {
          log::info!("recovery: {ANSWERED}: {err}");
       }
    };
-   let asked = format!(
-      "4Cord {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
-       updated before 4Cord did. Check for a 4Cord update and install it now?"
+   let asked = tf(
+      "4Cord {} bu Discord sürümünü yamalayamadı:\n\n{}\n\nDiscord büyük olasılıkla 4Cord'dan \
+       önce güncellendi. 4Cord güncellemesi aranıp şimdi yüklensin mi?",
+      &[&VERSION, &failed],
    );
-   if !confirm(TITLE, &asked) {
+   if !confirm(title(), &asked) {
       log::info!("recovery: update declined");
       remember();
       return;
@@ -101,9 +106,11 @@ fn run() {
       Ok(update) => update,
       Err(err) => {
          alert(
-            TITLE,
-            &format!(
-               "The update check failed: {err}\n\nTry again later from the 4Cord tray menu."
+            title(),
+            &tf(
+               "Güncelleme denetimi başarısız oldu: {}\n\nDaha sonra 4Cord tepsi menüsünden \
+                tekrar deneyin.",
+               &[&err],
             ),
          );
          return;
@@ -113,12 +120,13 @@ fn run() {
    else {
       remember();
       alert(
-         TITLE,
-         &format!(
-            "4Cord {VERSION} is already the latest release. Discord likely updated before a \
-             4Cord build for it shipped.\n\nUntil one does, start Discord with 4Cord's patches \
-             off (--gate-only), or wait for an update. This is not asked again for this \
-             Discord build and 4Cord version."
+         title(),
+         &tf(
+            "4Cord {} zaten en son sürüm. Discord büyük olasılıkla, bu sürüm için bir 4Cord \
+             derlemesi yayımlanmadan önce güncellendi.\n\nYayımlanana kadar Discord'u 4Cord \
+             yamaları kapalı (--gate-only) başlatın ya da bir güncelleme bekleyin. Bu soru, bu \
+             Discord sürümü ve 4Cord sürümü için bir daha sorulmaz.",
+            &[&VERSION],
          ),
       );
       return;
@@ -126,8 +134,8 @@ fn run() {
    if let Err(err) = install_loader(&version, &update) {
       log::error!("recovery: {err}");
       alert(
-         TITLE,
-         &format!("Installing 4Cord {version} failed: {err}"),
+         title(),
+         &tf("4Cord {} yüklenemedi: {}", &[&version, &err]),
       );
       return;
    }
@@ -144,10 +152,11 @@ fn run() {
    log::info!("recovery: installed FourCord {version}, restarting");
    if let Err(err) = restart() {
       alert(
-         TITLE,
-         &format!(
-            "4Cord updated to {version}, but Discord could not be restarted ({err}). Quit \
-             Discord and open 4Cord again."
+         title(),
+         &tf(
+            "4Cord {} sürümüne güncellendi ancak Discord yeniden başlatılamadı ({}). Discord'u \
+             kapatıp 4Cord'u tekrar açın.",
+            &[&version, &err],
          ),
       );
    }

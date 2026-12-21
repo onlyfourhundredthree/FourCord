@@ -1936,7 +1936,9 @@ declare namespace Phoenix {
     /// A row in the context menu on a person (the member list, a message's
     /// author, a voice channel, a DM), on a channel in the channel list, or on
     /// a server in the server list, under Discord's own rows. The menu closes
-    /// on press. Desktop only.
+    /// on press. Desktop only. `"guild"` is the server icon's right-click menu
+    /// only; the dropdown under the server name is a different view and gets
+    /// no plugin rows.
     addMenuAction?(options: {
       target: "user" | "channel" | "guild";
       label: string;

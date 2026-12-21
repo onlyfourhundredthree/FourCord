@@ -107,6 +107,7 @@ use crate::{
       gpui_px,
       intern_str,
    },
+   health::Outcome,
    located::LazyIndex,
    os::{
       DesktopOs,
@@ -2432,14 +2433,14 @@ fn install_mouse_down_fallback(ix: &LazyIndex<'_>, div: &DivLayout) {
 /// Locates Discord's native `Modal`, `Div::id`, `TextInput`/`TextArea`, and
 /// window root render, then hooks `WindowRoot::render`.
 #[expect(clippy::too_many_lines, reason = "one symbol table per located group")]
-pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> Outcome {
    let (Some(_), Some(gpui_layout)) = (gpui::div_into_any_addr(), gpui::layout()) else {
       log::warn!("desktop modal: GPUI builders unavailable, skipping");
-      return;
+      return Outcome::Failed("the GPUI builders are unavailable".to_owned());
    };
    if !gpui::supports_push_any() {
       log::warn!("desktop modal: Div::child(AnyElement) unavailable, skipping");
-      return;
+      return Outcome::Failed("Div::child(AnyElement) is unavailable".to_owned());
    }
    let located = crate::located::MODAL.get(ix);
    let found = match located {
@@ -2448,7 +2449,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          log::warn!("desktop modal: {err}, native modals disabled");
          #[cfg(arm64_desktop)]
          install_mouse_down_fallback(ix, &gpui_layout.div);
-         return;
+         return Outcome::Failed(format!("native modals disabled: {err}"));
       },
    };
    set_dismiss(&found.dismiss, gpui_layout.div.interactivity);
@@ -2478,11 +2479,12 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       Ok(sym) => sym,
       Err(err) => {
          log::warn!("desktop modal: {err}, native modals disabled");
-         return;
+         return Outcome::Failed(format!("native modals disabled: {err}"));
       },
    };
    let _ = MODAL_SYM.set(modal_sym);
 
+   let mut degraded = Vec::new();
    match crate::located::TEXT_FIELDS.get(ix) {
       Ok(tf) => {
          let wrapped = (|| -> Result<TextFieldSymbols, &'static str> {
@@ -2553,11 +2555,13 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
             },
             Err(err) => {
                log::warn!("desktop modal: native TextInput/TextArea thunk failed: {err}");
+               degraded.push(format!("native text fields: thunk failed: {err}"));
             },
          }
       },
       Err(err) => {
          log::warn!("desktop modal: native TextInput/TextArea unavailable: {err}");
+         degraded.push(format!("native text fields unavailable: {err}"));
       },
    }
 
@@ -2565,7 +2569,9 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    // arm64's return slot thunks carry seven arguments after the slot.
    if !crate::X86_CODE && args > 8 {
       log::warn!("desktop modal: Workspace::render_overlays takes {args} arguments, skipping");
-      return;
+      return Outcome::Failed(format!(
+         "Workspace::render_overlays takes {args} arguments, more than the hook supports"
+      ));
    }
    OVERLAY_ARGS.store(args, Ordering::Release);
    if let Some(scope) = found.overlay_scope {
@@ -2583,10 +2589,10 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          "desktop modal: overlay render hook failed",
       )
    }) else {
-      return;
+      return Outcome::Failed("the Workspace::render_overlays hook failed".to_owned());
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
-   install_settings_layer(image, ix);
+   degraded.extend(install_settings_layer(image, ix));
    install_transitions(ix);
    crate::notices::enable(ANIMATION_FRAME.get().is_some());
    log::info!(
@@ -2595,32 +2601,35 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       found.vec_push_any,
       found.layout,
    );
+   Outcome::degraded_by(&degraded)
 }
 
 /// Hooks the Settings layer's render, so modals opened over Settings draw
-/// above it.
-fn install_settings_layer(image: &Image<'static>, ix: &LazyIndex<'_>) {
+/// above it. Why they don't, when they don't.
+fn install_settings_layer(image: &Image<'static>, ix: &LazyIndex<'_>) -> Option<String> {
    let located = crate::located::get("settings::settings_layer", || settings::settings_layer(ix));
    let func = match located {
       Ok(func) => func,
       Err(err) => {
          log::warn!("desktop modal: {err}, modals stay under Settings");
-         return;
+         return Some(format!("modals stay under Settings: {err}"));
       },
    };
    // SAFETY: from `prepare`, before Discord's threads run; the detour has the
    // Settings layer render's sret signature.
-   if let Some(orig) = unsafe {
+   let Some(orig) = (unsafe {
       crate::hook_sret::<SettingsLayerFn>(
          image,
          func,
          settings_layer_detour as *const () as usize,
          "desktop modal: Settings layer hook failed",
       )
-   } {
-      let _ = ORIG_SETTINGS_LAYER.set(orig);
-      log::info!("desktop modal: hooked Settings layer @ {func:#x}");
-   }
+   }) else {
+      return Some("modals stay under Settings: the Settings layer hook failed".to_owned());
+   };
+   let _ = ORIG_SETTINGS_LAYER.set(orig);
+   log::info!("desktop modal: hooked Settings layer @ {func:#x}");
+   None
 }
 
 fn install_transitions(ix: &LazyIndex<'_>) {
