@@ -4,16 +4,16 @@
     "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.5.1",
-    "sha256": "27e201dc61effa98a4eea5fcd004ef2de5c8fbeb92b10bae35527fc04035c224"
+    "version": "1.5.2",
+    "sha256": "237a05bc6baeeacaeb7fa783a49198049498ecafec80205c8bca9b3a9b73b1e4"
   },
   {
     "id": "relationship-notifier",
     "name": "İlişki Bildirici",
     "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
     "tags": ["Sosyal", "Bildirim"],
-    "version": "1.4.1",
-    "sha256": "1829c87fed7aeed4a5c208da4be1e67b776fc5a917bca2ca9fcffc071d8c88ee"
+    "version": "1.4.2",
+    "sha256": "68193216ca3cd6bb55af387624b0a86258ef15ed3da17e7fa5db9656c3f0e118"
   },
   {
     "id": "platform-indicators",
@@ -92,8 +92,8 @@
     "name": "İzin Görüntüleyici",
     "description": "Profilde üyenin sunucudaki izinlerini ve bu izinleri hangi rollerin verdiğini gösterir.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.1.1",
-    "sha256": "a6a94e8c3657c6bafd2a587f6054512a8699760f9cfd86b9674bdcd97f040b3a"
+    "version": "1.2.0",
+    "sha256": "ae2dc8cae89a35b897a78c13a0ebfb98224d6cf877fcd560b5b9bd807562a26b"
   },
   {
     "id": "valid-reply",

@@ -1474,6 +1474,8 @@ declare namespace Phoenix {
   interface ProfileContext extends UiContext {
     /// Null for profiles with a default avatar.
     userId?: string;
+    /// The server the profile was opened in, where known (Desktop `addProfileSection`).
+    guildId?: string;
   }
 
   /// An SVG icon: its shape is filled with `color` (32-bit ARGB), whatever fills the source has.
@@ -1954,10 +1956,18 @@ declare namespace Phoenix {
       relabel?(ctx: MenuContext): (string | { label: string; icon?: Icon; danger?: boolean })[];
     }): Remover;
     /// A section at the end of a profile's main tab.
+    /// Desktop: drawn under the role list of a server member's profile (the popout and the full
+    /// profile), so it shows only in servers: `title` (with an `action` button by it), then each
+    /// item `render` returns as a chip in its `color`, wrapping. `ctx` names the user and, where
+    /// Discord fetched the profile for a server, `guildId`. What `render` returns is kept per user
+    /// and server until `update()` (every profile) or `update(userId)`; returning nothing or an
+    /// empty array draws no section.
     addProfileSection(options: {
       title: string;
       priority?: number;
-      render(ctx: ProfileContext): Rendered | Promise<Rendered>;
+      render(ctx: ProfileContext): Rendered | Rendered[] | Promise<Rendered | Rendered[]>;
+      /// Desktop: a small text button by the title; `onPress` gets the profile open then.
+      action?: { label: string; onPress(ctx: ProfileContext): void };
     }): Remover;
     /// A tab of its own on profiles, after Phoenix's tabs. `render` runs when the profile opens
     /// (not when the tab is picked), and its page stays until `update`.

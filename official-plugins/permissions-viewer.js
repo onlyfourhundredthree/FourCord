@@ -1,5 +1,5 @@
 // @description Üyenin, kanalın veya sunucunun izinlerini ve bu izinleri hangi rollerin verdiğini gösterir (Vencord PermissionsViewer).
-// @version 1.1.1
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -10,8 +10,9 @@ const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
 // Vencord's PermissionsViewer: a member's permissions coloured by the role that
-// grants them (here a profile tab, as the profile has no popout hook), and a
-// roles/users modal reachable from the user, channel and server context menus.
+// grants them (chips under the roles in the server profile popout, and a
+// profile tab), and a roles/users modal reachable from the popout's Details
+// button and the user, channel and server context menus.
 // Roles, members and channels come from Discord's API; bitfields are combined here.
 
 const settings = phoenix.settings.define({
@@ -481,6 +482,7 @@ async function build(ctx, tab) {
         onPress: () => {
           settings.permissionsSortOrder = highest() ? "Lowest Role" : "Highest Role";
           tab?.update(userId);
+          section?.update?.();
         },
       },
       { label: L("Rol Detayları", "Role Details"), onPress: () => openModal({ kind: "user", id: userId }, guildId) },
@@ -529,9 +531,59 @@ const tab = phoenix.ui.addProfileTab({
   },
 });
 
+// ---------------------------------------------------------------- popout section
+
+// Chips under the member's roles in the server profile popout, like Vencord:
+// one per permission, coloured by the first granting role in sort order.
+async function chips(ctx) {
+  const userId = ctx.userId;
+  const guildId = ctx.guildId ?? phoenix.navigation.current()?.guildId;
+  if (!userId || !guildId) return null;
+  const [guild, roles, profile] = await Promise.all([
+    loadGuild(guildId),
+    loadRoles(guildId),
+    loadProfile(guildId, userId),
+  ]);
+  const member = profile?.guild_member;
+  if (!member) return null;
+  const { bits, held, owner, admin } = guildPerms(guild, roles, member.roles ?? [], userId);
+  const sorted = sortRoles(held);
+  const out = [];
+  if (owner) out.push({ text: L("Sunucu Sahibi", "Server Owner"), color: GREEN });
+  else if (admin) out.push({ text: L("Yönetici", "Administrator"), color: GREEN });
+  for (const p of PERMS) {
+    if (!has(bits, p)) continue;
+    const by = sorted.find((r) => {
+      const b = big(r.permissions);
+      return has(b, p) || (b & ADMIN) !== 0n;
+    });
+    out.push({ text: ptitle(p), color: roleColor(by) });
+  }
+  return out;
+}
+
+const section = phoenix.ui.addProfileSection({
+  title: L("İzinler", "Permissions"),
+  async render(ctx) {
+    try {
+      return await chips(ctx);
+    } catch (e) {
+      phoenix.log.warn("permissions-viewer: izinler alınamadı", e);
+      return null;
+    }
+  },
+  action: {
+    label: L("Detaylar", "Details"),
+    onPress: (ctx) => {
+      const g = ctx.guildId ?? phoenix.navigation.current()?.guildId;
+      if (ctx.userId && g) openModal({ kind: "user", id: ctx.userId }, g);
+    },
+  },
+});
+
 // ---------------------------------------------------------------- menus
 
-const removers = [tab];
+const removers = [tab, section];
 if (phoenix.ui.addMenuAction) {
   const label = L("İzinleri Görüntüle", "View Permissions");
   const nav = () => phoenix.navigation.current()?.guildId ?? null;
