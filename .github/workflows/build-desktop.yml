@@ -37,8 +37,13 @@ jobs:
         run: cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop
 
       - name: Build Windows release binaries
+        # Symbols are CI-only so local release builds stay unchanged: the profile's
+        # `strip = true` makes rustc pass /DEBUG:NONE (no PDB), so override it here.
+        # /MAP (no path) writes <image>.map next to each linked image.
         env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/MAP"
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+          CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
         run: cargo build --release -p phoenix-loader -p phoenix-inject -p sigscan
 
       - name: Stage Windows release files
@@ -55,6 +60,27 @@ jobs:
         with:
           name: FourCord-windows-x86_64
           path: dist/*
+          if-no-files-found: error
+
+      # Kept out of dist/release assets: only for symbolizing user crash dumps.
+      - name: Collect symbols
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force symbols | Out-Null
+          Copy-Item target/release/fourcord_core.pdb symbols/ -ErrorAction Stop
+          Copy-Item target/release/FourCord.pdb symbols/ -ErrorAction SilentlyContinue
+          # Cargo's build-dir layout puts the map under build/phoenix-loader/<hash>/out.
+          $map = Get-ChildItem target/release -Recurse -Filter fourcord_core.map | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $map) { throw 'fourcord_core.map not found' }
+          Copy-Item $map.FullName symbols/ -ErrorAction Stop
+          Get-ChildItem symbols | Select-Object Name, Length
+
+      - name: Upload symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: FourCord-windows-x86_64-symbols-${{ github.sha }}
+          path: symbols/*
+          retention-days: 90
           if-no-files-found: error
 
   publish:

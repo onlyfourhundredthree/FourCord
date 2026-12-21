@@ -507,6 +507,10 @@ pub(crate) fn close(id: u64) {
 
 /// Sends what the user did on page `id` to the plugin that opened it.
 pub fn event(id: u64, event: PageEvent) {
+   // Wasm pages build no areas, so they get no right clicks.
+   if matches!(event, PageEvent::ContextMenu(_)) {
+      return;
+   }
    let found = {
       let mut pages = lock(&PAGES);
       let Some(page) = pages.get(&id) else {
@@ -517,6 +521,7 @@ pub fn event(id: u64, event: PageEvent) {
             page.keys.get(key).and_then(Weak::upgrade)
          },
          PageEvent::Dismissed => Some(Arc::clone(&page.root)),
+         PageEvent::ContextMenu(_) => None,
       };
       let session = page.session.clone();
       let closed = matches!(event, PageEvent::Dismissed)
@@ -549,6 +554,8 @@ pub fn event(id: u64, event: PageEvent) {
          UiEvent::Input(text)
       },
       PageEvent::Dismissed => UiEvent::Dismissed,
+      // Returned above.
+      PageEvent::ContextMenu(_) => return,
    };
    drop(data);
    // A pick draws from the page's snapshot, so the user's pick only shows

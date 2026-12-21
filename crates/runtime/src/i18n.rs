@@ -188,6 +188,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Oyun Etkinliği Düğmesi", "GameActivityToggle"),
    ("Aynı Kanalda Kal", "KeepCurrentChannel"),
    ("Görev Çubuğu Tıklama Düzeltmesi", "TaskbarClickFix"),
+   ("Spotify Kontrolleri", "SpotifyControls"),
+   ("İzin Görüntüleyici", "PermissionsViewer"),
+   ("Geçerli Yanıt", "ValidReply"),
+   ("Geçerli Kullanıcı", "ValidUser"),
    ("Henüz yüklenmedi, açınca indirilir", "Not installed yet, downloaded when switched on"),
    ("Gönder", "Submit"),
    ("Sil", "Delete"),
@@ -721,6 +725,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
       "Open User Settings -> 4Cord, or press {} for DevTools",
    ),
+   ("Kullanıcı Ayarları -> 4Cord'u açın", "Open User Settings -> 4Cord"),
    ("4Cord hazır", "4Cord is ready"),
    ("4Cord {} uygulanamadı: {}", "Couldn't apply 4Cord {}: {}"),
    ("uygulamak için yeniden başlat", "restart to apply"),
@@ -894,8 +899,24 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Adds a button next to the mic and deafen buttons to toggle game activity. Use /spotifyactivity to toggle Spotify activity.",
    ),
    (
-      "Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).",
-      "Stops Discord from opening and then instantly minimizing when its taskbar button is clicked during a voice call (temporary fix for a Discord bug).",
+      "Ses kanalındayken görev çubuğu veya Alt+Tab ile geçince Discord'un küçültülmüş kalıp uyarı sesi çıkarmasını engeller (Discord hatası için geçici düzeltme).",
+      "Stops Discord from staying minimized with a warning sound when you switch to it from the taskbar or Alt+Tab during a voice call (temporary fix for a Discord bug).",
+   ),
+   (
+      "Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.",
+      "Adds a Spotify player above your account panel: cover, track, progress bar, play/pause, previous/next, shuffle and repeat. Uses the Spotify account linked to Discord; Spotify Premium required.",
+   ),
+   (
+      "Profilde üyenin sunucudaki izinlerini ve bu izinleri hangi rollerin verdiğini gösterir.",
+      "Shows a member's server permissions and which roles grant them.",
+   ),
+   (
+      "Yanıtladığı mesaj yüklü olmadığında \"Orijinal mesaj silindi\" yazmak yerine mesajı Discord'dan çekip gösterir.",
+      "Fetches the replied-to message from Discord and shows it instead of \"Original message was deleted\" when it isn't loaded.",
+   ),
+   (
+      "Yüklenmemiş kullanıcıların etiketlerinde \"@unknown-user\" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.",
+      "Shows the real name instead of \"@unknown-user\" for mentions of users the client hasn't loaded, fetching them from Discord and caching them.",
    ),
 ];
 

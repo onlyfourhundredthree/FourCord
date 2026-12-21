@@ -226,7 +226,8 @@ pub unsafe fn new_slider_state(out: *mut c_void, app: *mut c_void, value: f32) -
 }
 
 /// Discord's `Slider` drawing `state`, with a tick under the track at each
-/// of `marks`.
+/// of `marks`, and the value bubble over the thumb while `bubble` and no mark
+/// is labeled.
 ///
 /// # Safety
 ///
@@ -235,6 +236,7 @@ pub unsafe fn slider(
    id: &str,
    state: *const c_void,
    marks: &[(f32, Option<&str>)],
+   bubble: bool,
 ) -> Option<RawAnyElement> {
    let found = SLIDER.get()?;
    let sym = SYMBOLS.get()?;
@@ -277,7 +279,7 @@ pub unsafe fn slider(
    raw.put(found.percent, false);
    raw.put(
       found.no_bubble,
-      marks.iter().any(|(_, label)| label.is_some()),
+      !bubble || marks.iter().any(|(_, label)| label.is_some()),
    );
    let mut out = MaybeUninit::<RawAnyElement>::uninit();
    // SAFETY: moves the slider into a 32-byte `AnyElement`.

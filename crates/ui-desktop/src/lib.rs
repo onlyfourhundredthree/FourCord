@@ -219,6 +219,17 @@ trait DesktopHost {
 
    fn notify(_title: &str, _body: &str) {}
 
+   /// Shows a notification outside Discord's window, false when it couldn't.
+   fn notify_outside(_title: &str, _body: Option<&str>) -> bool {
+      false
+   }
+
+   /// Whether one of Discord's windows is in front and not minimized, so
+   /// what it draws can be seen. True where the OS can't tell.
+   fn in_front() -> bool {
+      true
+   }
+
    fn notify_caps() -> NotifyCaps {
       NotifyCaps::default()
    }
@@ -279,7 +290,8 @@ fn config() -> Option<&'static TrayConfig> {
    CONFIG.get()
 }
 
-/// Starts the desktop system tray icon, which opens `DevTools`.
+/// Starts the desktop system tray icon, which opens `DevTools` in Developer
+/// Mode and the plugins folder otherwise.
 pub fn start_tray(config: TrayConfig) {
    let _ = CONFIG.set(config);
    Os::start_tray();
@@ -338,9 +350,34 @@ pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)
 }
 
+static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Tells the tray, shortcut and [`open_devtools`] whether Developer Mode is on.
+/// With it off the `DevTools` entry points must not exist for the user.
+pub fn set_developer_mode(on: bool) {
+   DEVELOPER_MODE.store(on, Ordering::Relaxed);
+   #[cfg(windows)]
+   windows::refresh_tray_tip();
+}
+
+#[must_use]
+pub fn developer_mode() -> bool {
+   DEVELOPER_MODE.load(Ordering::Relaxed)
+}
+
 /// Opens the FourCord `DevTools` / Runtime Console in the default browser
 /// ([`DEVTOOLS_SHORTCUT`] while Discord Phoenix is focused).
+///
+/// Does nothing unless Developer Mode is on; the debug shell uses
+/// [`open_devtools_forced`].
 pub fn open_devtools() {
+   if developer_mode() {
+      open_devtools_forced();
+   }
+}
+
+/// [`open_devtools`] regardless of Developer Mode, for the debug shell.
+pub fn open_devtools_forced() {
    if let Some(config) = config() {
       open_page(&(config.devtools_url)());
    }
@@ -425,15 +462,38 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
+/// Whether `url` is a Spotify URI like `spotify:track:<id>`: the scheme, then
+/// only letters, digits and colons, so the handler gets nothing else.
+fn spotify_uri(url: &str) -> bool {
+   url.strip_prefix("spotify:").is_some_and(|rest| {
+      !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b':')
+   })
+}
+
 /// Opens `url` in the system's default browser / handler.
 pub fn open_url(url: &str) -> Result<(), Error> {
-   if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
+   if !url.starts_with("https://")
+      && !url.starts_with("http://")
+      && !url.starts_with("discord://")
+      && !spotify_uri(url)
    {
       return Err(Error::Platform {
          message: format!("refusing to open non-web URL: {url}"),
       });
    }
    Os::open(url)
+}
+
+/// Opens the local file at `path` with its default handler, the browser for
+/// an `.html` page. Refuses a relative path, which the shell would resolve
+/// against Discord's working directory.
+pub fn open_path(path: &std::path::Path) -> Result<(), Error> {
+   if !path.is_absolute() {
+      return Err(Error::Platform {
+         message: format!("refusing to open relative path: {}", path.display()),
+      });
+   }
+   Os::open(&path.to_string_lossy())
 }
 
 type InApp = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
@@ -533,6 +593,30 @@ pub fn toast(message: &str) {
    log::info!("[toast] {message}");
    if !in_app(message, None) {
       Os::notify("4Cord", message);
+   }
+}
+
+/// Whether one of Discord's windows is in front and not minimized, so a
+/// banner drawn inside it can be seen.
+#[must_use]
+pub fn in_front() -> bool {
+   Os::in_front()
+}
+
+/// Also shows `title` and `body` as an OS notification, a toast or else a
+/// tray balloon, for when Discord is not in front. Runs on a thread of its
+/// own, since a toast's first show can take a moment.
+pub fn notify_outside(title: &str, body: Option<&str>) {
+   let (title, body) = (title.to_owned(), body.map(str::to_owned));
+   let spawned = std::thread::Builder::new()
+      .name("fourcord-notify".to_owned())
+      .spawn(move || {
+         if !Os::notify_outside(&title, body.as_deref()) {
+            log::warn!("[notify] {title}: no OS notification could be shown");
+         }
+      });
+   if let Err(err) = spawned {
+      log::warn!("[notify] no thread for the OS notification: {err}");
    }
 }
 

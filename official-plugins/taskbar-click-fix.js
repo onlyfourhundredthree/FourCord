@@ -1,7 +1,8 @@
-// @description Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).
-// @version 1.0.0
+// @description Ses kanalındayken görev çubuğu veya Alt+Tab ile geçince Discord'un küçültülmüş kalıp uyarı sesi çıkarmasını engeller (Discord hatası için geçici düzeltme).
+// @version 1.1.0
 // @author 1078973188718993418
 // @platform desktop
+// @min-fourcord 2026.12.20.2014
 
 "use strict";
 
@@ -10,9 +11,9 @@
 const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
-// During a call, Discord activates its window at mouse-down on the taskbar button, so at
-// mouse-up the taskbar sees it active and minimizes it. While this plugin holds the fix, the
-// window ignores a minimize that arrives right after it was activated.
+// During a call, the restore that comes with a taskbar click or Alt+Tab onto the minimized
+// Discord window is lost: the window becomes foreground but stays minimized, so keys beep and
+// only a second click opens it. While this plugin holds the fix, such a window is restored.
 let remove = null;
 
 if (typeof phoenix.ui.fixTaskbarRestore === "function") {

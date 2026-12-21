@@ -11,6 +11,7 @@ use std::{
       MutexGuard,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicU32,
          Ordering,
       },
@@ -38,6 +39,8 @@ const WM_TRAY: u32 = WM_USER + 1;
 const WM_LBUTTONUP: usize = 0x0202;
 const WM_LBUTTONDBLCLK: usize = 0x0203;
 const WM_RBUTTONUP: usize = 0x0205;
+const NIN_BALLOONHIDE: usize = 0x0403;
+const NIN_BALLOONTIMEOUT: usize = 0x0404;
 const NIN_BALLOONUSERCLICK: usize = 0x0405;
 
 const NIM_ADD: u32 = 0x0000_0000;
@@ -69,6 +72,10 @@ const DIB_RGB_COLORS: u32 = 0;
 
 static TRAY: Mutex<Tray> = Mutex::new(Tray::Idle(Vec::new()));
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+/// Whether the last balloon came from `notify_outside`, so a press on it
+/// brings Discord to the front instead of opening the plugins page. The
+/// shell doesn't say which balloon was pressed.
+static NOTIFY_BALLOON: AtomicBool = AtomicBool::new(false);
 
 /// Balloons wait in `Idle` and `Starting` until the icon is up. The handles
 /// are kept as addresses so the state is `Send`.
@@ -208,6 +215,9 @@ unsafe extern "system" {
    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
    fn PostQuitMessage(code: i32);
    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+   fn GetForegroundWindow() -> *mut c_void;
+   fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+   fn IsIconic(hwnd: *mut c_void) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -448,9 +458,34 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, crate::localize("4Cord — Geliştirici Araçları için Tıkla"));
+   fill_wide(&mut nid.sz_tip, tray_tip());
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
+}
+
+/// The tooltip only promises `DevTools` while Developer Mode is on.
+fn tray_tip() -> &'static str {
+   if crate::developer_mode() {
+      crate::localize("4Cord — Geliştirici Araçları için Tıkla")
+   } else {
+      "4Cord"
+   }
+}
+
+/// Re-applies the tooltip after Developer Mode changed.
+pub(crate) fn refresh_tray_tip() {
+   let (hwnd, icon) = match *tray() {
+      Tray::Ready { hwnd, icon } => (hwnd, icon),
+      Tray::Idle(_) | Tray::Starting(_) | Tray::Gone => return,
+   };
+   let mut nid = empty_nid(hwnd as *mut c_void);
+   nid.u_flags = NIF_TIP;
+   nid.h_icon = icon as *mut c_void;
+   fill_wide(&mut nid.sz_tip, tray_tip());
+   // SAFETY: `hwnd` is a live tray window registered via NIM_ADD.
+   unsafe {
+      Shell_NotifyIconW(NIM_MODIFY, &raw mut nid);
+   }
 }
 
 fn start_tray() {
@@ -636,7 +671,20 @@ unsafe extern "system" fn tray_wnd_proc(
          )]
          let event = (lparam as usize) & 0xFFFF;
          match event {
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => crate::open_devtools(),
+            NIN_BALLOONUSERCLICK if NOTIFY_BALLOON.swap(false, Ordering::AcqRel) => {
+               crate::webview::focus_main();
+            },
+            // A balloon gone unclicked no longer decides what a press does.
+            NIN_BALLOONTIMEOUT | NIN_BALLOONHIDE => {
+               NOTIFY_BALLOON.store(false, Ordering::Release);
+            },
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
+               if crate::developer_mode() {
+                  crate::open_devtools();
+               } else {
+                  crate::TrayAction::OpenPlugins.run();
+               }
+            },
             WM_RBUTTONUP => {
                // SAFETY: Win32 popup menu owned and destroyed in this scope.
                unsafe {
@@ -652,12 +700,17 @@ unsafe extern "system" fn tray_wnd_proc(
                      let folder_lbl = wide(crate::localize("Eklentiler Klasörünü Aç"));
                      let safe_lbl = wide(crate::localize("Eklentisiz Yeniden Başlat"));
 
-                     AppendMenuW(menu, MF_STRING, ID_OPEN_DEVTOOLS, devtools_lbl.as_ptr());
-                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                     let developer = crate::developer_mode();
+                     if developer {
+                        AppendMenuW(menu, MF_STRING, ID_OPEN_DEVTOOLS, devtools_lbl.as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                     }
                      AppendMenuW(menu, MF_STRING, ID_RELOAD_ALL, reload_lbl.as_ptr());
                      AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATES, update_lbl.as_ptr());
                      AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                     AppendMenuW(menu, MF_STRING, ID_COPY_URL, copy_lbl.as_ptr());
+                     if developer {
+                        AppendMenuW(menu, MF_STRING, ID_COPY_URL, copy_lbl.as_ptr());
+                     }
                      AppendMenuW(menu, MF_STRING, ID_OPEN_PLUGINS, folder_lbl.as_ptr());
                      AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                      AppendMenuW(menu, MF_STRING, ID_SAFE_RESTART, safe_lbl.as_ptr());
@@ -1434,7 +1487,33 @@ impl DesktopHost for Host {
    }
 
    fn notify(title: &str, body: &str) {
+      NOTIFY_BALLOON.store(false, Ordering::Release);
       balloon(title, body);
+   }
+
+   fn notify_outside(title: &str, body: Option<&str>) -> bool {
+      if toast::caps().actions && toast::plain(title, body) {
+         return true;
+      }
+      // No registered toast app id: the tray balloon, which queues until
+      // the tray is up and does nothing once it is gone.
+      NOTIFY_BALLOON.store(true, Ordering::Release);
+      balloon(title, body.unwrap_or_default());
+      !matches!(*tray(), Tray::Gone)
+   }
+
+   fn in_front() -> bool {
+      // SAFETY: Win32 queries without preconditions; the foreground handle
+      // is only passed back to Win32, and a stale one makes the calls fail.
+      unsafe {
+         let front = GetForegroundWindow();
+         if front.is_null() {
+            return false;
+         }
+         let mut pid = 0u32;
+         GetWindowThreadProcessId(front, &raw mut pid);
+         pid == GetCurrentProcessId() && IsIconic(front) == 0
+      }
    }
 
    fn notify_caps() -> crate::NotifyCaps {
@@ -1790,6 +1869,9 @@ mod toast {
          let tag = unsafe { (*this).tag.clone() };
          if !button.is_empty() {
             crate::pressed(&tag, &button);
+         } else if tag.starts_with(NOTIFY_TAG) {
+            // A press on a `plain` toast's body.
+            crate::webview::focus_main();
          }
       }));
       S_OK
@@ -1799,6 +1881,8 @@ mod toast {
    /// registered, and whether each is a progress toast.
    static SHOWN: Mutex<Option<HashMap<String, (Com, bool)>>> = Mutex::new(None);
    static SEQUENCE: AtomicU32 = AtomicU32::new(1);
+   /// The tag prefix of [`plain`] toasts, which a press brings Discord forward for.
+   const NOTIFY_TAG: &str = "notify-";
 
    fn escape(text: &str) -> String {
       text
@@ -1945,6 +2029,22 @@ mod toast {
          actions(ask.buttons)
       );
       let tag = ask.tag.to_owned();
+      isolated(move || show(&tag, &xml, None, false))
+   }
+
+   /// Shows a toast with a title and an optional body and no buttons, false
+   /// when it couldn't. Tags rotate so a burst stacks instead of replacing one
+   /// toast, while [`SHOWN`] keeps at most eight of them.
+   pub fn plain(title: &str, body: Option<&str>) -> bool {
+      static NEXT: AtomicU32 = AtomicU32::new(0);
+      let body = body
+         .filter(|body| !body.is_empty())
+         .map_or_else(String::new, |body| format!("<text>{}</text>", escape(body)));
+      let xml = format!(
+         r#"<toast launch=""><visual><binding template="ToastGeneric"><text>{}</text>{body}</binding></visual></toast>"#,
+         escape(title)
+      );
+      let tag = format!("{NOTIFY_TAG}{}", NEXT.fetch_add(1, Ordering::Relaxed) % 8);
       isolated(move || show(&tag, &xml, None, false))
    }
 

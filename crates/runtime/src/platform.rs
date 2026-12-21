@@ -555,6 +555,13 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Its children in a row on `background` (0xRRGGBB), with rounded corners.
+   /// When `pressable`, a click reports [`PageEvent::Pressed`] and a right
+   /// click [`PageEvent::ContextMenu`].
+   Area {
+      background: Option<u32>,
+      pressable:  bool,
+   },
 }
 
 /// A tick under a [`PageKind::Slider`].
@@ -582,6 +589,8 @@ pub enum PageEvent {
    Pressed(u32),
    Toggled(u32, bool),
    Typed(u32, String),
+   /// A right click on a pressable [`PageKind::Area`].
+   ContextMenu(u32),
    Dismissed,
 }
 

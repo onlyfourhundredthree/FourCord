@@ -92,7 +92,9 @@ fn read_streak(home: &Path) -> u32 {
 pub fn begin(home: &Path) {
    let _ = HOME.set(home.to_path_buf());
    // Developer mode lets an author's own plugin files load before review.
-   phoenix_runtime::set_developer_plugins(crate::config::load().developer_mode);
+   let developer = crate::config::load().developer_mode;
+   phoenix_runtime::set_developer_plugins(developer);
+   phoenix_ui_desktop::set_developer_mode(developer);
    crate::language::init();
    let asked = std::fs::remove_file(home.join(ASKED_FILE)).is_ok();
    let streak = BOOT_STREAK.get().copied().unwrap_or_else(|| count_start(home));

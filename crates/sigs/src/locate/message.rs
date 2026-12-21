@@ -232,6 +232,10 @@ pub struct MessageBody {
    pub message_id: usize,
    /// `&config.row_colors`, a block of `u32` colors.
    pub row_colors: usize,
+   /// How many words of arguments `func` reads off the stack, past those in
+   /// registers, per [`super::stack_arity`]: 0 when it reads none it can see.
+   /// A detour forwarding fewer would hand the builder garbage.
+   pub stack_args: usize,
 }
 
 /// The function `render_row` calls that loads the `message-edited-` template.
@@ -259,22 +263,25 @@ pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
          .map_or(0, |at| at + 1);
       &flat[next..]
    };
-   let (hooked, message_steps, message, config_steps, config) = match packed {
+   let (hooked, message_steps, message, config_steps, config) = match &packed {
       Some(Packed {
          wrapper,
          message: (message_at, message),
          config: (config_at, config),
       }) => {
          (
-            wrapper.start,
-            from(message_at),
-            message,
-            from(config_at),
-            config,
+            wrapper,
+            from(*message_at),
+            *message,
+            from(*config_at),
+            *config,
          )
       },
-      None => (func.start, &flat[..], message, &flat[..], config),
+      None => (&func, &flat[..], message, &flat[..], config),
    };
+   // Measured on the function the hook takes the place of.
+   let registers = (0..16).take_while(|&n| ix.isa.arg(n).is_some()).count();
+   let stack_args = super::stack_arity(ix, hooked).map_or(0, |args| args.saturating_sub(registers));
    let head = &message_steps[..message_steps.len().min(HEAD)];
 
    let mut message_id = None;
@@ -325,9 +332,10 @@ pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
       },
    );
    Ok(MessageBody {
-      func: hooked,
+      func: hooked.start,
       message_id,
       row_colors: row_colors.ok_or("message body colors not found")?,
+      stack_args,
    })
 }
 

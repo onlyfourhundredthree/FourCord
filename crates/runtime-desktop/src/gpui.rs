@@ -738,6 +738,7 @@ unsafe fn switch_callback(
             } else {
                crate::config::update(|config| config.developer_mode = false);
                phoenix_runtime::set_developer_plugins(false);
+               phoenix_ui_desktop::set_developer_mode(false);
                std::thread::spawn(crate::config::save_or_report);
                log::info!("fourcord developer mode disabled");
             }
@@ -2434,6 +2435,12 @@ pub fn with_app<T>(app: *mut c_void, build: impl FnOnce() -> T) -> T {
    build()
 }
 
+/// The `&mut App` the render running on this thread was handed through
+/// [`with_app`], or null outside one.
+pub fn current_app() -> *mut c_void {
+   APP.get()
+}
+
 /// Resolves the `Img` builders, after [`locate()`].
 pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
    let Some(sym) = SYMBOLS.get() else {
@@ -2494,7 +2501,12 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
 
 /// An `img(source)` as wide and as tall as its parent, as an `AnyElement`.
 pub fn image_filling(source: &str) -> Option<RawAnyElement> {
-   image_sized(source, W_FULL, W_FULL, gpui_px(0.0))
+   image_filling_rounded(source, 0.0)
+}
+
+/// [`image_filling`] with its corners rounded by `radius` pixels.
+pub fn image_filling_rounded(source: &str, radius: f32) -> Option<RawAnyElement> {
+   image_sized(source, W_FULL, W_FULL, gpui_px(radius))
 }
 
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.

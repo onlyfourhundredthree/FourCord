@@ -271,6 +271,7 @@ pub(super) fn confirm_developer_mode() {
                }
                crate::config::update(|config| config.developer_mode = true);
                phoenix_runtime::set_developer_plugins(true);
+               phoenix_ui_desktop::set_developer_mode(true);
                std::thread::spawn(crate::config::save_or_report);
                log::warn!("fourcord developer mode enabled");
                crate::settings::refresh();

@@ -322,7 +322,12 @@ pub mod linux {
          shift: mods & SHIFT != 0,
          alt: mods & ALT != 0,
       };
-      let taken = if key == b'X' && shortcut.ctrl && shortcut.shift && !shortcut.alt {
+      let taken = if key == b'X'
+         && shortcut.ctrl
+         && shortcut.shift
+         && !shortcut.alt
+         && phoenix_ui_desktop::developer_mode()
+      {
          // Opening spawns a browser, which must not block GPUI's thread.
          std::thread::spawn(phoenix_ui_desktop::open_devtools);
          true

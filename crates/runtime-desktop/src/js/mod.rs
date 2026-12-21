@@ -5,12 +5,15 @@ pub mod commands;
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod composer;
 pub mod fonts;
+#[cfg(windows)]
+pub mod html_export;
 pub mod native;
 pub mod notice_bar;
 pub mod profile_badges;
 pub mod tabs;
 pub mod themes;
 pub mod ui;
+pub mod view;
 
 use std::{
    cell::RefCell,
@@ -96,6 +99,10 @@ pub struct Desktop<'js> {
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.
    pub user_panel_buttons: RefCell<Vec<ui::UserPanelPress<'js>>>,
+   /// `phoenix.ui.openView` views on screen.
+   pub views:            RefCell<Vec<view::OpenView<'js>>>,
+   /// Those views' node handlers.
+   pub view_handlers:    RefCell<Vec<view::ViewHandler<'js>>>,
    /// `phoenix.commands.register` commands by lowercase name.
    pub commands:         RefCell<HashMap<String, Registered<'js>>>,
 }
@@ -222,6 +229,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       });
 
    ui::unload_user_panels(&registry, name);
+   view::unload(&registry, name);
    crate::views::remove(None, name);
 
    holds::forget(name);

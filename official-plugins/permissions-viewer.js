@@ -1,0 +1,574 @@
+// @description Üyenin, kanalın veya sunucunun izinlerini ve bu izinleri hangi rollerin verdiğini gösterir (Vencord PermissionsViewer).
+// @version 1.1.1
+// @author 1078973188718993418
+// @platform desktop
+// @permissions discord
+
+"use strict";
+
+const EN = phoenix.language?.() === "en";
+const L = (tr, en) => (EN ? en : tr);
+
+// Vencord's PermissionsViewer: a member's permissions coloured by the role that
+// grants them (here a profile tab, as the profile has no popout hook), and a
+// roles/users modal reachable from the user, channel and server context menus.
+// Roles, members and channels come from Discord's API; bitfields are combined here.
+
+const settings = phoenix.settings.define({
+  permissionsSortOrder: {
+    type: "select",
+    title: L("İzin sıralaması", "Permissions sort order"),
+    description: L(
+      "Rollerin hangi sırayla taranacağı: izni veren ilk rol gösterilir",
+      "Order roles are scanned in: the first role granting a permission is shown",
+    ),
+    options: [
+      { value: "Highest Role", label: L("En Yüksek Rol", "Highest Role") },
+      { value: "Lowest Role", label: L("En Düşük Rol", "Lowest Role") },
+    ],
+    default: "Highest Role",
+  },
+});
+
+// [bit, Turkish title, English title, Turkish description, English description]
+const PERMS = [
+  [3n, "Yönetici", "Administrator",
+    "Üyelere tüm izinleri verir ve kanal kısıtlamalarını yok sayar. Bu izin tehlikelidir.",
+    "Members get every permission and bypass channel restrictions. This is a dangerous permission."],
+  [5n, "Sunucuyu Yönet", "Manage Server",
+    "Sunucunun adını, bölgesini ve ayarlarını değiştirebilir, botları ekleyebilir.",
+    "Members can change the server's name and settings, and add bots."],
+  [28n, "Rolleri Yönet", "Manage Roles",
+    "Kendi rolünün altındaki rolleri oluşturabilir, düzenleyebilir ve silebilir.",
+    "Members can create, edit and delete roles below their own."],
+  [4n, "Kanalları Yönet", "Manage Channels",
+    "Kanalları ve kategorileri oluşturabilir, düzenleyebilir ve silebilir.",
+    "Members can create, edit and delete channels and categories."],
+  [1n, "Üyeleri At", "Kick Members",
+    "Üyeleri sunucudan atabilir; atılanlar bir davetle geri katılabilir.",
+    "Members can remove others from the server; they can rejoin with an invite."],
+  [2n, "Üyeleri Yasakla", "Ban Members",
+    "Üyeleri sunucudan kalıcı olarak yasaklayabilir.",
+    "Members can permanently ban others from the server."],
+  [40n, "Üyelere Zaman Aşımı Uygula", "Timeout Members",
+    "Zaman aşımındaki üyeler mesaj yazamaz, tepki veremez ve seste konuşamaz.",
+    "Timed-out members cannot send messages, react or speak in voice."],
+  [7n, "Denetim Kaydını Gör", "View Audit Log",
+    "Sunucudaki değişikliklerin geçmişini görebilir.",
+    "Members can see the history of changes made in the server."],
+  [19n, "Sunucu İçgörülerini Gör", "View Server Insights",
+    "Sunucu İçgörüleri'ni görebilir.",
+    "Members can view Server Insights."],
+  [41n, "Üretici Gelir Analizini Gör", "View Creator Analytics",
+    "Sunucunun gelir analizlerini görebilir.",
+    "Members can view the server's monetization analytics."],
+  [29n, "Webhook'ları Yönet", "Manage Webhooks",
+    "Webhook'ları oluşturabilir, düzenleyebilir ve silebilir.",
+    "Members can create, edit and delete webhooks."],
+  [30n, "İfadeleri Yönet", "Manage Expressions",
+    "Özel emojileri, çıkartmaları ve sesleri düzenleyebilir veya silebilir.",
+    "Members can edit or remove custom emoji, stickers and sounds."],
+  [43n, "İfade Oluştur", "Create Expressions",
+    "Özel emoji, çıkartma ve ses yükleyebilir.",
+    "Members can upload custom emoji, stickers and sounds."],
+  [33n, "Etkinlikleri Yönet", "Manage Events",
+    "Etkinlikleri oluşturabilir, düzenleyebilir ve iptal edebilir.",
+    "Members can create, edit and cancel events."],
+  [44n, "Etkinlik Oluştur", "Create Events",
+    "Etkinlik oluşturabilir ve kendi etkinliklerini düzenleyebilir.",
+    "Members can create events and edit or cancel their own."],
+  [10n, "Kanalları Gör", "View Channel",
+    "Kanalları görebilir; ses kanalları için ayrıca Bağlan izni gerekir.",
+    "Members can view channels. Voice channels also need the Connect permission."],
+  [0n, "Davet Oluştur", "Create Invite",
+    "Sunucuya yeni davet bağlantıları oluşturabilir.",
+    "Members can create new invite links to the server."],
+  [26n, "Takma Adı Değiştir", "Change Nickname",
+    "Kendi takma adını değiştirebilir.",
+    "Members can change their own nickname."],
+  [27n, "Takma Adları Yönet", "Manage Nicknames",
+    "Diğer üyelerin takma adlarını değiştirebilir.",
+    "Members can change other members' nicknames."],
+  [11n, "Mesaj Gönder", "Send Messages",
+    "Metin kanallarında mesaj gönderebilir.",
+    "Members can send messages in text channels."],
+  [38n, "Alt Kanallarda Mesaj Gönder", "Send Messages in Threads",
+    "Alt kanallarda mesaj gönderebilir.",
+    "Members can send messages in threads."],
+  [35n, "Herkese Açık Alt Kanal Oluştur", "Create Public Threads",
+    "Herkesin görebileceği alt kanallar oluşturabilir.",
+    "Members can create threads anyone in the channel can see."],
+  [36n, "Özel Alt Kanal Oluştur", "Create Private Threads",
+    "Yalnızca davet edilenlerin görebileceği alt kanallar oluşturabilir.",
+    "Members can create invite-only threads."],
+  [14n, "Bağlantı Yerleştir", "Embed Links",
+    "Gönderilen bağlantılar önizleme olarak gösterilir.",
+    "Links sent by members show a preview embed."],
+  [15n, "Dosya Ekle", "Attach Files",
+    "Mesajlara dosya ve medya ekleyebilir.",
+    "Members can upload files and media in messages."],
+  [6n, "Tepki Ekle", "Add Reactions",
+    "Mesajlara yeni emoji tepkileri ekleyebilir.",
+    "Members can add new emoji reactions to messages."],
+  [18n, "Harici Emoji Kullan", "Use External Emojis",
+    "Başka sunuculardaki emojileri kullanabilir (Nitro gerekir).",
+    "Members can use emoji from other servers (needs Nitro)."],
+  [37n, "Harici Çıkartma Kullan", "Use External Stickers",
+    "Başka sunuculardaki çıkartmaları kullanabilir (Nitro gerekir).",
+    "Members can use stickers from other servers (needs Nitro)."],
+  [17n, "@everyone ve Tüm Rolleri Etiketle", "Mention Everyone",
+    "@everyone, @here ve tüm rolleri etiketleyebilir.",
+    "Members can use @everyone, @here and mention all roles."],
+  [13n, "Mesajları Yönet", "Manage Messages",
+    "Başkalarının mesajlarını silebilir veya sabitleyebilir.",
+    "Members can delete or pin messages by other members."],
+  [51n, "Mesajları Sabitle", "Pin Messages",
+    "Mesajları sabitleyebilir veya sabitlerini kaldırabilir.",
+    "Members can pin and unpin messages."],
+  [34n, "Alt Kanalları Yönet", "Manage Threads",
+    "Alt kanalları yeniden adlandırabilir, silebilir, arşivleyebilir ve yavaş modu ayarlayabilir.",
+    "Members can rename, delete, archive threads and set slowmode."],
+  [16n, "Mesaj Geçmişini Oku", "Read Message History",
+    "Kanalın eski mesajlarını okuyabilir.",
+    "Members can read earlier messages in a channel."],
+  [12n, "Metin Okuma Mesajı Gönder", "Send TTS Messages",
+    "/tts ile mesajları sesli okutabilir.",
+    "Members can send text-to-speech messages with /tts."],
+  [46n, "Sesli Mesaj Gönder", "Send Voice Messages",
+    "Sesli mesaj gönderebilir.",
+    "Members can send voice messages."],
+  [49n, "Anket Oluştur", "Create Polls",
+    "Anket oluşturabilir.",
+    "Members can create polls."],
+  [31n, "Uygulama Komutlarını Kullan", "Use Application Commands",
+    "Uygulamaların eğik çizgi komutlarını ve bağlam menülerini kullanabilir.",
+    "Members can use slash commands and context menu commands of apps."],
+  [50n, "Harici Uygulamaları Kullan", "Use External Apps",
+    "Sunucuya eklenmemiş uygulamaların komutlarını kullanabilir.",
+    "Members can use apps that are not added to the server."],
+  [52n, "Yavaş Modu Atla", "Bypass Slowmode",
+    "Yavaş mod kısıtlamasından etkilenmeden mesaj gönderebilir.",
+    "Members can send messages without being affected by slowmode."],
+  [20n, "Bağlan", "Connect",
+    "Ses kanallarına katılabilir.",
+    "Members can join voice channels."],
+  [21n, "Konuş", "Speak",
+    "Ses kanallarında konuşabilir.",
+    "Members can talk in voice channels."],
+  [9n, "Video / Yayın", "Video / Stream",
+    "Kamera açabilir veya ekran paylaşabilir.",
+    "Members can share their camera or screen."],
+  [39n, "Etkinlikleri Kullan", "Use Activities",
+    "Ses kanallarında etkinlikleri başlatabilir.",
+    "Members can start activities in voice channels."],
+  [42n, "Ses Panelini Kullan", "Use Soundboard",
+    "Ses kanalında ses panelinden sesler çalabilir.",
+    "Members can play sounds from the soundboard in voice."],
+  [45n, "Harici Sesleri Kullan", "Use External Sounds",
+    "Başka sunuculardaki sesleri kullanabilir.",
+    "Members can use sounds from other servers."],
+  [25n, "Ses Algılamayı Kullan", "Use Voice Activity",
+    "Bas-konuş yerine ses algılamayla konuşabilir.",
+    "Members can talk by voice activity instead of push-to-talk."],
+  [8n, "Öncelikli Konuşmacı", "Priority Speaker",
+    "Konuşurken diğer üyelerin sesi kısılır.",
+    "Others' volume is lowered while the member talks."],
+  [22n, "Üyeleri Sustur", "Mute Members",
+    "Diğer üyeleri seste susturabilir.",
+    "Members can mute others in voice channels."],
+  [23n, "Üyeleri Sağır Et", "Deafen Members",
+    "Diğer üyelerin sesi duymasını engelleyebilir.",
+    "Members can deafen others in voice channels."],
+  [24n, "Üyeleri Taşı", "Move Members",
+    "Üyeleri ses kanalları arasında taşıyabilir.",
+    "Members can move others between voice channels."],
+  [32n, "Konuşma İsteği", "Request to Speak",
+    "Sahne kanallarında konuşma isteğinde bulunabilir.",
+    "Members can request to speak in stage channels."],
+];
+const ALL = PERMS.reduce((m, [b]) => m | (1n << b), 0n);
+const ADMIN = 1n << 3n;
+const ptitle = (p) => L(p[1], p[2]);
+const pdesc = (p) => L(p[3], p[4]);
+
+const TTL = 60_000;
+const cache = new Map();
+async function cached(key, load) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL) return hit.value;
+  const value = await load();
+  cache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+async function api(path) {
+  const res = await phoenix.discord.request(path);
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res.json();
+}
+
+const big = (v) => {
+  try {
+    return BigInt(v ?? 0);
+  } catch {
+    return 0n;
+  }
+};
+const has = (bits, p) => (bits & (1n << p[0])) !== 0n;
+const argb = (c) => (0xff000000 | c) >>> 0;
+const GREEN = argb(0x23a559);
+const RED = argb(0xf23f42);
+const GREY = argb(0x99aab5);
+const SELECTED = argb(0x404249);
+const roleColor = (r) => (r?.color ? argb(r.color) : undefined);
+const highest = () => settings.permissionsSortOrder !== "Lowest Role";
+const sortRoles = (roles) =>
+  [...roles].sort((a, b) => (highest() ? b.position - a.position : a.position - b.position));
+
+const loadGuild = (g) => cached(`g:${g}`, () => api(`/guilds/${g}`));
+const loadRoles = (g) => cached(`r:${g}`, () => api(`/guilds/${g}/roles`));
+const loadProfile = (g, u) =>
+  cached(`m:${g}:${u}`, () => api(`/users/${u}/profile?with_mutual_guilds=false&guild_id=${g}`));
+
+function userName(profile, id) {
+  const u = profile?.user;
+  return profile?.guild_member?.nick || u?.global_name || u?.username || id;
+}
+const avatarUrl = (u) =>
+  u?.id && u?.avatar
+    ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=32`
+    : undefined;
+const roleIconUrl = (r) =>
+  r?.icon ? `https://cdn.discordapp.com/role-icons/${r.id}/${r.icon}.png?size=32` : undefined;
+
+// Effective guild permissions for a member.
+function guildPerms(guild, roles, memberRoles, userId) {
+  const everyone = roles.find((r) => r.id === guild.id);
+  const held = [everyone, ...memberRoles.map((id) => roles.find((r) => r.id === id))].filter(Boolean);
+  const owner = guild.owner_id === userId;
+  let bits = held.reduce((m, r) => m | big(r.permissions), 0n);
+  const admin = owner || (bits & ADMIN) !== 0n;
+  if (admin) bits = ALL;
+  return { bits, held, owner, admin };
+}
+
+// ---------------------------------------------------------------- modal
+
+// Entry: { kind: "role"|"user"|"owner"|"unknown-role"|"unknown-user", id, name,
+//   color?, icon?, avatar?, allow: bigint, deny: bigint }
+const roleEntry = (r, guildId) => ({
+  kind: "role",
+  id: r.id,
+  name: r.id === guildId ? "@everyone" : r.name,
+  color: roleColor(r),
+  icon: roleIconUrl(r),
+  allow: big(r.permissions),
+  deny: ALL & ~big(r.permissions),
+});
+
+async function entriesFor(target, guildId) {
+  const [guild, roles] = await Promise.all([loadGuild(guildId), loadRoles(guildId)]);
+  if (target.kind === "guild") {
+    return { name: guild.name, entries: sortRoles(roles).map((r) => roleEntry(r, guildId)) };
+  }
+  if (target.kind === "channel") {
+    const channel = await cached(`c:${target.id}`, () => api(`/channels/${target.id}`));
+    const ow = channel.permission_overwrites ?? [];
+    // At most MAX_PROFILES profiles are fetched, PROFILE_CONCURRENCY at a time, so a channel with
+    // hundreds of member overwrites cannot flood the API; the rest show as unknown users.
+    const MAX_PROFILES = 50;
+    const PROFILE_CONCURRENCY = 3;
+    const userOw = ow.filter((o) => o.type === 1);
+    const members = new Array(userOw.length);
+    const unknownUser = (o) => ({ kind: "unknown-user", id: o.id, name: L("Bilinmeyen Kullanıcı", "Unknown User"), allow: big(o.allow), deny: big(o.deny) });
+    let next = 0;
+    const worker = async () => {
+      while (next < Math.min(userOw.length, MAX_PROFILES)) {
+        const i = next++;
+        const o = userOw[i];
+        let profile = null;
+        try {
+          profile = await loadProfile(guildId, o.id);
+        } catch (e) {
+          phoenix.log.warn("permissions-viewer: üye alınamadı", e);
+        }
+        members[i] = profile
+          ? {
+              kind: "user", id: o.id, name: userName(profile, o.id),
+              avatar: avatarUrl(profile.user), allow: big(o.allow), deny: big(o.deny),
+            }
+          : unknownUser(o);
+      }
+    };
+    await Promise.all(Array.from({ length: PROFILE_CONCURRENCY }, worker));
+    for (let i = MAX_PROFILES; i < userOw.length; i++) members[i] = unknownUser(userOw[i]);
+    const roleOw = ow.filter((o) => o.type === 0).map((o) => ({ o, r: roles.find((x) => x.id === o.id) }));
+    roleOw.sort((a, b) => {
+      const pa = a.r?.position ?? -1;
+      const pb = b.r?.position ?? -1;
+      return pb - pa;
+    });
+    const roleEntries = roleOw.map(({ o, r }) =>
+      r
+        ? { ...roleEntry(r, guildId), allow: big(o.allow), deny: big(o.deny) }
+        : { kind: "unknown-role", id: o.id, name: L("Bilinmeyen Rol", "Unknown Role"), allow: big(o.allow), deny: big(o.deny) });
+    return { name: `#${channel.name ?? target.id}`, entries: [...roleEntries, ...members] };
+  }
+  // user
+  const profile = await loadProfile(guildId, target.id);
+  const member = profile?.guild_member;
+  const { held, owner } = guildPerms(guild, roles, member?.roles ?? [], target.id);
+  const entries = sortRoles(held).map((r) => roleEntry(r, guildId));
+  if (owner) {
+    entries.unshift({ kind: "owner", id: target.id, name: "@owner", allow: ALL, deny: 0n });
+  }
+  return { name: userName(profile, target.id), entries };
+}
+
+function entryRow(entry, selected, onSelect) {
+  const children = [];
+  if (entry.kind === "role") {
+    children.push({ type: "text", text: "●", color: entry.color ?? GREY });
+    if (entry.icon) children.push({ type: "image", url: entry.icon, width: 16, height: 16 });
+    children.push({ type: "text", text: entry.name, color: entry.color });
+  } else if (entry.kind === "owner") {
+    children.push({ type: "text", text: "👑" }, { type: "text", text: entry.name });
+  } else {
+    if (entry.avatar) children.push({ type: "image", url: entry.avatar, width: 20, height: 20 });
+    children.push({ type: "text", text: entry.name, style: entry.kind === "user" ? "body" : "muted" });
+  }
+  const isRole = entry.kind === "role" || entry.kind === "unknown-role";
+  return {
+    type: "box",
+    gap: "sm",
+    background: selected ? SELECTED : undefined,
+    children,
+    onPress: onSelect,
+    onContextMenu: async () => {
+      const label = isRole ? L("Rol ID'sini Kopyala", "Copy Role ID") : L("Kullanıcı ID'sini Kopyala", "Copy User ID");
+      let pick = 0;
+      try {
+        pick = phoenix.ui.popupMenu ? await phoenix.ui.popupMenu({ items: [{ label }] }) : 0;
+      } catch (e) {
+        phoenix.log.warn("permissions-viewer: menü açılamadı", e);
+      }
+      if (pick === 0) {
+        phoenix.ui.copy(entry.id);
+        phoenix.ui.toast(L("Kopyalandı", "Copied"));
+      }
+    },
+  };
+}
+
+function permRows(entry) {
+  const rows = [];
+  const add = (p, ok) => {
+    rows.push({
+      type: "column",
+      gap: "none",
+      children: [
+        {
+          type: "text",
+          text: `${ok ? "✓" : "✗"} ${ptitle(p)} — ${ok ? L("İzin verildi", "Allowed") : L("Reddedildi", "Denied")}`,
+          color: ok ? GREEN : RED,
+        },
+        { type: "text", text: pdesc(p), style: "muted" },
+      ],
+    });
+  };
+  for (const p of PERMS) if (has(entry.allow, p)) add(p, true);
+  for (const p of PERMS) if (has(entry.deny, p)) add(p, false);
+  return rows;
+}
+
+async function openModal(target, guildId) {
+  if (!phoenix.ui.openView) {
+    phoenix.ui.toast(L("Bu sürüm pencere desteklemiyor", "This build has no dialogs"));
+    return;
+  }
+  let data;
+  try {
+    data = await entriesFor(target, guildId);
+  } catch (e) {
+    phoenix.log.warn("permissions-viewer: izinler alınamadı", e);
+    phoenix.ui.toast(L("İzinler alınamadı", "Could not load permissions"));
+    return;
+  }
+  let selected = 0;
+  let handle = null;
+  const root = () => {
+    const entry = data.entries[selected];
+    const right = entry ? permRows(entry) : [];
+    return {
+      type: "row",
+      align: "start",
+      gap: "md",
+      children: [
+        {
+          type: "scroll",
+          maxHeight: 420,
+          children: [{
+            type: "column",
+            gap: "xs",
+            children: data.entries.map((e, i) =>
+              entryRow(e, i === selected, () => {
+                selected = i;
+                handle?.update(root());
+              })),
+          }],
+        },
+        {
+          type: "scroll",
+          maxHeight: 420,
+          children: [{
+            type: "column",
+            gap: "sm",
+            children: right.length
+              ? right
+              : [{ type: "text", style: "muted", text: L("Gösterilecek izin yok!", "No permissions to display!") }],
+          }],
+        },
+      ],
+    };
+  };
+  handle = phoenix.ui.openView({
+    title: L(`${data.name} İzinleri`, `${data.name} Permissions`),
+    size: "large",
+    root: root(),
+  });
+}
+
+// ---------------------------------------------------------------- profile tab
+
+async function build(ctx, tab) {
+  const userId = ctx.userId;
+  const loc = phoenix.navigation.current();
+  const guildId = loc?.guildId;
+  if (!userId) {
+    return [{ type: "text", text: L("Bu profil için kullanıcı bulunamadı.", "No user for this profile.") }];
+  }
+  if (!guildId) {
+    return [{
+      type: "text",
+      title: L("Sunucu yok", "No server"),
+      text: L(
+        "İzinler bir sunucuya bağlıdır. Profili bir sunucu kanalından açın.",
+        "Permissions belong to a server. Open the profile from a server channel.",
+      ),
+    }];
+  }
+  const [guild, roles, profile] = await Promise.all([
+    loadGuild(guildId),
+    loadRoles(guildId),
+    loadProfile(guildId, userId),
+  ]);
+  const member = profile?.guild_member;
+  if (!member) {
+    return [{
+      type: "text",
+      text: L("Bu kullanıcı bu sunucunun üyesi değil.", "This user is not a member of this server."),
+    }];
+  }
+  const { bits, held, owner, admin } = guildPerms(guild, roles, member.roles ?? [], userId);
+  const sorted = sortRoles(held);
+  const rname = (r) => (r.id === guildId ? "@everyone" : r.name);
+
+  const blocks = [{
+    type: "buttons",
+    buttons: [
+      {
+        label: highest() ? L("En Yüksek Role Göre", "Highest Role") : L("En Düşük Role Göre", "Lowest Role"),
+        onPress: () => {
+          settings.permissionsSortOrder = highest() ? "Lowest Role" : "Highest Role";
+          tab?.update(userId);
+        },
+      },
+      { label: L("Rol Detayları", "Role Details"), onPress: () => openModal({ kind: "user", id: userId }, guildId) },
+    ],
+  }];
+
+  if (owner) {
+    blocks.push({ type: "text", title: L("Sunucu Sahibi", "Server Owner"), text: L("Tüm izinlere sahip.", "Has every permission."), color: GREEN });
+  }
+  const granted = PERMS.filter((p) => has(bits, p));
+  if (!granted.length) {
+    blocks.push({ type: "text", text: L("Verilmiş sunucu izni yok.", "No server permissions granted.") });
+  }
+  for (const p of granted) {
+    // The first role in sort order that grants it; an Administrator role grants all.
+    const by = sorted.find((r) => {
+      const b = big(r.permissions);
+      return has(b, p) || (b & ADMIN) !== 0n;
+    });
+    blocks.push({
+      type: "text",
+      title: ptitle(p),
+      text: by ? L(`Veren: ${rname(by)}`, `Granted By ${rname(by)}`) : L("Veren: Sunucu Sahibi", "Granted By Server Owner"),
+      color: roleColor(by),
+    });
+  }
+  if (admin && !owner) {
+    blocks.splice(1, 0, { type: "text", title: L("Yönetici", "Administrator"), text: L("Yönetici rolü tüm izinleri verir.", "An Administrator role grants every permission.") });
+  }
+  return blocks;
+}
+
+const tab = phoenix.ui.addProfileTab({
+  title: L("İzinler", "Permissions"),
+  async render(ctx) {
+    try {
+      return await build(ctx, tab);
+    } catch (e) {
+      phoenix.log.warn("permissions-viewer: izinler alınamadı", e);
+      return [{
+        type: "text",
+        title: L("Hata", "Error"),
+        text: L("İzinler alınamadı. Discord'a bağlı olduğunuzdan emin olun.", "Could not load permissions. Make sure Discord is connected."),
+      }];
+    }
+  },
+});
+
+// ---------------------------------------------------------------- menus
+
+const removers = [tab];
+if (phoenix.ui.addMenuAction) {
+  const label = L("İzinleri Görüntüle", "View Permissions");
+  const nav = () => phoenix.navigation.current()?.guildId ?? null;
+  removers.push(
+    phoenix.ui.addMenuAction({
+      target: "user",
+      label,
+      visible: () => !!nav(),
+      onPress: (ctx) => {
+        const g = nav();
+        if (g) openModal({ kind: "user", id: ctx.userId ?? ctx.id }, g);
+      },
+    }),
+    phoenix.ui.addMenuAction({
+      target: "channel",
+      label,
+      visible: (ctx) => !!(ctx.guildId ?? nav()),
+      onPress: (ctx) => {
+        const g = ctx.guildId ?? nav();
+        if (g) openModal({ kind: "channel", id: ctx.channelId ?? ctx.id }, g);
+      },
+    }),
+    phoenix.ui.addMenuAction({
+      target: "guild",
+      label,
+      onPress: (ctx) => openModal({ kind: "guild", id: ctx.id }, ctx.guildId ?? ctx.id),
+    }),
+  );
+}
+
+phoenix.onUnload(() => {
+  for (const r of removers) {
+    try {
+      r();
+    } catch (e) {
+      phoenix.log.warn("permissions-viewer: kaldırılamadı", e);
+    }
+  }
+  cache.clear();
+});

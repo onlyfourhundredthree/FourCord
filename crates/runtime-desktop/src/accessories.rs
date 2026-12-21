@@ -92,6 +92,15 @@ type BuildMessageBodyFn = unsafe extern "C" fn(
    s7: u64,
 ) -> *mut c_void;
 
+/// The stack words [`BuildMessageBodyFn`] forwards past its register
+/// arguments: twelve integer arguments, four in registers on Win64 and six on
+/// System V.
+const BUILD_BODY_STACK_ARGS: usize = if cfg!(windows) { 8 } else { 6 };
+
+/// The stack words the arm64 body detour forwards: none, its seven arguments
+/// all fit in registers.
+const ARM64_BODY_STACK_ARGS: usize = 0;
+
 type RenderRowFn = unsafe extern "C" fn(
    sret: *mut RawAnyElement,
    row: *const c_void,
@@ -759,6 +768,17 @@ fn install_body_tint(
       },
    };
    let (body_fn, msg_id_off, colors_off) = (body.func, body.message_id, body.row_colors);
+   // A builder that grew arguments past what the detour forwards would read
+   // stale words of the detour's frame, as 2.0.102034's eighth did.
+   let forwarded = if crate::X86_CODE { BUILD_BODY_STACK_ARGS } else { ARM64_BODY_STACK_ARGS };
+   if body.stack_args > forwarded {
+      log::warn!(
+         "desktop accessories: the message body builder reads {} stack arguments, more than the \
+          {forwarded} forwarded, skipping body tint",
+         body.stack_args
+      );
+      return;
+   }
    BODY_MSG_ID_OFFSET.store(msg_id_off, Ordering::Release);
    ROW_COLORS_OFFSET.store(colors_off, Ordering::Release);
    if !crate::X86_CODE {
@@ -768,8 +788,9 @@ fn install_body_tint(
    }
 
    // SAFETY: runs from `prepare` before Discord threads execute;
-   // `build_body_detour` forwards all of `build_message_body`'s arguments
-   // (up to eight, the rest of its eight stack words unread).
+   // `build_body_detour` forwards all of `build_message_body`'s arguments:
+   // the builder reads at most `BUILD_BODY_STACK_ARGS` stack words, checked
+   // above, and the rest of those forwarded go unread.
    let Some(orig) = (unsafe {
       crate::hook::<BuildMessageBodyFn>(
          image,

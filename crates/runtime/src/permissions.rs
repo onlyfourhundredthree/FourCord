@@ -510,10 +510,11 @@ impl Permissions {
    }
 
    /// Whether the plugin may open `url` in the browser: Discord's own links,
-   /// or any web link with `http`.
+   /// or any web link or `spotify:` link with `http`.
    #[must_use]
    pub fn link(&self, url: &str) -> bool {
       url.starts_with("discord://")
+         || (url.starts_with("spotify:") && self.allows(Permission::Http))
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
    }
 

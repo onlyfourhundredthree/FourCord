@@ -1575,17 +1575,91 @@ declare namespace Phoenix {
     /// Buttons side by side.
     | { type: "buttons"; buttons: ProfileAction[] };
 
+  /// A node of an `openView` tree. Colors are 32-bit ARGB (the alpha is ignored). Per type:
+  /// `row` (`gap`, `align`, default `"center"`, `wrap`), `column` (`gap`, `align`, default
+  /// `"stretch"`), `text` (`text`, `style`, `color`), `button` (`label`, `style`, `active`,
+  /// `disabled`, `onPress`), `image` (`url`, `width`, `height` in px; one the plugin may not draw
+  /// is left out), `scroll` (`maxHeight` px), `slider` (`min`, `max`, `step`, `value`;
+  /// `onChange(number)` on each step of a drag), `divider`, `select` (`options`, `value`;
+  /// `onChange(value)`), `toggle` (`label`, `value`; `onChange(boolean)`), `input` (`text`,
+  /// `placeholder`, `multiline`; `onChange(text)`), `badge` (`text`, `color`), and `box`: its
+  /// children in a row on `background`, pressable with `onPress`, and `onContextMenu` on a right
+  /// click (`ui.popupMenu` from there opens at it). At most 4000 nodes.
+  interface ViewNode {
+    type:
+      | "row"
+      | "column"
+      | "text"
+      | "button"
+      | "image"
+      | "scroll"
+      | "slider"
+      | "divider"
+      | "select"
+      | "toggle"
+      | "input"
+      | "badge"
+      | "box";
+    children?: ViewNode[];
+    text?: string;
+    label?: string;
+    style?: "body" | "muted" | "heading" | "label" | "code" | "primary" | "secondary" | "danger" | "ghost";
+    color?: number;
+    background?: number;
+    gap?: "none" | "xs" | "sm" | "md" | "lg" | "xl";
+    align?: "start" | "center" | "end" | "stretch";
+    wrap?: boolean;
+    url?: string;
+    width?: number;
+    height?: number;
+    maxHeight?: number;
+    min?: number;
+    max?: number;
+    step?: number;
+    value?: number | string | boolean;
+    options?: { value: string; label?: string }[];
+    placeholder?: string;
+    multiline?: boolean;
+    active?: boolean;
+    disabled?: boolean;
+    onPress?(): void;
+    onChange?(value: number | string | boolean): void;
+    onContextMenu?(): void;
+  }
+
+  /// A run of panel text. With `onPress` or `onContextMenu` it is pressable; `ui.popupMenu`
+  /// called from `onContextMenu` opens at the right click.
+  interface PanelText {
+    text: string;
+    onPress?(): void;
+    onContextMenu?(): void;
+  }
+
   interface UserPanel {
     /// A URL drawn as a small square before the title and subtitle, like a song's cover art.
     /// A web image needs `http`, and one the plugin may not draw is left out.
     image?: string;
-    /// One line each unless broken with `\n`; text past the panel's width is cut, so wrap
-    /// long text yourself.
-    title: string;
-    subtitle?: string;
+    /// Draws `image` large above the text instead of small beside it.
+    imageExpanded?: boolean;
+    /// Runs when the image is clicked, and on a right click.
+    onImagePress?(): void;
+    onImageContextMenu?(): void;
+    /// An image URL drawn dimmed behind the whole panel, like the album's art.
+    background?: string;
+    /// Shows `buttons` only while the pointer is over their row, which keeps its room.
+    /// Builds without native hover styles show them always.
+    hoverControls?: boolean;
+    /// One line each unless broken with `\n` (plain strings only); text past the panel's width
+    /// is cut, so wrap long text yourself. Pieces make parts of the line pressable.
+    title: string | PanelText[];
+    subtitle?: string | PanelText[];
+    /// More lines under the subtitle, in its muted color.
+    lines?: (string | PanelText[])[];
     /// A bar filled to `value` (0 to 1) in the theme's accent color, with `start` and `end`
-    /// under its ends, like a song's elapsed and total time.
-    progress?: { value: number; start?: string; end?: string };
+    /// under its ends, like a song's elapsed and total time. With `onSeek` it is Discord's
+    /// slider, and `onSeek` runs with the fraction (0 to 1) it is dragged to, on each step of a
+    /// drag; for about 1.5 s after a drag the slider ignores `value`, so debounce and update.
+    progress?: { value: number; start?: string; end?: string; onSeek?(fraction: number): void };
     buttons?: UserPanelButton[];
   }
 
@@ -1595,7 +1669,12 @@ declare namespace Phoenix {
     icon?: string;
     /// Draws the icon in the theme's accent color, like a toggle that is on.
     active?: boolean;
-    onPress(): void;
+    /// Small text in the accent color after the icon, like repeat-one's "1".
+    badge?: string;
+    onPress?(): void;
+    /// Runs on a right click, which then does not run `onPress`. `ui.popupMenu` called from here
+    /// opens at the clicked spot.
+    onContextMenu?(): void;
   }
 
   interface UserPanelHandle {
@@ -1918,6 +1997,21 @@ declare namespace Phoenix {
       selected?: number;
       notice?: string;
     }): { close(): void; select(index: number): boolean };
+    /// A native dialog drawing `root`, like a wasm plugin's page: rows and columns of text,
+    /// buttons, images, sliders, selects, toggles, inputs, badges and boxes. A `subtitle`, `size`
+    /// or `footer` (its buttons replace Close) makes it a dialog. `update` draws a new tree in
+    /// place, `close` takes it away without `onClose`, which runs when the user closes it.
+    /// `title`, `subtitle`, `size` and `footer` are read once, at open; `update` keeps them.
+    /// One dialog shows at a time: opening another closes this one and runs its `onClose`. Desktop only; absent on runtimes from before it, and it
+    /// throws where this build's dialogs were not found.
+    openView?(options: {
+      title: string;
+      subtitle?: string;
+      size?: "small" | "medium" | "large";
+      root: ViewNode;
+      footer?: ViewNode;
+      onClose?(): void;
+    }): { update(root: ViewNode): void; close(): void };
     /// Shows a scrollable text/code viewer sheet (with optional syntax highlighting and action
     /// rows such as Copy). Resolves to the chosen option index, or -1 when dismissed.
     showSheet(options: {
@@ -1945,9 +2039,11 @@ declare namespace Phoenix {
     /// guild AFK move and disconnect (`"guildAfk"`) until the returned function runs. Desktop
     /// only.
     disableCallIdle?(timer: "dmCall" | "guildAfk"): Remover;
-    /// Works around a Discord bug where clicking the taskbar button during a call activates the
-    /// window and then minimizes it: the main window ignores a minimize that arrives within 500 ms
-    /// of its activation, until the returned function runs. Desktop Windows only; absent elsewhere.
+    /// Works around a Discord bug where, during a call, switching to the minimized window from the
+    /// taskbar or Alt+Tab makes it foreground but leaves it minimized: the main window is restored
+    /// when that happens, and the Windows "ding" COM plays for input it discards while the voice
+    /// engine waits on a call (mic on) is silenced, until the returned function runs. Desktop
+    /// Windows only; absent elsewhere.
     fixTaskbarRestore?(): Remover;
     /// Lets avatars opened in the media viewer be copied and saved, with the viewer's menu and
     /// buttons, the way attachments are, until the returned function runs. It applies to the
@@ -2023,7 +2119,9 @@ declare namespace Phoenix {
     mount(parentId: number | "root", node: MountNode, options?: MountOptions): Remover;
     /// Shows a native Discord in-app notification banner at the top of the screen, or in the
     /// bottom right corner on desktop, under the plugin's name. Desktop shows the three newest at
-    /// once and the others after one is closed. Returns a function that dismisses it early.
+    /// once and the others after one is closed. When Discord's window is not in front (behind
+    /// another window, minimized, or in the tray), desktop also shows the title and body as an OS
+    /// notification (a Windows toast, else a tray balloon). Returns a function that dismisses it early.
     notify(options: NotifyOptions): () => void;
     /// Suppresses haptic feedback across the app (host `Haptics` calls and view haptic props on
     /// mobile; no-op on desktop). Absent on runtimes from before it. Call the returned function
@@ -2052,9 +2150,18 @@ declare namespace Phoenix {
     patchView?(name: string, patch: ViewPatch): ViewPatchHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
-    /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
-    /// anything else. Links off Discord need `http`. Desktop only for now.
+    /// Opens an `https://`, `http://` or `discord://` link in the default browser, or a Spotify
+    /// URI (`spotify:` then letters, digits and colons) in Spotify, and throws for anything else.
+    /// Links off Discord and Spotify URIs need `http`. Desktop only for now.
     openUrl?(url: string): void;
+    /// Writes `html` as `<name>.html` into this plugin's own exports folder
+    /// (`<FourCord home>\exports\<plugin id>\`) and opens it in the default browser. `name` is
+    /// 1-64 chars of [A-Za-z0-9_-]; throws for another name, for `html` over 16 MB, or when the
+    /// file can't be written. Returns the file's path. Desktop Windows only; absent elsewhere.
+    /// Without `http`, the page gets a CSP that blocks network access except Discord's image CDN.
+    /// That confinement is best-effort: it stops fetches, images and form posts, but not the page
+    /// navigating itself (or opening a link) to another site.
+    openHtml?(name: string, html: string): string;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.
     toast(text: string): void;

@@ -1110,6 +1110,177 @@ pub fn recycle_sliders(page: u64) {
       open
    });
    drop(sliders);
+   AREAS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|at, _| (at >> 32) != (page & 0xFFFF_FFFF));
+}
+
+/// A slider outside a page: its entity, the value last seen in it, and until
+/// when a drag keeps the plugin's value from moving it.
+struct FreeSlider {
+   entity: RawEntity,
+   seen:   f32,
+   held:   Option<Instant>,
+}
+
+/// Sliders outside pages by id, kept while Discord runs like page sliders.
+static FREE_SLIDERS: LazyLock<Mutex<HashMap<String, FreeSlider>>> =
+   LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How long after a drag the plugin's value is not written back, so a value
+/// it sets on a timer does not pull the thumb from under the pointer.
+const DRAG_HOLD: Duration = Duration::from_millis(1500);
+
+/// Discord's slider over `0..=1` outside a page, kept by `id` across frames,
+/// without a value bubble: shows `value` unless the user dragged it within
+/// [`DRAG_HOLD`], and returns the value a drag left since the last frame.
+/// Must run in a render on the GPUI main thread with that frame's live `app`.
+pub fn free_slider(id: &str, app: *mut c_void, value: f32) -> Option<(RawDiv, Option<f32>)> {
+   const STEP: f32 = 0.001;
+   if app.is_null() {
+      return None;
+   }
+   let layout = gpui::hosted::slider_state()?;
+   let mut sliders = FREE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
+   if !sliders.contains_key(id) {
+      let mut entity = MaybeUninit::<RawEntity>::uninit();
+      // SAFETY: the caller renders on the GPUI main thread with that frame's
+      // live `app`, and `entity` has room for an entity handle.
+      if !unsafe { gpui::hosted::new_slider_state(entity.as_mut_ptr().cast(), app, value) } {
+         return None;
+      }
+      // SAFETY: `new_slider_state` wrote the entity.
+      let entity = unsafe { entity.assume_init() };
+      // SAFETY: `app` is live and the entity came from it.
+      let state = unsafe { field_ptr(app, &entity) }.cast::<u8>();
+      if state.is_null() || state as usize == 1 {
+         return None;
+      }
+      // SAFETY: `state` is the live `SliderState`; these are its `f32` range,
+      // step and value, and the `u32` tag that makes the value a single one.
+      unsafe {
+         state.add(layout.min).cast::<f32>().write_unaligned(0.0);
+         state.add(layout.max).cast::<f32>().write_unaligned(1.0);
+         state.add(layout.step).cast::<f32>().write_unaligned(STEP);
+         state.add(layout.tag).cast::<u32>().write_unaligned(0);
+         state.add(layout.value).cast::<f32>().write_unaligned(value);
+      }
+      sliders.insert(id.to_owned(), FreeSlider {
+         entity,
+         seen: value,
+         held: None,
+      });
+   }
+   let slider = sliders.get_mut(id)?;
+   // SAFETY: `app` is live and the entity came from it.
+   let state = unsafe { field_ptr(app, &slider.entity) }.cast::<u8>();
+   if state.is_null() || state as usize == 1 {
+      return None;
+   }
+   // SAFETY: `state` is the live `SliderState`, whose value sits at
+   // `layout.value` behind a `u32` tag, 0 for a single value.
+   let current = unsafe {
+      (state.add(layout.tag).cast::<u32>().read_unaligned() == 0)
+         .then(|| state.add(layout.value).cast::<f32>().read_unaligned())
+   };
+   let now = Instant::now();
+   let mut dragged = None;
+   if let Some(current) = current.filter(|current| current.to_bits() != slider.seen.to_bits()) {
+      slider.seen = current;
+      slider.held = Some(now + DRAG_HOLD);
+      dragged = Some(current);
+   } else if slider.held.is_none_or(|until| now >= until)
+      && (value - slider.seen).abs() >= STEP / 2.0
+   {
+      // SAFETY: as above.
+      unsafe {
+         state.add(layout.tag).cast::<u32>().write_unaligned(0);
+         state.add(layout.value).cast::<f32>().write_unaligned(value);
+      }
+      slider.seen = value;
+      slider.held = None;
+   }
+   let entity = slider.entity;
+   drop(sliders);
+   // SAFETY: `entity` is a live `Entity<SliderState>` handle.
+   let mut element = unsafe { gpui::hosted::slider(id, (&raw const entity).cast(), &[], false) }?;
+   let mut wrap = gpui::raw_div()?;
+   gpui::style_div(&mut wrap, |s| s.length(s.at.size[0], W_FULL));
+   gpui::push_any(&mut wrap, &mut element).then_some(wrap).map(|wrap| (wrap, dragged))
+}
+
+/// What a press on a page area reports, by the area's element key: its page's
+/// event sink and its node key. Redrawn pages overwrite their entries,
+/// [`replace_page`] drops a rebuilt page's, and [`recycle_sliders`] a closed
+/// page's.
+type AreaSink = (Arc<dyn Fn(PageEvent) + Send + Sync>, u32);
+
+static AREAS: LazyLock<Mutex<HashMap<u64, AreaSink>>> =
+   LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Makes `div` report presses and right clicks to `on_event` as node `key`,
+/// under element key `at`, which is never 0.
+fn listen_area(
+   div: &mut RawDiv,
+   at: u64,
+   key: u32,
+   on_event: &Arc<dyn Fn(PageEvent) + Send + Sync>,
+) {
+   AREAS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(at, (Arc::clone(on_event), key));
+   listen_mouse_down(div, at as *mut u8, &AREA_VTBL);
+}
+
+/// A press on a page area. It is zero-sized, so the area's element key rides
+/// in its data pointer, which GPUI never reads or frees.
+static AREA_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: area_noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     area_press as *const c_void,
+   call_mut:      area_press as *const c_void,
+   call:          area_press as *const c_void,
+   extra:         ptr::null(),
+};
+
+const unsafe extern "C" fn area_noop_drop(_data: *mut u8) {}
+
+/// Rust ABI like the `Fn::call` slot it fills, see [`scrim_press`].
+unsafe fn area_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != PHASE_BUBBLE || !hovered(hitbox, window) {
+         return;
+      }
+      let Some((on_event, key)) = AREAS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(&(data as u64))
+         .cloned()
+      else {
+         return;
+      };
+      // SAFETY: GPUI passes the live `MouseDownEvent`, whose button byte sits
+      // at `BUTTON` (as the composer buttons read it).
+      let right = !event.is_null()
+         && unsafe { event.add(crate::double_click::BUTTON).read() } == crate::double_click::RIGHT;
+      if right {
+         // SAFETY: as above.
+         unsafe { crate::popup_menu::note_right_click(event, false) };
+      }
+      page_work(move || {
+         on_event(if right { PageEvent::ContextMenu(key) } else { PageEvent::Pressed(key) });
+      });
+   });
 }
 
 type PageJob = Box<dyn FnOnce() + Send>;
@@ -1777,12 +1948,19 @@ type OnClose = Arc<dyn Fn() + Send + Sync>;
 static ON_CLOSE: Mutex<Option<(u64, OnClose)>> = Mutex::new(None);
 
 /// [`open_page`], running `on_close` on a worker thread when the user closes
-/// it. Only the newest page keeps its `on_close`.
+/// it. Only the newest page keeps its `on_close`: the page this one replaces
+/// runs its own on a worker thread now, as if the user had closed it.
 pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
    resolve_pending_choice();
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
-   *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner) = on_close.map(|run| (id, run));
+   let displaced = std::mem::replace(
+      &mut *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner),
+      on_close.map(|run| (id, run)),
+   );
    set_active(ActiveModal::Page { id, spec });
+   if let Some((_, run)) = displaced {
+      std::thread::spawn(move || run());
+   }
    id
 }
 
@@ -1966,8 +2144,24 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
       ) if *cur == id => spec,
       _ => return false,
    };
-   *slot = spec;
+   let old = std::mem::replace(slot, spec);
    drop(guard);
+   // The rebuilt page registers its areas again when drawn; drop the old
+   // ones so areas it no longer has don't keep their sinks.
+   let trees = old
+      .sections
+      .iter()
+      .filter_map(|section| match section {
+         ModalSection::Tree { page, .. } => Some(page & 0xFFFF_FFFF),
+         _ => None,
+      })
+      .collect::<Vec<_>>();
+   if !trees.is_empty() {
+      AREAS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .retain(|at, _| !trees.contains(&(at >> 32)));
+   }
    refresh_overlays();
    true
 }
@@ -3034,6 +3228,8 @@ const OVERFLOW_SCROLL: u8 = 3;
 /// bubble rose 15px past a modal body's top edge (measured on Windows), so
 /// this clears that with a few pixels to spare.
 const SLIDER_BUBBLE_ROOM: f32 = 20.0;
+/// `CursorStyle::PointingHand`.
+const CURSOR_POINTING_HAND: u8 = 5;
 const POSITION_ABSOLUTE: u8 = 1;
 const DISPLAY_FLEX: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
@@ -3770,6 +3966,7 @@ impl Tree<'_> {
       div
    }
 
+   #[expect(clippy::too_many_lines, reason = "one arm per node kind")]
    fn build(&self, node: &PageNode) -> Option<RawDiv> {
       match &node.kind {
          PageKind::Row { gap, align, wrap } => {
@@ -3866,6 +4063,27 @@ impl Tree<'_> {
          PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20),
          PageKind::Image { url, width, height } => image_div(url, *width, *height),
          PageKind::Select { entries, selected } => self.select(node, entries, selected.as_deref()),
+         PageKind::Area {
+            background,
+            pressable,
+         } => {
+            let mut area = gpui::h_row(8.0, false)?;
+            gpui::style_div(&mut area, |s| {
+               s.set(s.at.align_items, ALIGN_CENTER);
+               s.pad_xy(8.0, 4.0);
+               s.lengths(&s.at.corner_radii, gpui_px(4.0));
+               if let Some(rgb) = background {
+                  s.solid_background(argb_to_hsla(0xFF00_0000 | rgb));
+               }
+               if *pressable {
+                  s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+               }
+            });
+            if *pressable {
+               listen_area(&mut area, self.element_key(node), node.key, self.on_event);
+            }
+            Some(self.children(area, node))
+         },
          // Segmented controls, progress bars, radios, checkboxes and badges.
          _ => self.discords(node),
       }
@@ -4009,7 +4227,8 @@ impl Tree<'_> {
          .map(|mark| (mark.value, mark.label.as_deref()))
          .collect::<Vec<_>>();
       // SAFETY: `entity` is a live `Entity<SliderState>` handle.
-      let mut element = unsafe { gpui::hosted::slider(&id, (&raw const entity).cast(), &marks) }?;
+      let mut element =
+         unsafe { gpui::hosted::slider(&id, (&raw const entity).cast(), &marks, true) }?;
       // The value bubble draws about 40px above the thumb, outside the
       // slider's box, and a modal's body clips it when the slider is its
       // first row. Labeled marks hide the bubble, so those need no room.

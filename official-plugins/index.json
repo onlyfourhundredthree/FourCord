@@ -4,16 +4,16 @@
     "name": "Mesaj Kaydedici",
     "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.4.0",
-    "sha256": "49a9670a49e03f2b235306ee2d1ab86dbdcdd3a0f6f4cbeaa1feab839be4a4d6"
+    "version": "1.5.1",
+    "sha256": "27e201dc61effa98a4eea5fcd004ef2de5c8fbeb92b10bae35527fc04035c224"
   },
   {
     "id": "relationship-notifier",
     "name": "İlişki Bildirici",
     "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
     "tags": ["Sosyal", "Bildirim"],
-    "version": "1.3.0",
-    "sha256": "c7bf8fcc3cc08f1b64349cce9d7a536f78ef2c74bb9141d4336ee049cfce950c"
+    "version": "1.4.1",
+    "sha256": "1829c87fed7aeed4a5c208da4be1e67b776fc5a917bca2ca9fcffc071d8c88ee"
   },
   {
     "id": "platform-indicators",
@@ -76,7 +76,39 @@
     "name": "Görev Çubuğu Tıklama Düzeltmesi",
     "description": "Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).",
     "tags": ["Araç"],
-    "version": "1.0.0",
-    "sha256": "ef07a5e6bd11d8b397e373e1f88716fcfefad846c8ade08b65269e7b577f5f8e"
+    "version": "1.1.0",
+    "sha256": "a98c627b6775f935ee01ada92f8e8ef8b76e4837e4f0af0709d090f79115e253"
+  },
+  {
+    "id": "spotify-controls",
+    "name": "Spotify Kontrolleri",
+    "description": "Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.",
+    "tags": ["Medya", "Araç"],
+    "version": "1.1.1",
+    "sha256": "4912721e1c10489d51ea72cca30b9f2d514b561e04c1a5f27a14294e8b082d09"
+  },
+  {
+    "id": "permissions-viewer",
+    "name": "İzin Görüntüleyici",
+    "description": "Profilde üyenin sunucudaki izinlerini ve bu izinleri hangi rollerin verdiğini gösterir.",
+    "tags": ["Sosyal", "Araç"],
+    "version": "1.1.1",
+    "sha256": "a6a94e8c3657c6bafd2a587f6054512a8699760f9cfd86b9674bdcd97f040b3a"
+  },
+  {
+    "id": "valid-reply",
+    "name": "Geçerli Yanıt",
+    "description": "Yanıtladığı mesaj yüklü olmadığında \"Orijinal mesaj silindi\" yazmak yerine mesajı Discord'dan çekip gösterir.",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.1.1",
+    "sha256": "26d3fea4a186316fb26fd88a992c8acd4b76966d0989a4d822e784c024b01bc3"
+  },
+  {
+    "id": "valid-user",
+    "name": "Geçerli Kullanıcı",
+    "description": "Yüklenmemiş kullanıcıların etiketlerinde \"@unknown-user\" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.2.0",
+    "sha256": "e103b12c49c01ca4ca2c72a6f5598027a6748d5b4de7ea662daf059d7ead8351"
   }
 ]

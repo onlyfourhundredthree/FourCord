@@ -17,7 +17,6 @@ use std::{
    sync::atomic::{
       AtomicBool,
       AtomicPtr,
-      AtomicU64,
       Ordering,
    },
    thread,
@@ -25,21 +24,17 @@ use std::{
 };
 
 const WM_NULL: u32 = 0x0000;
-const WM_SIZE: u32 = 0x0005;
 const WM_ACTIVATE: u32 = 0x0006;
+const WM_TIMER: u32 = 0x0113;
 const WM_NCDESTROY: u32 = 0x0082;
-const WM_SYSCOMMAND: u32 = 0x0112;
 const WA_INACTIVE: usize = 0;
-const SIZE_MINIMIZED: usize = 1;
-const SC_MINIMIZE: usize = 0xF020;
-const SC_RESTORE: usize = 0xF120;
-/// The subclass's id on Discord's window, `"FCTB"`.
+const SW_SHOW: i32 = 5;
+const SW_RESTORE: i32 = 9;
+/// The subclass's id on Discord's window, `"FCTB"`; also its timer's id.
 const TASKBAR_SUBCLASS_ID: usize = 0x4643_5442;
-/// How long after an activation a minimize counts as the taskbar's mistake.
-const TASKBAR_GRACE_MS: u64 = 500;
-/// The fallback's restore re-activates the window; an activation this soon
-/// after it does not re-arm the fallback, so restores can never loop.
-const TASKBAR_REARM_MS: u64 = 1000;
+/// How long after an activation while minimized the window gets to restore
+/// itself before the fix does.
+const TASKBAR_RESTORE_DELAY_MS: u32 = 80;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WH_GETMESSAGE: i32 = 3;
@@ -65,12 +60,6 @@ static TASKBAR_FIX_WANTED: AtomicBool = AtomicBool::new(false);
 /// Whether [`taskbar_subclass`] is on [`MAIN_HWND`]. Only Discord's window
 /// thread changes it.
 static TASKBAR_SUBCLASSED: AtomicBool = AtomicBool::new(false);
-/// `GetTickCount64` at the window's last activation, 0 before any.
-static ACTIVATED_AT: AtomicU64 = AtomicU64::new(0);
-/// `GetTickCount64` at the fallback's last restore, 0 before any.
-static RESTORED_AT: AtomicU64 = AtomicU64::new(0);
-/// Whether the fallback may still restore for the current activation.
-static RESTORE_ARMED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -103,6 +92,12 @@ unsafe extern "system" {
    fn SetWindowsHookExW(id: i32, proc: HookProc, module: *mut c_void, thread: u32) -> *mut c_void;
    fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
    fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+   fn SetTimer(hwnd: *mut c_void, id: usize, elapse_ms: u32, proc: Option<unsafe extern "system" fn()>) -> usize;
+   fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
+   fn IsIconic(hwnd: *mut c_void) -> i32;
+   fn GetForegroundWindow() -> *mut c_void;
+   fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+   fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
 }
 
 type SubclassProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize, usize, usize) -> isize;
@@ -118,7 +113,6 @@ unsafe extern "system" {
 unsafe extern "system" {
    fn GetCurrentProcessId() -> u32;
    fn GetCurrentThreadId() -> u32;
-   fn GetTickCount64() -> u64;
 }
 
 /// Runs on Discord's UI thread for each message it takes from its queue.
@@ -162,7 +156,8 @@ fn sync_taskbar_subclass() {
       return;
    }
    // SAFETY: `hwnd` is the main window found in this process; the thread check
-   // keeps the subclass calls on the thread that owns it, and only that thread
+   // keeps the subclass and timer calls on the thread that owns it (as
+   // `KillTimer` for a window's timer requires), and only that thread
    // changes `TASKBAR_SUBCLASSED`, so the subclass is added or removed once.
    unsafe {
       if GetWindowThreadProcessId(hwnd, ptr::null_mut()) != GetCurrentThreadId() {
@@ -178,6 +173,9 @@ fn sync_taskbar_subclass() {
             log::warn!("taskbar fix: SetWindowSubclass failed, the fix stays off");
          }
       } else {
+         // A pending restore timer would otherwise reach Discord's own
+         // window procedure once the subclass is gone.
+         KillTimer(hwnd, TASKBAR_SUBCLASS_ID);
          RemoveWindowSubclass(hwnd, taskbar_subclass, TASKBAR_SUBCLASS_ID);
          TASKBAR_SUBCLASSED.store(false, Ordering::Release);
          log::info!("taskbar fix: removed from Discord's main window");
@@ -185,16 +183,13 @@ fn sync_taskbar_subclass() {
    }
 }
 
-/// Whether the window was activated less than [`TASKBAR_GRACE_MS`] ago.
-fn just_activated(now: u64) -> bool {
-   let at = ACTIVATED_AT.load(Ordering::Relaxed);
-   at != 0 && now.saturating_sub(at) < TASKBAR_GRACE_MS
-}
-
-/// Works around a Discord bug: during a call, a taskbar click activates the
-/// window at mouse-down, so at mouse-up the taskbar minimizes it. A minimize
-/// right after an activation is dropped, or undone where it skipped
-/// `WM_SYSCOMMAND`.
+/// Works around a Discord bug: during a call, the restore that comes with a
+/// taskbar click or Alt+Tab onto the minimized window is lost, so the window
+/// is foreground but stays minimized; keys then beep and only a second
+/// click restores it (measured with `WinEvent` hooks). An activation while
+/// minimized arms a short timer; if the window is then still minimized and
+/// foreground, it is restored. The beep itself is silenced in
+/// `phoenix-runtime-desktop`'s `com_beep`.
 unsafe extern "system" fn taskbar_subclass(
    hwnd: *mut c_void,
    msg: u32,
@@ -204,34 +199,34 @@ unsafe extern "system" fn taskbar_subclass(
    _data: usize,
 ) -> isize {
    let on = TASKBAR_FIX_WANTED.load(Ordering::Acquire);
-   // SAFETY: reads the system tick count, monotonic and callable anywhere.
-   let now = unsafe { GetTickCount64() };
    match msg {
-      WM_ACTIVATE if wparam & 0xFFFF != WA_INACTIVE => {
-         ACTIVATED_AT.store(now, Ordering::Relaxed);
-         let restored = RESTORED_AT.load(Ordering::Relaxed);
-         RESTORE_ARMED.store(
-            restored == 0 || now.saturating_sub(restored) >= TASKBAR_REARM_MS,
-            Ordering::Relaxed,
-         );
+      // The high word of `wparam` is non-zero when the window is minimized.
+      WM_ACTIVATE if on && wparam & 0xFFFF != WA_INACTIVE && wparam >> 16 & 0xFFFF != 0 => {
+         // SAFETY: on the window's own thread; a timer with the subclass's id
+         // only ever reaches this procedure, which handles it below.
+         unsafe { SetTimer(hwnd, TASKBAR_SUBCLASS_ID, TASKBAR_RESTORE_DELAY_MS, None) };
       },
-      WM_SYSCOMMAND if on && wparam & 0xFFF0 == SC_MINIMIZE && just_activated(now) => {
-         log::info!("taskbar fix: ignored a minimize right after activation");
-         return 0;
-      },
-      WM_SIZE if on && wparam == SIZE_MINIMIZED => {
-         if just_activated(now) && RESTORE_ARMED.swap(false, Ordering::Relaxed) {
-            RESTORED_AT.store(now, Ordering::Relaxed);
-            // SAFETY: `hwnd` is the live window this message is for; the
-            // restore is posted, so it runs after this minimize finishes.
-            unsafe { PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0) };
-            log::info!("taskbar fix: restored a minimize right after activation");
+      WM_TIMER if wparam == TASKBAR_SUBCLASS_ID => {
+         // SAFETY: `hwnd` is the live window this message is for, on its own
+         // thread; the timer is one-shot and the restore only runs while the
+         // window is still minimized and foreground, so it cannot loop.
+         unsafe {
+            KillTimer(hwnd, TASKBAR_SUBCLASS_ID);
+            if on && IsIconic(hwnd) != 0 && GetForegroundWindow() == hwnd {
+               ShowWindow(hwnd, SW_RESTORE);
+               log::info!("taskbar fix: restored a window left minimized after activation");
+            }
          }
+         return 0;
       },
       WM_NCDESTROY => {
          // SAFETY: on the window's own thread, as `RemoveWindowSubclass` needs;
-         // the window is going, so its subclass must go first.
-         unsafe { RemoveWindowSubclass(hwnd, taskbar_subclass, TASKBAR_SUBCLASS_ID) };
+         // the window is going, so its subclass (and any pending restore timer)
+         // must go first.
+         unsafe {
+            KillTimer(hwnd, TASKBAR_SUBCLASS_ID);
+            RemoveWindowSubclass(hwnd, taskbar_subclass, TASKBAR_SUBCLASS_ID);
+         }
          TASKBAR_SUBCLASSED.store(false, Ordering::Release);
          let _ = MAIN_HWND.compare_exchange(hwnd, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
       },
@@ -269,7 +264,12 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
       shift: down(VK_SHIFT),
       alt: down(VK_MENU),
    };
-   if key == b'X' && shortcut.ctrl && shortcut.shift && !shortcut.alt {
+   if key == b'X'
+      && shortcut.ctrl
+      && shortcut.shift
+      && !shortcut.alt
+      && crate::developer_mode()
+   {
       crate::open_devtools();
       return true;
    }
@@ -330,6 +330,35 @@ fn find_discord_hwnd() -> *mut c_void {
       };
       EnumWindows(enum_discord_windows, (&raw mut ctx) as isize);
       ctx.hwnd
+   }
+}
+
+/// Brings Discord's main window to the front, restoring it when it is
+/// minimized or hidden in the tray. Windows only lets it take the foreground
+/// when this process may, as after a press on its tray balloon.
+pub fn focus_main() {
+   let mut hwnd = MAIN_HWND.load(Ordering::Acquire);
+   if hwnd.is_null() {
+      hwnd = find_discord_hwnd();
+   }
+   if hwnd.is_null() {
+      log::warn!("notify: no Discord window to bring to the front");
+      return;
+   }
+   // SAFETY: `hwnd` is a window of this process; these calls are valid from
+   // any thread, and a stale handle only makes them fail.
+   let front = unsafe {
+      // `SW_RESTORE` only for a minimized window: on a hidden maximized one it
+      // would also un-maximize it, which `SW_SHOW` leaves alone.
+      if IsIconic(hwnd) != 0 {
+         ShowWindow(hwnd, SW_RESTORE);
+      } else if IsWindowVisible(hwnd) == 0 {
+         ShowWindow(hwnd, SW_SHOW);
+      }
+      SetForegroundWindow(hwnd) != 0
+   };
+   if !front {
+      log::warn!("notify: Windows refused to bring Discord to the front");
    }
 }
 

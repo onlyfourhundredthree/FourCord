@@ -2014,27 +2014,96 @@ fn composer_icon(icon: Option<String>) -> Option<&'static str> {
 /// A press of a `phoenix.ui.addUserPanel` button, kept until its panel is
 /// drawn anew, hidden or removed.
 pub struct UserPanelPress<'js> {
-   pub button:   u64,
-   pub panel:    u64,
-   pub plugin:   String,
-   pub on_press: Function<'js>,
+   pub button:     u64,
+   pub panel:      u64,
+   pub plugin:     String,
+   pub on_press:   Option<Function<'js>>,
+   pub on_context: Option<Function<'js>>,
+   /// A seek bar's `onSeek`, called with the fraction dragged to.
+   pub on_seek:    Option<Function<'js>>,
+}
+
+/// What a pressable part of a panel runs.
+#[derive(Default)]
+#[expect(clippy::struct_field_names, reason = "named after the plugin's callbacks")]
+struct Handlers<'js> {
+   on_press:   Option<Function<'js>>,
+   on_context: Option<Function<'js>>,
+   on_seek:    Option<Function<'js>>,
+}
+
+impl<'js> Handlers<'js> {
+   /// The `press` and `context` functions of `object`.
+   fn read(object: &Object<'js>, press: &str, context: &str) -> rquickjs::Result<Self> {
+      Ok(Self {
+         on_press:   object.get::<_, Option<Function<'js>>>(press)?,
+         on_context: object.get::<_, Option<Function<'js>>>(context)?,
+         on_seek:    None,
+      })
+   }
+
+   const fn any(&self) -> bool {
+      self.on_press.is_some() || self.on_context.is_some() || self.on_seek.is_some()
+   }
+}
+
+/// A run of panel text and what pressing it does.
+struct PieceSpec<'js> {
+   text:     String,
+   handlers: Handlers<'js>,
 }
 
 /// A panel's text and its buttons' labels, icons and presses, as a plugin
 /// passed them.
 struct PanelSpec<'js> {
-   image:    Option<String>,
-   title:    String,
-   subtitle: String,
-   progress: Option<crate::user_panel::Progress>,
-   buttons:  Vec<ButtonSpec<'js>>,
+   image:           Option<String>,
+   image_handlers:  Handlers<'js>,
+   image_expanded:  bool,
+   background:      Option<String>,
+   hover_controls:  bool,
+   title:           String,
+   title_pieces:    Vec<PieceSpec<'js>>,
+   subtitle:        String,
+   subtitle_pieces: Vec<PieceSpec<'js>>,
+   lines:           Vec<Vec<PieceSpec<'js>>>,
+   progress:        Option<(crate::user_panel::Progress, Option<Function<'js>>)>,
+   buttons:         Vec<ButtonSpec<'js>>,
 }
 
 struct ButtonSpec<'js> {
    label:    String,
    icon:     Option<&'static str>,
    active:   bool,
-   on_press: Function<'js>,
+   badge:    Option<String>,
+   handlers: Handlers<'js>,
+}
+
+/// A `string | PanelText[]`: the plain text, or the pieces with their
+/// presses (and the plain text they join to).
+fn read_text<'js>(value: &Value<'js>) -> rquickjs::Result<(String, Vec<PieceSpec<'js>>)> {
+   if let Some(list) = value.as_array() {
+      let mut pieces = Vec::with_capacity(list.len());
+      for piece in list.iter::<Value<'js>>() {
+         let piece = piece?;
+         if let Some(text) = piece.as_string() {
+            pieces.push(PieceSpec {
+               text:     text.to_string()?,
+               handlers: Handlers::default(),
+            });
+         } else if let Some(object) = piece.as_object() {
+            pieces.push(PieceSpec {
+               text:     object.get::<_, Option<String>>("text")?.unwrap_or_default(),
+               handlers: Handlers::read(object, "onPress", "onContextMenu")?,
+            });
+         }
+      }
+      let joined = pieces.iter().map(|piece| piece.text.as_str()).collect();
+      return Ok((joined, pieces));
+   }
+   if let Some(text) = value.as_string() {
+      return Ok((text.to_string()?, Vec::new()));
+   }
+   Ok((String::new(), Vec::new()))
 }
 
 /// An image `plugin` may not draw is left out.
@@ -2051,7 +2120,8 @@ fn read_panel<'js>(
             label:    button.get::<_, String>("label")?,
             icon:     composer_icon(button.get::<_, Option<String>>("icon")?),
             active:   button.get::<_, Option<bool>>("active")?.unwrap_or(false),
-            on_press: button.get::<_, Function<'js>>("onPress")?,
+            badge:    button.get::<_, Option<String>>("badge")?,
+            handlers: Handlers::read(&button, "onPress", "onContextMenu")?,
          });
       }
    }
@@ -2059,20 +2129,45 @@ fn read_panel<'js>(
       Some(progress) => {
          #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
          let value = progress.get::<_, f64>("value")?.clamp(0.0, 1.0) as f32;
-         Some(crate::user_panel::Progress {
-            value,
-            start: progress.get::<_, Option<String>>("start")?.unwrap_or_default(),
-            end: progress.get::<_, Option<String>>("end")?.unwrap_or_default(),
-         })
+         Some((
+            crate::user_panel::Progress {
+               value,
+               start: progress.get::<_, Option<String>>("start")?.unwrap_or_default(),
+               end: progress.get::<_, Option<String>>("end")?.unwrap_or_default(),
+               seek: None,
+            },
+            progress.get::<_, Option<Function<'js>>>("onSeek")?,
+         ))
       },
       None => None,
    };
+   let allowed = |uri: &String| phoenix_runtime::js::image_allowed(ctx, plugin, uri);
+   let (title, title_pieces) = read_text(&panel.get::<_, Value<'js>>("title")?)?;
+   let (subtitle, subtitle_pieces) = read_text(&panel.get::<_, Value<'js>>("subtitle")?)?;
+   let mut lines = Vec::new();
+   if let Some(list) = panel.get::<_, Option<Array<'js>>>("lines")? {
+      for line in list.iter::<Value<'js>>() {
+         let (text, mut pieces) = read_text(&line?)?;
+         if pieces.is_empty() {
+            pieces.push(PieceSpec {
+               text,
+               handlers: Handlers::default(),
+            });
+         }
+         lines.push(pieces);
+      }
+   }
    Ok(PanelSpec {
-      image: panel
-         .get::<_, Option<String>>("image")?
-         .filter(|uri| phoenix_runtime::js::image_allowed(ctx, plugin, uri)),
-      title: panel.get::<_, String>("title")?,
-      subtitle: panel.get::<_, Option<String>>("subtitle")?.unwrap_or_default(),
+      image: panel.get::<_, Option<String>>("image")?.filter(allowed),
+      image_handlers: Handlers::read(panel, "onImagePress", "onImageContextMenu")?,
+      image_expanded: panel.get::<_, Option<bool>>("imageExpanded")?.unwrap_or(false),
+      background: panel.get::<_, Option<String>>("background")?.filter(allowed),
+      hover_controls: panel.get::<_, Option<bool>>("hoverControls")?.unwrap_or(false),
+      title,
+      title_pieces,
+      subtitle,
+      subtitle_pieces,
+      lines,
       progress,
       buttons,
    })
@@ -2084,20 +2179,55 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
 
    let mut presses = registry.user_panel_buttons.borrow_mut();
    presses.retain(|press| press.panel != id);
-   let mut buttons = Vec::with_capacity(spec.buttons.len());
-   for spec in spec.buttons {
+   // Gives `handlers` an id presses report under, or none when it has nothing
+   // to run.
+   let mut hold = |handlers: Handlers<'js>| {
+      if !handlers.any() {
+         return None;
+      }
       let button = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
       presses.push(UserPanelPress {
          button,
          panel: id,
          plugin: plugin.to_owned(),
-         on_press: spec.on_press,
+         on_press: handlers.on_press,
+         on_context: handlers.on_context,
+         on_seek: handlers.on_seek,
       });
+      Some(button)
+   };
+   let mut pieces = |list: Vec<PieceSpec<'js>>| {
+      list
+         .into_iter()
+         .map(|piece| {
+            crate::user_panel::Piece {
+               text: piece.text,
+               id:   hold(piece.handlers),
+            }
+         })
+         .collect::<Vec<_>>()
+   };
+   let title_pieces = pieces(spec.title_pieces);
+   let subtitle_pieces = pieces(spec.subtitle_pieces);
+   let lines = spec.lines.into_iter().map(&mut pieces).collect();
+   let image_id = hold(spec.image_handlers);
+   let progress = spec.progress.map(|(mut progress, on_seek)| {
+      progress.seek = hold(Handlers {
+         on_seek,
+         ..Handlers::default()
+      });
+      progress
+   });
+   let mut buttons = Vec::with_capacity(spec.buttons.len());
+   for spec in spec.buttons {
+      // A button is drawn pressable even without handlers, as before.
+      let button = hold(spec.handlers).unwrap_or_else(|| NEXT_BUTTON.fetch_add(1, Ordering::Relaxed));
       buttons.push(crate::user_panel::Button {
          id:     button,
          label:  spec.label,
          icon:   spec.icon,
          active: spec.active,
+         badge:  spec.badge,
       });
    }
    drop(presses);
@@ -2106,8 +2236,15 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
       image: spec.image,
       title: spec.title,
       subtitle: spec.subtitle,
-      progress: spec.progress,
+      progress,
       buttons,
+      title_pieces,
+      subtitle_pieces,
+      lines,
+      image_id,
+      image_expanded: spec.image_expanded,
+      background: spec.background,
+      hover_controls: spec.hover_controls,
    });
 }
 
@@ -2215,8 +2352,9 @@ fn add_user_panel<'js>(
    Ok(remove)
 }
 
-/// Runs the press of panel button `id`.
-pub fn press_user_panel_button(engine: &Engine, id: u64) {
+/// Runs what panel part `id` does for `what`.
+pub fn press_user_panel_button(engine: &Engine, id: u64, what: crate::user_panel::Press) {
+   use crate::user_panel::Press;
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
          return;
@@ -2226,13 +2364,24 @@ pub fn press_user_panel_button(engine: &Engine, id: u64) {
          .borrow()
          .iter()
          .find(|press| press.button == id)
-         .map(|press| (press.plugin.clone(), press.on_press.clone()));
+         .and_then(|press| {
+            let (name, handler) = match what {
+               Press::Click => ("onPress", press.on_press.clone()),
+               Press::Context => ("onContextMenu", press.on_context.clone()),
+               Press::Seek(_) => ("onSeek", press.on_seek.clone()),
+            };
+            Some((press.plugin.clone(), name, handler?))
+         });
       drop(registry);
-      let Some((plugin, press)) = found else {
+      let Some((plugin, name, handler)) = found else {
          return;
       };
-      if let Err(err) = press.call::<_, Value<'_>>(()).catch(&ctx) {
-         log::error!("[{plugin}] addUserPanel onPress: {err}");
+      let called = match what {
+         Press::Seek(fraction) => handler.call::<_, Value<'_>>((f64::from(fraction),)),
+         Press::Click | Press::Context => handler.call::<_, Value<'_>>(()),
+      };
+      if let Err(err) = called.catch(&ctx) {
+         log::error!("[{plugin}] addUserPanel {name}: {err}");
       }
    });
 }
@@ -2632,6 +2781,13 @@ fn notify<'js>(
       return noop_handle(ctx);
    };
    log::info!("[notify] {plugin}: {title}");
+   // The banner is drawn inside Discord's window, so it goes unseen behind
+   // other windows, minimized, or in the tray, and its countdown starts
+   // with the first frame drawn anyway.
+   if !phoenix_ui_desktop::in_front() {
+      log::info!("[notify] {plugin}: Discord is not in front, also sent to the OS");
+      phoenix_ui_desktop::notify_outside(&title, body.as_deref());
+   }
    if let Some(on_press) = on_press
       && let Some(registry) = ctx.userdata::<Desktop<'js>>()
    {
@@ -2796,6 +2952,16 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             hold_handle(&ctx, &taskbar_owner, Hold::TaskbarRestore)
          })?,
+      )?;
+      let html_owner = plugin.to_owned();
+      ui.set(
+         "openHtml",
+         Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, name: String, html: String| {
+               super::html_export::open(&ctx, &html_owner, &name, &html)
+            },
+         )?,
       )?;
    }
 
@@ -3056,6 +3222,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "showTabs",
       Function::new(ctx.clone(), |ctx: Ctx<'js>, options: Object<'js>| {
          super::tabs::show_tabs(&ctx, &options)
+      })?,
+   )?;
+   let view_owner = plugin.to_owned();
+   ui.set(
+      "openView",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         super::view::open_view(&ctx, &view_owner, &options)
       })?,
    )?;
    let popup_owner = plugin.to_owned();

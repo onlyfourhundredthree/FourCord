@@ -528,8 +528,13 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       let mut shown = shown();
       let waiting = shown.len().saturating_sub(MAX_SHOWN);
       let mut started = false;
+      // Unseen behind other windows or minimized, a banner holds its whole
+      // duration, which starts again with the first frame drawn in front.
+      let front = phoenix_ui_desktop::in_front();
       for entry in &mut shown[waiting..] {
-         if entry.until.is_none()
+         if !front {
+            entry.until = None;
+         } else if entry.until.is_none()
             && let Some(duration) = entry.notice.duration
          {
             // A `durationMs` past what `Instant` holds stays until closed.

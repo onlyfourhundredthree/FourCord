@@ -113,14 +113,16 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
       BtnSize::Medium,
       Action::ReloadAll,
    );
-   actions = b.push_button(
-      actions,
-      "fourcord-header-devtools",
-      phoenix_runtime::i18n::t("Geliştirici Araçları"),
-      BtnVariant::Secondary,
-      BtnSize::Medium,
-      Action::OpenDevTools,
-   );
+   if crate::config::load().developer_mode {
+      actions = b.push_button(
+         actions,
+         "fourcord-header-devtools",
+         phoenix_runtime::i18n::t("Geliştirici Araçları"),
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::OpenDevTools,
+      );
+   }
    top = b.push_div(top, actions);
    hero = b.push_div(hero, top);
 

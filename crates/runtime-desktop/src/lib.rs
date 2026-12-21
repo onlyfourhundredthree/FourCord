@@ -18,6 +18,8 @@ mod call_idle;
 mod channels;
 mod clients;
 mod codecs;
+#[cfg(windows)]
+mod com_beep;
 mod commands;
 mod completions;
 mod composer;
@@ -236,8 +238,20 @@ static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
+/// What a page's tree reports to.
+pub(crate) type PageSink = Arc<dyn Fn(PageEvent) + Send + Sync>;
+
 /// Wasm page `id` as a modal page holding its tree.
 fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
+   page_modal_to(
+      id,
+      page,
+      Arc::new(move |event| phoenix_runtime::wasm_page_event(id, event)),
+   )
+}
+
+/// Page `id` as a modal page holding its tree, reporting to `sink`.
+pub(crate) fn page_modal_to(id: u64, page: &PageSpec, sink: PageSink) -> modal::PageModalSpec {
    let mut root = page.root.clone();
    let mut sections = Vec::with_capacity(3);
    // A page's last child, when it is a primary button, is its main action:
@@ -256,13 +270,12 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
    });
    if let Some((key, label)) = main {
       root.children.pop();
+      let sink = Arc::clone(&sink);
       sections.push(modal::ModalSection::Footer(vec![modal::ModalButton {
          label,
          danger: false,
          primary: true,
-         on_press: Arc::new(move || {
-            phoenix_runtime::wasm_page_event(id, PageEvent::Pressed(key));
-         }),
+         on_press: Arc::new(move || sink(PageEvent::Pressed(key))),
       }]));
    }
    if let Some(dialog) = &page.dialog {
@@ -272,14 +285,14 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
       });
       let mut buttons = Vec::new();
       if let Some(footer) = &dialog.footer {
-         footer_buttons(id, footer, &mut buttons);
+         footer_buttons(&sink, footer, &mut buttons);
       }
       sections.push(modal::ModalSection::Footer(buttons));
    }
    sections.insert(0, modal::ModalSection::Tree {
       page: id,
       root,
-      on_event: Arc::new(move |event| phoenix_runtime::wasm_page_event(id, event)),
+      on_event: sink,
    });
    modal::PageModalSpec {
       title: page.title.clone(),
@@ -289,7 +302,7 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
 
 /// The buttons in a dialog's `footer` tree, in order. A disabled one draws as
 /// a secondary button and does nothing, so Enter skips it.
-fn footer_buttons(id: u64, node: &PageNode, buttons: &mut Vec<modal::ModalButton>) {
+fn footer_buttons(sink: &PageSink, node: &PageNode, buttons: &mut Vec<modal::ModalButton>) {
    if let PageKind::Button {
       label,
       style,
@@ -299,19 +312,20 @@ fn footer_buttons(id: u64, node: &PageNode, buttons: &mut Vec<modal::ModalButton
    } = &node.kind
    {
       let (key, disabled) = (node.key, *disabled);
+      let sink = Arc::clone(sink);
       buttons.push(modal::ModalButton {
          label:    label.clone(),
          danger:   *style == ButtonStyle::Danger && !disabled,
          primary:  (*style == ButtonStyle::Primary || *active) && !disabled,
          on_press: Arc::new(move || {
             if !disabled {
-               phoenix_runtime::wasm_page_event(id, PageEvent::Pressed(key));
+               sink(PageEvent::Pressed(key));
             }
          }),
       });
    }
    for child in &node.children {
-      footer_buttons(id, child, buttons);
+      footer_buttons(sink, child, buttons);
    }
 }
 
@@ -505,7 +519,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    );
    #[cfg(windows)]
    feature("restart", || restart::install(&image));
-   feature("staff", || staff::prepare(&ix));
+   #[cfg(windows)]
+   feature("com beep", com_beep::install);
+   feature("staff",|| staff::prepare(&ix));
    #[cfg(windows)]
    let _ = guard("modal redraw", || modal::install_redraw(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -979,6 +995,7 @@ impl Platform for Desktop {
                value: progress.value,
                start: progress.start.clone(),
                end:   progress.end.clone(),
+               seek:  None,
             }
          }),
          buttons: panel
@@ -990,9 +1007,11 @@ impl Platform for Desktop {
                   label:  button.label.clone(),
                   icon:   button.icon.as_ref().and_then(icons::path),
                   active: button.active,
+                  badge:  None,
                }
             })
             .collect(),
+         ..user_panel::Panel::default()
       });
    }
 
@@ -1368,10 +1387,14 @@ impl Platform for Desktop {
             )),
          );
       } else {
-         let ready_body = tf(
-            "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
-            &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
-         );
+         let ready_body = if config::load().developer_mode {
+            tf(
+               "Kullanıcı Ayarları -> 4Cord'u açın, ya da DevTools için {} tuşuna basın",
+               &[&phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
+            )
+         } else {
+            t("Kullanıcı Ayarları -> 4Cord'u açın").to_owned()
+         };
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
             phoenix_ui_desktop::notify(t("4Cord hazır"), Some(&ready_body));
          }
@@ -1571,10 +1594,7 @@ impl Platform for Desktop {
       match (request.method.as_str(), request.path.as_str()) {
          ("GET", "/ui") => Some(html()),
          ("GET", "/") if request.accept.contains("text/html") => Some(html()),
-         ("POST", "/ui/devtools") => {
-            phoenix_ui_desktop::open_devtools();
-            Some(remote::ok_json(&Done::Started))
-         },
+         ("POST", "/ui/devtools") => Some(devtools_route()),
          ("POST", "/ui/choose") => Some(dialog(&request.body, false)),
          ("POST", "/ui/sheet") => Some(dialog(&request.body, true)),
          ("GET", "/health") => {
@@ -1970,6 +1990,17 @@ fn start_shell() -> String {
    remote::set_flag(true);
    remote::ensure_started();
    remote::dashboard_url()
+}
+
+/// The debug shell's `POST /ui/devtools`. The shell outlives Developer Mode
+/// being turned off; then only dev tooling (`dev.ps1` sets
+/// `FOURCORD_DEVTOOLS`) may open `DevTools` through it.
+fn devtools_route() -> remote::Reply {
+   if !phoenix_ui_desktop::developer_mode() && std::env::var_os("FOURCORD_DEVTOOLS").is_none() {
+      return remote::err("403 Forbidden", "Developer Mode is off");
+   }
+   phoenix_ui_desktop::open_devtools_forced();
+   remote::ok_json(&Done::Started)
 }
 
 /// The debug shell's `/themes/elements` routes.

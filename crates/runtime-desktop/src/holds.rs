@@ -304,5 +304,8 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
-   phoenix_ui_desktop::fix_taskbar_restore(held.iter().any(|entry| entry.hold == Hold::TaskbarRestore));
+   let taskbar = held.iter().any(|entry| entry.hold == Hold::TaskbarRestore);
+   phoenix_ui_desktop::fix_taskbar_restore(taskbar);
+   #[cfg(windows)]
+   crate::com_beep::silence(taskbar);
 }
