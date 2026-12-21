@@ -1,5 +1,5 @@
 // @description Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.
-// @version 1.4.2
+// @version 1.5.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord
@@ -12,25 +12,9 @@ const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
 const settings = phoenix.settings.define({
-  // The history also opens from the inbox button; these put it where the plugin's settings are.
   showHistory: {
     type: "button",
     title: L("Geçmişi Göster", "Show History"),
-    description: L(
-      "Kaydedilen bütün ilişki bildirimlerini aç",
-      "Open every recorded relationship notification",
-    ),
-    onPress() {
-      try {
-        showHistory();
-      } catch (e) {
-        phoenix.log.warn("relationship-notifier: geçmiş gösterilemedi", e);
-      }
-    },
-  },
-  openWeb: {
-    type: "button",
-    title: L("Web'de aç", "Open in Browser"),
     description: L(
       "Geçmişi tarayıcıda şık bir sayfa olarak aç",
       "Open the history in the browser as a page",
@@ -662,34 +646,8 @@ phoenix.onAccountSwitch((uid) => {
 });
 
 // ---------------------------------------------------------------------------
-// The history, from a button in the inbox's header
+// Clearing the history
 // ---------------------------------------------------------------------------
-
-const fmtTime = (ms) => {
-  const d = new Date(ms);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-
-function showHistory() {
-  // The account in front's, and those from before accounts were recorded.
-  const uid = state?.uid ?? phoenix.currentUserId();
-  const mine = history.filter((item) => !item.u || !uid || item.u === String(uid)).reverse();
-  const text = (kinds) =>
-    mine
-      .filter((item) => kinds.includes(item.k))
-      .map((item) => `[${fmtTime(item.t)}] ${item.m}`)
-      .join("\n") || L("Henüz kayıt yok.", "Nothing recorded yet.");
-  const count = (kinds) => mine.filter((item) => kinds.includes(item.k)).length;
-  const tabs = [
-    [L("Tümü", "All"), ["friend", "request", "guild", "group"]],
-    [L("Arkadaşlar", "Friends"), ["friend"]],
-    [L("İstekler", "Requests"), ["request"]],
-    [L("Sunucular", "Servers"), ["guild"]],
-    [L("Gruplar", "Groups"), ["group"]],
-  ].map(([label, kinds]) => ({ label: `${label} (${count(kinds)})`, text: text(kinds) }));
-  phoenix.ui.showTabs({ title: L("İlişki Geçmişi", "Relationship History"), tabs, selected: 0 });
-}
 
 async function clearHistory() {
   const picked = await phoenix.ui.choose({
@@ -1122,30 +1080,24 @@ function openWebHistory() {
   });
 }
 
-if (phoenix.ui.addInboxButton && phoenix.ui.showTabs) {
+if (phoenix.ui.addInboxButton) {
   phoenix.ui.addInboxButton({
     label: L("İlişki Geçmişi", "Relationship History"),
     // A person with a minus, for who left.
     icon:
       '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M14 8c0-2.21-1.79-4-4-4S6 5.79 6 8s1.79 4 4 4 4-1.79 4-4zm3 2v2h6v-2h-6zM2 18v2h16v-2c0-2.66-5.33-4-8-4s-8 1.34-8 4z"/></svg>',
     onPress() {
-      try {
-        showHistory();
-      } catch (e) {
-        phoenix.log.warn("relationship-notifier: geçmiş gösterilemedi", e);
-      }
+      openWebHistory();
     },
     async onContextMenu() {
       const picked = await phoenix.ui.popupMenu?.({
         items: [
           { label: L("Geçmişi Göster", "Show History") },
-          { label: L("Web'de aç", "Open in Browser") },
           { label: L("Geçmişi Temizle", "Clear History"), danger: true },
         ],
       });
-      if (picked === 0) showHistory();
-      else if (picked === 1) openWebHistory();
-      else if (picked === 2) await clearHistory();
+      if (picked === 0) openWebHistory();
+      else if (picked === 1) await clearHistory();
     },
   });
 }

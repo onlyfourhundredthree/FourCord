@@ -14,6 +14,7 @@ use std::{
    cell::{
       Cell,
       LazyCell,
+      RefCell,
    },
    ptr,
    rc::Rc,
@@ -275,6 +276,74 @@ thread_local! {
    /// Whether a role list that got the profile sections is laying out, so
    /// the containers inside it, under the same ID, get none.
    static IN_ROLES: Cell<bool> = const { Cell::new(false) };
+   /// Each window's root, learned from its first top-level `Div`.
+   static ROOTS: RefCell<Roots> = const { RefCell::new(Roots::new()) };
+}
+
+/// What tells a window's root view from another top-level one: the tag and
+/// first payload word (a view's `EntityId`) of the ID stack's first entry,
+/// none for an empty stack. Padding is left out, as a new `ElementId` need
+/// not copy it.
+type RootKey = Option<[u8; 9]>;
+
+/// The key of `stack`'s first entry, as [`RootKey`] says.
+fn root_key(stack: &Stack<'_>) -> RootKey {
+   if stack.len() == 0 {
+      return None;
+   }
+   let entry = stack.entry(0)?;
+   let word = entry.get(8..16)?;
+   let mut key = [0; 9];
+   key[0] = entry[0];
+   key[1..].copy_from_slice(word);
+   Some(key)
+}
+
+/// Each window's root view, by the window's address: the first top-level
+/// `Div` a window lays out is its root's, as GPUI draws the root before its
+/// deferred elements, prompts and tooltips.
+struct Roots {
+   /// Window, root key, top-level `Div`s since the root's last, oldest first.
+   windows: [(usize, RootKey, u32); Self::WINDOWS],
+   len:     usize,
+}
+
+impl Roots {
+   /// The most windows remembered; past it the oldest is forgotten.
+   const WINDOWS: usize = 16;
+   /// Top-level `Div`s in a row without the root's after which a window is
+   /// taken to be new, at a reused address, and its root learned again. A
+   /// live root lays out every frame, so only a few others come between.
+   const MISSES: u32 = 32;
+
+   const fn new() -> Self {
+      Self { windows: [(0, None, 0); Self::WINDOWS], len: 0 }
+   }
+
+   /// Whether a top-level `Div` with `key` in `window` is the root's, learning
+   /// it if the window has none.
+   fn accept(&mut self, window: usize, key: RootKey) -> bool {
+      let known = &mut self.windows[..self.len];
+      if let Some(slot) = known.iter_mut().find(|slot| slot.0 == window) {
+         if slot.1 == key {
+            slot.2 = 0;
+            return true;
+         }
+         slot.2 += 1;
+         if slot.2 <= Self::MISSES {
+            return false;
+         }
+         *slot = (window, key, 0);
+         return true;
+      }
+      if self.len == Self::WINDOWS {
+         self.windows.copy_within(1.., 0);
+         self.len -= 1;
+      }
+      self.windows[self.len] = (window, key, 0);
+      self.len += 1;
+      true
+   }
 }
 
 impl Drop for Leave {
@@ -401,7 +470,9 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
 /// deferred element (a popup, a menu) lays out outermost too, but under the
 /// named IDs of where it was made, so only a `Div` with no name above it gets
 /// one. Every view pushes its unnamed entity ID, so the window root's `Div`
-/// has the root view's (and any wrapping view's) above it.
+/// has the root view's (and any wrapping view's) above it; a tooltip or a
+/// prompt, laid out as a view of its own, has only its own, so [`Roots`]
+/// keeps each window's root and only its `Div` gets one.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
@@ -436,6 +507,17 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
    if (0..above).any(|index| stack.name(index).is_some()) {
       once!(
          "wallpaper: skipped a Div under named IDs (stack {}, own ID {has_id})",
+         stack.len()
+      );
+      return;
+   }
+   let key = root_key(&stack);
+   let root = ROOTS
+      .try_with(|roots| roots.try_borrow_mut().is_ok_and(|mut roots| roots.accept(window, key)))
+      .unwrap_or(false);
+   if !root {
+      once!(
+         "wallpaper: skipped a non-root top-level view (stack {}, own ID {has_id})",
          stack.len()
       );
       return;
@@ -1196,6 +1278,29 @@ mod tests {
          },
       },
    };
+
+   #[test]
+   fn only_each_windows_first_top_level_view_is_its_root() {
+      let (root, tooltip) = (Some([1; 9]), Some([2; 9]));
+      let mut roots = Roots::new();
+      assert!(roots.accept(10, root));
+      assert!(!roots.accept(10, tooltip));
+      assert!(roots.accept(10, root));
+      // Another window learns its own.
+      assert!(roots.accept(20, tooltip));
+      assert!(!roots.accept(20, root));
+      // A reused address: the old root stops coming, the new one is learned.
+      for _ in 0..Roots::MISSES {
+         assert!(!roots.accept(10, tooltip));
+      }
+      assert!(roots.accept(10, tooltip));
+      assert!(!roots.accept(10, root));
+      // Past the bound the oldest window is forgotten and learned again.
+      for window in 100..100 + Roots::WINDOWS {
+         assert!(roots.accept(window, root));
+      }
+      assert!(roots.accept(10, root));
+   }
 
    /// A block is as large as the allocator rounds its size to.
    #[cfg(target_os = "macos")]

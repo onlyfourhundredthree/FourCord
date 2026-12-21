@@ -1519,6 +1519,13 @@ unsafe extern "C" fn header_items_detour(
 /// Runs a row [`append_item_rows`] added to the dropdown, and hands every
 /// other row to Discord. Discord's handler turns the id back into one of its
 /// rows and does nothing for an id that names none, so ours never reach it.
+///
+/// Returning without calling it still closes the dropdown: leyline's
+/// `ContextMenu` event handler calls this `on_select` with the id, then, when
+/// the select event's close flag is set, its `on_close(true, cx)` itself, the
+/// dropdown's own dismiss closure (Canary 102036 `0x14b69ecf0`, Stable 101989
+/// and PTB 101966 `0x14ae13090`, PTB 101505 `0x1493f2ed0`). Nothing in
+/// Discord's handler or its deferred row action dismisses.
 unsafe extern "C" fn header_click_detour(
    this: *const c_void,
    id: *const u8,

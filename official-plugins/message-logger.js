@@ -1,5 +1,5 @@
 // @description Silinen ve düzenlenen mesajları kaydeder; hepsi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.
-// @version 1.5.2
+// @version 1.6.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -14,21 +14,9 @@ const L = (tr, en) => (EN ? en : tr);
 // Vencord's "Delete Style" has two choices; here a deleted message always gets the red
 // overlay, since the red text style could not color every part of a message the same way.
 const settings = phoenix.settings.define({
-  // The log also opens from the inbox button; these put it where the plugin's settings are.
   showLog: {
     type: "button",
     title: L("Kaydı Göster", "Show Log"),
-    description: L(
-      "Kaydedilen silinen ve düzenlenen mesajları aç",
-      "Open the logged deleted and edited messages",
-    ),
-    onPress() {
-      showHistory().catch((e) => phoenix.log.warn("message-logger: kayıt gösterilemedi", e));
-    },
-  },
-  openWeb: {
-    type: "button",
-    title: L("Web'de aç", "Open in Browser"),
     description: L(
       "Kaydı tarayıcıda şık bir sayfa olarak aç",
       "Open the log in the browser as a page",
@@ -621,9 +609,6 @@ phoenix.ui.addMessageAction({
 // The whole log, from a button in the inbox's header
 // ---------------------------------------------------------------------------
 
-/// Entries the history page lists per tab, newest first.
-const PAGE_ENTRIES = 300;
-
 /// "#name" for each channel id, read from Phoenix's cache; a DM or an unknown channel gets none.
 async function channelNames(channelIds) {
   const names = new Map();
@@ -642,64 +627,6 @@ async function channelNames(channelIds) {
     } catch {}
   }
   return names;
-}
-
-/// One entry's heading: when, where and who.
-function heading(entry, when, names) {
-  const place = names.get(entry.channel) ?? `#${entry.channel}`;
-  const who = entry.author ? ` — ${entry.author}` : "";
-  return `[${fmtTime(when)}] ${place}${who}`;
-}
-
-async function showHistory() {
-  const entries = [...log].map(([id, entry]) => {
-    // Logged by an older version, which kept no text: what this start has seen of it, if anything.
-    const seen = cache.get(id);
-    return {
-      id,
-      entry,
-      content: entry.content ?? seen?.content,
-      author: entry.author ?? authorName(seen?.author),
-    };
-  });
-  const lastEdit = (e) => e.entry.edits?.[e.entry.edits.length - 1]?.t ?? 0;
-  const deleted = entries
-    .filter((e) => e.entry.deleted)
-    .sort((a, b) => (b.entry.at ?? 0) - (a.entry.at ?? 0))
-    .slice(0, PAGE_ENTRIES);
-  const edited = entries
-    .filter((e) => e.entry.edits?.length)
-    .sort((a, b) => (b.entry.at ?? lastEdit(b)) - (a.entry.at ?? lastEdit(a)))
-    .slice(0, PAGE_ENTRIES);
-  const names = await channelNames(new Set([...deleted, ...edited].map((e) => e.entry.channel)));
-  const missing = L("(içerik kaydedilmemiş)", "(content was not logged)");
-
-  const deletedText = deleted
-    .map(({ entry, content, author }) => {
-      const lines = [heading({ ...entry, author }, entry.at ?? entry.sent ?? 0, names)];
-      lines.push(content || (entry.files?.length ? "" : missing));
-      if (entry.files?.length) lines.push(`${L("Ekler", "Attachments")}: ${entry.files.join(", ")}`);
-      return lines.filter(Boolean).join("\n");
-    })
-    .join("\n\n");
-  const editedText = edited
-    .map(({ entry, content, author }) => {
-      const lines = [heading({ ...entry, author }, lastEdit({ entry }), names)];
-      for (const edit of entry.edits) lines.push(`  ${fmtTime(edit.t)}  ${edit.c}`);
-      lines.push(`  → ${content ?? missing}`);
-      return lines.join("\n");
-    })
-    .join("\n\n");
-
-  const empty = L("Henüz kayıt yok.", "Nothing logged yet.");
-  phoenix.ui.showTabs({
-    title: L("Mesaj Kaydı", "Message Log"),
-    tabs: [
-      { label: `${L("Silinenler", "Deleted")} (${deleted.length})`, text: deletedText || empty },
-      { label: `${L("Düzenlenenler", "Edited")} (${edited.length})`, text: editedText || empty },
-    ],
-    selected: 0,
-  });
 }
 
 /// Clears every logged message, after asking.
@@ -1142,26 +1069,24 @@ async function openWebLog() {
   });
 }
 
-if (phoenix.ui.addInboxButton && phoenix.ui.showTabs) {
+if (phoenix.ui.addInboxButton) {
   phoenix.ui.addInboxButton({
     label: L("Mesaj Kaydı", "Message Log"),
     // A clock turning back, for the history of messages.
     icon:
       '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>',
     onPress() {
-      showHistory().catch((e) => phoenix.log.warn("message-logger: kayıt gösterilemedi", e));
+      openWebLog().catch((e) => phoenix.log.warn("message-logger: web sayfası açılamadı", e));
     },
     async onContextMenu() {
       const picked = await phoenix.ui.popupMenu?.({
         items: [
           { label: L("Kaydı Göster", "Show Log") },
-          { label: L("Web'de aç", "Open in Browser") },
           { label: L("Kaydı Temizle", "Clear Log"), danger: true },
         ],
       });
-      if (picked === 0) await showHistory();
-      else if (picked === 1) await openWebLog();
-      else if (picked === 2) await clearAll();
+      if (picked === 0) await openWebLog();
+      else if (picked === 1) await clearAll();
     },
   });
 }

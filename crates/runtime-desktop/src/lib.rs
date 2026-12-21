@@ -740,7 +740,11 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       let image = phoenix_runtime::target()?;
       let registry = phoenix_runtime::hook(&image)?;
       let ix = located::LazyIndex::new(&image);
-      once("discord", || discord::install(&image, &ix));
+      // Shown in patch health, but as a feature: this late path never decided
+      // safe mode or recovery from it, and still doesn't.
+      if let Some(outcome) = once("discord", || discord::install(&image, &ix)) {
+         health::record("discord_late", health::Kind::Feature, outcome);
+      }
       if health::skipping().is_none() {
          if let Some(outcome) = once("gateway_send", || gateway_send::install(&image, &ix)) {
             health::record("gateway_send", health::Kind::Feature, outcome);

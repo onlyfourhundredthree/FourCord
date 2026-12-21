@@ -112,6 +112,11 @@ impl<'a> Stack<'a> {
       (fits && (1..=LONGEST).contains(&len)).then(|| unsafe { slice::from_raw_parts(ptr, len) })
    }
 
+   /// The raw bytes of entry `index`.
+   pub fn entry(&self, index: usize) -> Option<&'a [u8]> {
+      self.bytes.get(index * self.entry..(index + 1) * self.entry)
+   }
+
    pub fn names(&self, from: usize) -> impl Iterator<Item = &'a [u8]> + '_ {
       (from..self.len()).filter_map(|index| self.name(index))
    }
