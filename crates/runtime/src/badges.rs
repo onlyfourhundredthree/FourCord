@@ -191,12 +191,16 @@ pub fn refresh() {
 /// The user whose profile Discord fetched last, which is the profile it opens.
 static LAST_PROFILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Notes a `GET` of `path` that fetches a profile, so plugin profile tabs know
-/// whose profile is open.
+/// The server that fetch named in its `guild_id`, or 0 for none.
+static LAST_PROFILE_GUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Notes a `GET` of `path` that fetches a profile, so plugin profile tabs and
+/// sections know whose profile is open, and in which server.
 pub fn note_profile_fetch(method: &str, path: &str) {
    if method.eq_ignore_ascii_case("GET")
       && let Some(user) = profile_user(path)
    {
+      LAST_PROFILE_GUILD.store(profile_guild(path).unwrap_or(0), Ordering::Release);
       LAST_PROFILE.store(user, Ordering::Release);
    }
 }
@@ -205,6 +209,23 @@ pub fn note_profile_fetch(method: &str, path: &str) {
 #[must_use]
 pub fn last_profile_user() -> Option<u64> {
    Some(LAST_PROFILE.load(Ordering::Acquire)).filter(|&user| user != 0)
+}
+
+/// The server Discord fetched the last profile for (its `guild_id` query),
+/// none for a profile fetched outside a server.
+#[must_use]
+pub fn last_profile_guild() -> Option<u64> {
+   Some(LAST_PROFILE_GUILD.load(Ordering::Acquire)).filter(|&guild| guild != 0)
+}
+
+/// The `guild_id` a profile fetch's query names, if any.
+#[must_use]
+pub fn profile_guild(path: &str) -> Option<u64> {
+   let (_, query) = path.split_once('?')?;
+   query
+      .split('&')
+      .find_map(|pair| pair.strip_prefix("guild_id="))
+      .and_then(user_id)
 }
 
 /// The user whose profile `path` fetches, for `/users/{id}/profile`. `@me` is
@@ -318,6 +339,23 @@ mod tests {
       assert_eq!(profile_user("/users/@me/profile"), None);
       assert_eq!(profile_user("/users/123456789012345678"), None);
       assert_eq!(profile_user("/users/123456789012345678/profile/extra"), None);
+   }
+
+   #[test]
+   fn profile_paths_name_their_server() {
+      assert_eq!(
+         profile_guild(
+            "/users/123456789012345678/profile?with_mutual_guilds=true&guild_id=876543210987654321"
+         ),
+         Some(876_543_210_987_654_321)
+      );
+      assert_eq!(
+         profile_guild("/users/123456789012345678/profile?guild_id=876543210987654321&type=popout"),
+         Some(876_543_210_987_654_321)
+      );
+      assert_eq!(profile_guild("/users/123456789012345678/profile?with_mutual_guilds=true"), None);
+      assert_eq!(profile_guild("/users/123456789012345678/profile?guild_id=abc"), None);
+      assert_eq!(profile_guild("/users/123456789012345678/profile"), None);
    }
 
    #[test]

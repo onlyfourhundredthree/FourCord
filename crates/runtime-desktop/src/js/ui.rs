@@ -601,6 +601,229 @@ fn add_server_tooltip<'js>(
    Ok(remove)
 }
 
+/// A `phoenix.ui.addProfileSection`: a titled row of chips under a profile's
+/// role list ([`crate::profile_section`]).
+#[derive(Clone)]
+pub struct DesktopSection<'js> {
+   pub id:       u64,
+   pub plugin:   String,
+   pub priority: i32,
+   pub title:    String,
+   pub render:   Function<'js>,
+   /// The id the title's button presses with, and its label.
+   pub action:   Option<(u64, String)>,
+}
+
+/// Set on the press ids of profile section buttons, which share the composer
+/// buttons' presses but never their counter.
+const SECTION_PRESS: u64 = 1 << 59;
+
+/// `{ userId, guildId? }` for the profile `key`.
+fn profile_context<'js>(
+   ctx: &Ctx<'js>,
+   (user, guild): crate::profile_section::Key,
+) -> rquickjs::Result<Object<'js>> {
+   let arg = Object::new(ctx.clone())?;
+   arg.set("userId", user.to_string())?;
+   if guild != 0 {
+      arg.set("guildId", guild.to_string())?;
+   }
+   Ok(arg)
+}
+
+/// What a section's render returned: one chip per item of an array, or one.
+fn section_chips(ctx: &Ctx<'_>, section: &DesktopSection<'_>, value: &Value<'_>) -> Vec<crate::gpui::Piece> {
+   let may_load = &|uri: &str| web_image(ctx, &section.plugin, uri);
+   let parse = |item: &Value<'_>| {
+      parse_rendered(item, section.priority, may_load, None).map(|item| item.piece())
+   };
+   value.as_array().map_or_else(
+      || parse(value).into_iter().collect(),
+      |list| {
+         list
+            .iter::<Value<'_>>()
+            .filter_map(Result::ok)
+            .filter_map(|item| parse(&item))
+            .collect()
+      },
+   )
+}
+
+/// Keeps what `section` returned for `key`, nothing when it has no chips.
+fn store_section(
+   ctx: &Ctx<'_>,
+   section: &DesktopSection<'_>,
+   key: crate::profile_section::Key,
+   value: &Value<'_>,
+   generation: u64,
+) {
+   let chips = section_chips(ctx, section, value);
+   let drawn = (!chips.is_empty()).then(|| {
+      crate::profile_section::Section {
+         id: section.id,
+         priority: section.priority,
+         title: section.title.clone(),
+         chips,
+         action: section.action.clone(),
+      }
+   });
+   crate::profile_section::store(key, section.id, drawn, generation);
+}
+
+/// Asks every `addProfileSection` for profile `key`, keeping each answer as
+/// it comes: at once, or when its promise settles.
+pub fn render_profile_sections(engine: &Engine, key: crate::profile_section::Key) {
+   engine.with(|ctx| render_profile_sections_in(&ctx, key));
+}
+
+fn render_profile_sections_in<'js>(ctx: &Ctx<'js>, key: crate::profile_section::Key) {
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return;
+   };
+   let snapshot = registry.profile_sections.borrow().clone();
+   drop(registry);
+   let generation = crate::profile_section::generation();
+   for section in snapshot {
+      // Each render gets its own, so one changing it never misleads the next.
+      let rendered = profile_context(ctx, key)
+         .and_then(|arg| section.render.call::<_, Value<'js>>((arg,)))
+         .catch(ctx);
+      let value = match rendered {
+         Ok(value) => value,
+         Err(err) => {
+            log::error!("[{}] addProfileSection render: {err}", section.plugin);
+            continue;
+         },
+      };
+      let Some(promise) = value.as_promise() else {
+         store_section(ctx, &section, key, &value, generation);
+         continue;
+      };
+      let plugin = section.plugin.clone();
+      let settled = Function::new(ctx.clone(), move |ctx: Ctx<'js>, value: Value<'js>| {
+         store_section(&ctx, &section, key, &value, generation);
+      })
+      .and_then(|on_resolve| {
+         let on_reject = Function::new(ctx.clone(), move |err: Value<'js>| {
+            log::error!("[{plugin}] addProfileSection render: {err:?}");
+         })?;
+         promise
+            .then()?
+            .call::<_, Value<'js>>((This(promise.clone()), on_resolve, on_reject))
+      });
+      if let Err(err) = settled.catch(ctx) {
+         log::error!("addProfileSection render: {err}");
+      }
+   }
+}
+
+/// `phoenix.ui.addProfileSection`: chips under the role list of a server
+/// member's profile, with an optional button by the title.
+fn add_profile_section<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+   let title = options.get::<_, String>("title")?;
+   let render = options.get::<_, Function<'js>>("render")?;
+   let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   let action = options.get::<_, Option<Object<'js>>>("action")?;
+   let action = match action {
+      Some(action) => {
+         Some((
+            action.get::<_, String>("label")?,
+            action.get::<_, Function<'js>>("onPress")?,
+         ))
+      },
+      None => None,
+   };
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+   let press = SECTION_PRESS | id;
+   let action = match action {
+      Some((label, on_press)) => {
+         // A press runs `onPress` with the profile open when it happens.
+         let owner = plugin.to_owned();
+         let pressed = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            let Some(key) = crate::profile_section::current() else {
+               return;
+            };
+            let called = profile_context(&ctx, key)
+               .and_then(|arg| on_press.call::<_, Value<'js>>((arg,)))
+               .catch(&ctx);
+            if let Err(err) = called {
+               log::error!("[{owner}] addProfileSection onPress: {err}");
+            }
+         })?;
+         registry
+            .composer_buttons
+            .borrow_mut()
+            .push((press, plugin.to_owned(), pressed));
+         Some((press, label))
+      },
+      None => None,
+   };
+   let count = {
+      let mut list = registry.profile_sections.borrow_mut();
+      list.push(DesktopSection {
+         id,
+         plugin: plugin.to_owned(),
+         priority,
+         title,
+         render,
+         action,
+      });
+      list.len()
+   };
+   drop(registry);
+   crate::profile_section::set_active_count(count);
+   crate::profile_section::clear(None);
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      registry
+         .composer_buttons
+         .borrow_mut()
+         .retain(|(held, ..)| *held != press);
+      let mut list = registry.profile_sections.borrow_mut();
+      let before = list.len();
+      list.retain(|section| section.id != id);
+      if list.len() != before {
+         crate::profile_section::set_active_count(list.len());
+         crate::profile_section::clear(None);
+      }
+   })?;
+   remove.set(
+      "update",
+      Function::new(ctx.clone(), |user_id: Opt<Option<String>>| {
+         let user = user_id.0.flatten().and_then(|user| user.parse::<u64>().ok());
+         crate::profile_section::clear(user);
+      })?,
+   )?;
+   Ok(remove)
+}
+
+/// Drops the profile sections `name` added, and redraws without them.
+pub fn unload_profile_sections(registry: &Desktop<'_>, name: &str) {
+   let mut list = registry.profile_sections.borrow_mut();
+   let before = list.len();
+   list.retain(|section| section.plugin != name);
+   if list.len() != before {
+      crate::profile_section::set_active_count(list.len());
+      crate::profile_section::clear(None);
+   }
+}
+
 /// `addMemberDecoration` and `addMessageHeaderDecoration`, which differ only
 /// in where they draw.
 fn add_decoration<'js>(
@@ -3185,8 +3408,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          )
       })?,
    )?;
-   for slot_fn in [
+   let section_owner = plugin.to_owned();
+   ui.set(
       "addProfileSection",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_profile_section(&ctx, &section_owner, &options)
+      })?,
+   )?;
+   for slot_fn in [
       "patchProps",
       "onNode",
       "mount",

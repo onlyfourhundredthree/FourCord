@@ -264,19 +264,27 @@ struct Leave {
    adding: bool,
    /// Counted in [`NESTED`], for a background picture.
    nested: bool,
+   /// Set [`IN_ROLES`], having put the profile sections in.
+   roles:  bool,
 }
 
 thread_local! {
    /// How many `Div`s are laying out around the one entering, counted while
    /// a theme has a background picture: a window's outermost has none.
    static NESTED: Cell<usize> = const { Cell::new(0) };
+   /// Whether a role list that got the profile sections is laying out, so
+   /// the containers inside it, under the same ID, get none.
+   static IN_ROLES: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Drop for Leave {
    fn drop(&mut self) {
-      let Self { depth, adding, nested } = *self;
+      let Self { depth, adding, nested, roles } = *self;
       if nested {
          let _ = NESTED.try_with(|cell| cell.set(cell.get().saturating_sub(1)));
+      }
+      if roles {
+         let _ = IN_ROLES.try_with(|cell| cell.set(false));
       }
       if depth.is_none() && !adding {
          return;
@@ -308,7 +316,8 @@ unsafe fn enter(call: &Call) -> Leave {
    let styling = sheet(lays_out).is_some();
    let previewing = previews();
    let walling = crate::wallpaper::wanted();
-   if adding() || !(inspecting || styling || previewing || walling) {
+   let sectioning = crate::profile_section::wanted();
+   if adding() || !(inspecting || styling || previewing || walling || sectioning) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -324,6 +333,13 @@ unsafe fn enter(call: &Call) -> Leave {
    if previewing {
       // SAFETY: Discord's live window and the `Div` it is laying out.
       guard("adding file preview buttons", || unsafe { preview_row(window, div) });
+   }
+   if sectioning && !IN_ROLES.try_with(Cell::get).unwrap_or(true) {
+      // SAFETY: Discord's live window and the `Div` it is laying out.
+      guard("adding profile sections", || leave.roles = unsafe { roles_list(window, div) });
+      if leave.roles {
+         let _ = IN_ROLES.try_with(|cell| cell.set(true));
+      }
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
@@ -471,6 +487,38 @@ unsafe fn preview_row(window: usize, div: *mut u8) {
    };
    // SAFETY: the live `Div` being laid out, before it lays out its children.
    unsafe { crate::views::fill(div, vec![row], Vec::new(), false) };
+}
+
+/// Puts the plugins' profile sections last in `div` when it is the outermost
+/// container of a profile's role list: the first laid out under the
+/// `pb-roles` ID, its own ID or the one above it. Whether it is that
+/// container, so the ones inside it are not.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
+   let Some(found) = FOUND.get() else {
+      return false;
+   };
+   if div.is_null() {
+      return false;
+   }
+   // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s
+   // own ID when it has one.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return false;
+   };
+   let len = stack.len();
+   let named = (len.saturating_sub(2)..len)
+      .any(|index| stack.name(index) == Some(crate::profile_section::ROLES_ID));
+   if !named {
+      return false;
+   }
+   if let Some(sections) = crate::profile_section::element() {
+      // SAFETY: the live `Div` being laid out, before it lays out its children.
+      unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
+   }
+   true
 }
 
 /// Counts the ID path of `div`, if it has an ID, for the debug shell, and

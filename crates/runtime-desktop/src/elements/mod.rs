@@ -404,7 +404,11 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || previews() || crate::wallpaper::wanted(),
+         sheet.is_some_and(lays_out)
+            || inspecting()
+            || previews()
+            || crate::wallpaper::wanted()
+            || crate::profile_section::wanted(),
       ),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
@@ -628,8 +632,11 @@ impl Flushed {
          _ => false,
       };
       // Whatever else needs the layout hook: the debug shell, file preview
-      // buttons, a theme's background picture.
-      let recording = inspecting() || previews() || crate::wallpaper::wanted();
+      // buttons, a theme's background picture, plugin profile sections.
+      let recording = inspecting()
+         || previews()
+         || crate::wallpaper::wanted()
+         || crate::profile_section::wanted();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
          // Discord lays out again only when something moves, so a recording

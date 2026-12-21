@@ -88,6 +88,7 @@ mod navigate;
 mod os;
 mod pending_delete;
 mod popup_menu;
+mod profile_section;
 mod wallpaper;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]

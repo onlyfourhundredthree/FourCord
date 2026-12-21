@@ -1143,6 +1143,12 @@ pub mod buttons {
       }
    }
 
+   /// `button` drawn bare, its press sent like the chat bar buttons', for
+   /// plugin rows drawn elsewhere (`phoenix.ui.addProfileSection`).
+   pub fn bare(button: &Button) -> Option<RawAnyElement> {
+      gpui::div_any(icon_button(button, 0.0)?)
+   }
+
    /// A button drawn like the chat bar's own: its icon in Discord's
    /// interactive icon color, or the plugin's tint while it has one, with
    /// `pad_rems` around it.
