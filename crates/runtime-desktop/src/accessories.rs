@@ -45,6 +45,7 @@ use crate::{
       batch,
    },
    double_click,
+   health::Outcome,
    gpui::{
       self,
       RawAnyElement,
@@ -699,26 +700,29 @@ pub fn current_rendering_message_id() -> u64 {
 }
 
 /// Locates and hooks Discord's GPUI `MessageRow::render` from `DllMain`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    if !gpui::supports_accessories() {
       log::warn!("desktop accessories: GPUI text/push primitives unavailable, skipping");
-      return;
+      return Outcome::Failed("GPUI text/push primitives unavailable".to_owned());
    }
 
    let row = match crate::located::MESSAGE_ROW.get(ix) {
       Ok(row) => row,
       Err(err) => {
          log::warn!("desktop accessories: {err}, skipping");
-         return;
+         return Outcome::Failed(err);
       },
    };
    WRAPS_ROWS.store(wraps_rows(&row), Ordering::Release);
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
-      if arm64::install(image, row) {
-         install_body_tint(image, ix, row.func);
-      }
-      return;
+      return if arm64::install(image, row) {
+         body_tint_outcome(install_body_tint(image, ix, row.func))
+      } else {
+         crate::health::hooked(false, "MessageRow render")
+      };
+      #[cfg(not(arm64_desktop))]
+      return Outcome::Skipped("not supported on this platform".to_owned());
    }
 
    let render_row = row.func;
@@ -739,7 +743,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "desktop accessories: MessageRow hook failed",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "MessageRow render");
    };
    let _ = ORIG_RENDER_ROW.set(orig);
    log::info!(
@@ -747,24 +751,33 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       row.id
    );
 
-   install_body_tint(image, ix, render_row);
+   body_tint_outcome(install_body_tint(image, ix, render_row))
+}
+
+/// The row render is hooked: degraded when the body tint is not.
+fn body_tint_outcome(tint: Result<(), String>) -> Outcome {
+   tint.map_or_else(
+      |why| Outcome::Degraded(format!("no body tint: {why}")),
+      |()| Outcome::Installed,
+   )
 }
 
 /// Hooks Discord's inner message body builder (`build_message_body`, called
 /// once per row from `MessageRow::render`) so message tints also recolor the
 /// rendered message body text natively via `config.row_colors` (`0xRRGGBBAA`).
+/// Why it did not, when it did not.
 fn install_body_tint(
    image: &Image<'static>,
    ix: &crate::located::LazyIndex<'_>,
    render_row: usize,
-) {
+) -> Result<(), String> {
    let body = match crate::located::get("message::message_body", || {
       message::message_body(ix, render_row)
    }) {
       Ok(body) => body,
       Err(err) => {
          log::warn!("desktop accessories: {err}, skipping body tint");
-         return;
+         return Err(err);
       },
    };
    let (body_fn, msg_id_off, colors_off) = (body.func, body.message_id, body.row_colors);
@@ -777,14 +790,22 @@ fn install_body_tint(
           {forwarded} forwarded, skipping body tint",
          body.stack_args
       );
-      return;
+      return Err(format!(
+         "the message body builder reads {} stack arguments, more than the {forwarded} forwarded",
+         body.stack_args
+      ));
    }
    BODY_MSG_ID_OFFSET.store(msg_id_off, Ordering::Release);
    ROW_COLORS_OFFSET.store(colors_off, Ordering::Release);
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
-      arm64::install_body_tint(image, body_fn);
-      return;
+      return if arm64::install_body_tint(image, body_fn) {
+         Ok(())
+      } else {
+         Err("the message body builder is not hooked".to_owned())
+      };
+      #[cfg(not(arm64_desktop))]
+      return Err("not supported on this platform".to_owned());
    }
 
    // SAFETY: runs from `prepare` before Discord threads execute;
@@ -799,13 +820,14 @@ fn install_body_tint(
          "desktop accessories: message body tint hook failed",
       )
    }) else {
-      return;
+      return Err("the message body builder is not hooked".to_owned());
    };
    let _ = ORIG_BUILD_BODY.set(orig);
    log::info!(
       "desktop accessories: hooked message body tint @ {body_fn:#x} (msg_id +{msg_id_off:#x}, \
        row_colors +{colors_off:#x})"
    );
+   Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1012,12 +1034,15 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
 /// Locates and hooks Desktop Phoenix's same-client optimistic message delete
 /// (`Store::delete_message`), so deleting a message from this client respects
 /// `MESSAGE_DELETE` `before` hooks (such as `message-logger`).
-pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install_optimistic_delete(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> Outcome {
    let Some(del_fn) = phoenix_runtime::gateway::original_handler("MESSAGE_DELETE") else {
       log::warn!(
          "desktop accessories: MESSAGE_DELETE handler not found, skipping optimistic delete hook"
       );
-      return;
+      return Outcome::Failed("MESSAGE_DELETE handler not found".to_owned());
    };
    let found = crate::located::get("settings::optimistic_delete", || {
       ix.func(del_fn)
@@ -1032,11 +1057,13 @@ pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::La
          log::info!(
             "desktop accessories: no same-client optimistic delete outside ephemeral dismissals"
          );
-         return;
+         return Outcome::Skipped(
+            "this build deletes through pending actions, which pending_delete hooks".to_owned(),
+         );
       },
       Err(err) => {
          log::warn!("desktop accessories: {err}, skipping optimistic delete hook");
-         return;
+         return Outcome::Failed(err);
       },
    };
    if let settings::DeleteIds::Args {
@@ -1047,17 +1074,20 @@ pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::La
       log::warn!(
          "desktop accessories: delete ids past argument {DELETE_ARGS}, skipping optimistic delete"
       );
-      return;
+      return Outcome::Failed(format!("delete ids past argument {DELETE_ARGS}"));
    }
+   let mut tally = crate::health::Tally::default();
    for (index, &func) in funcs.iter().take(MAX_DELETES).enumerate() {
       // SAFETY: runs from `prepare` before Discord threads execute; each
       // detour forwards every argument of the store delete, in every form.
-      let Some(orig) = (unsafe { hook_delete(image, func, DETOURS[index], ids) }) else {
+      let hooked = unsafe { hook_delete(image, func, DETOURS[index], ids) };
+      let Some(orig) = tally.note(&format!("optimistic delete @ {func:#x}"), hooked) else {
          continue;
       };
       let _ = ORIG_OPT_DELETE[index].set((orig, ids));
       log::info!("desktop accessories: hooked same-client optimistic delete @ {func:#x}");
    }
+   tally.outcome()
 }
 
 /// Hooks one delete. One returning through `x8` on arm64 goes through sret
@@ -1272,7 +1302,8 @@ mod arm64 {
 
    static BODY: OnceLock<BodyFn> = OnceLock::new();
 
-   pub fn install_body_tint(image: &Image<'static>, func: usize) {
+   /// Hooks the body builder, returning whether it did.
+   pub fn install_body_tint(image: &Image<'static>, func: usize) -> bool {
       // SAFETY: runs from `prepare` before Discord's threads; `body_detour` has
       // the builder's arm64 signature.
       let Some(orig) = (unsafe {
@@ -1283,10 +1314,11 @@ mod arm64 {
             "desktop accessories: message body tint hook failed",
          )
       }) else {
-         return;
+         return false;
       };
       let _ = BODY.set(orig);
       log::info!("desktop accessories: hooked message body tint @ {func:#x}");
+      true
    }
 
    unsafe extern "C" fn body_detour(

@@ -647,14 +647,17 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          "discord",
          require(discord::hooked(), "the HTTP transport is not hooked"),
       );
+      // `once` runs either here first or not at all, so `None` never comes.
       feature("gateway_send", || {
-         once("gateway_send", || gateway_send::install(&image, &ix));
+         once("gateway_send", || gateway_send::install(&image, &ix))
+            .unwrap_or(health::Outcome::Installed)
       });
       feature("dispatch_observers", || {
-         once("dispatch_observers", || observers::install(&image, &ix));
+         once("dispatch_observers", || observers::install(&image, &ix))
+            .unwrap_or(health::Outcome::Installed)
       });
       feature("optimistic_delete", || {
-         accessories::install_optimistic_delete(&image, &ix);
+         accessories::install_optimistic_delete(&image, &ix)
       });
       feature("pending_delete", || pending_delete::install(&image, &ix));
    }
@@ -671,18 +674,19 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 /// already did.
 static INSTALLED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-/// Runs `install` unless a call for `name` already did. Counted before it
-/// runs, so one that panicked halfway is not run again either.
-fn once(name: &'static str, install: impl FnOnce()) {
+/// Runs `install` unless a call for `name` already did, and hands back what it
+/// returned. Counted before it runs, so one that panicked halfway is not run
+/// again either.
+fn once<R>(name: &'static str, install: impl FnOnce() -> R) -> Option<R> {
    {
       let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
       if installed.contains(&name) {
          log::info!("desktop: {name} is already hooked");
-         return;
+         return None;
       }
       installed.push(name);
    }
-   install();
+   Some(install())
 }
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
@@ -707,8 +711,12 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       let ix = located::LazyIndex::new(&image);
       once("discord", || discord::install(&image, &ix));
       if health::skipping().is_none() {
-         once("gateway_send", || gateway_send::install(&image, &ix));
-         once("dispatch_observers", || observers::install(&image, &ix));
+         if let Some(outcome) = once("gateway_send", || gateway_send::install(&image, &ix)) {
+            health::record("gateway_send", health::Kind::Feature, outcome);
+         }
+         if let Some(outcome) = once("dispatch_observers", || observers::install(&image, &ix)) {
+            health::record("dispatch_observers", health::Kind::Feature, outcome);
+         }
       }
       phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled)
    })();
@@ -724,7 +732,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
 /// interactive modals like hCaptcha (release builds ignore
 /// `LIBDISCORD_MAC_PAGES_OVER_FRAME`).
 #[cfg(target_os = "macos")]
-fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
+fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) -> health::Outcome {
    use phoenix_sigs::locate::macos::PagesGate;
 
    let gate = match located::get("macos::pages_under_frame", || {
@@ -733,7 +741,7 @@ fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       Ok(gate) => gate,
       Err(err) => {
          log::warn!("webview pages_under_frame: {err}, leaving it");
-         return;
+         return health::Outcome::Failed(err);
       },
    };
    let written = match &gate {
@@ -748,8 +756,14 @@ fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       }),
    };
    match written {
-      Ok(()) => log::info!("webview: pages_under_frame disabled @ {gate:x?}"),
-      Err(err) => log::error!("webview pages_under_frame: {err}"),
+      Ok(()) => {
+         log::info!("webview: pages_under_frame disabled @ {gate:x?}");
+         health::Outcome::Installed
+      },
+      Err(err) => {
+         log::error!("webview pages_under_frame: {err}");
+         health::Outcome::Failed(err.to_string())
+      },
    }
 }
 
@@ -758,9 +772,10 @@ fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
 /// way). Each stub passes its own trampoline in `x3` so events missing from the
 /// registry still fall back to Discord's original handler.
 #[cfg(arm64_desktop)]
-fn route_direct_calls(image: &Image<'static>) {
+fn route_direct_calls(image: &Image<'static>) -> health::Outcome {
    let detour = phoenix_runtime::gateway::entry_detour_with_fallback();
    let handlers = phoenix_runtime::gateway::handlers();
+   let mut tally = health::Tally::default();
    let mut hooked = 0;
    for &handler in &handlers {
       // SAFETY: runs from `prepare` before Discord's threads; the fallback
@@ -770,38 +785,49 @@ fn route_direct_calls(image: &Image<'static>) {
          Ok(trampoline) => {
             phoenix_runtime::gateway::call_handler_through(handler, trampoline);
             hooked += 1;
+            tally.check(true, "gateway handler");
          },
-         Err(err) => log::warn!("desktop: gateway handler {handler:#x} not hooked: {err}"),
+         Err(err) => {
+            log::warn!("desktop: gateway handler {handler:#x} not hooked: {err}");
+            tally.miss(format!("gateway handler {handler:#x} not hooked: {err}"));
+         },
       }
    }
    log::info!(
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
+   tally.outcome()
 }
 
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
 /// and blocking on "Build expired".
-fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> health::Outcome {
    let found = match located::BUILD_EXPIRY.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("build expiry: {err}, leaving it");
-         return;
+         return health::Outcome::Failed(err);
       },
    };
    // The function's own "not expiring" tail, which reads nothing relative to
    // where it runs.
    let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
       log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
-      return;
+      return health::Outcome::Failed(format!("the tail at {:#x} is not mapped", found.tail));
    };
    // SAFETY: Discord's own code, written from `DllMain` or the constructor
    // before it runs.
    match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("build expiry: off"),
-      Err(err) => log::error!("build expiry: {err}"),
+      Ok(()) => {
+         log::info!("build expiry: off");
+         health::Outcome::Installed
+      },
+      Err(err) => {
+         log::error!("build expiry: {err}");
+         health::Outcome::Failed(err.to_string())
+      },
    }
 }
 
@@ -1706,7 +1732,12 @@ impl Platform for Desktop {
          .chain(health.feature_failures())
          .map(|patch| patch.name)
          .collect::<Vec<_>>();
-      let patches = if failed.is_empty() {
+      let degraded = health
+         .degraded()
+         .into_iter()
+         .map(|patch| patch.name)
+         .collect::<Vec<_>>();
+      let mut patches = if failed.is_empty() {
          format!("all {} ok", health.patches.len())
       } else {
          format!(
@@ -1716,6 +1747,9 @@ impl Platform for Desktop {
             failed.join(", ")
          )
       };
+      if !degraded.is_empty() {
+         patches = format!("{patches}; partial: {}", degraded.join(", "));
+      }
       let mut info = vec![
          ("System", format!("{} ({})", Os::system(), std::env::consts::ARCH)),
          (

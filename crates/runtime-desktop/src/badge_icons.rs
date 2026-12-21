@@ -21,6 +21,8 @@ use std::{
 
 use phoenix_hook::image::Image;
 
+use crate::health::Outcome;
+
 /// `(out: &mut String, cdn: &String, icon_ptr, icon_len) -> &mut String`.
 #[cfg(target_arch = "x86_64")]
 type BuildFn = unsafe extern "C" fn(*mut c_void, *const c_void, *const u8, usize) -> *mut c_void;
@@ -35,14 +37,14 @@ static OUR_CDN: OnceLock<usize> = OnceLock::new();
 /// Hooks the icon address builder from [`crate::prepare`], before Discord's
 /// threads run.
 #[cfg(target_arch = "x86_64")]
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::get("badge_icon::badge_icon_url", || {
       phoenix_sigs::locate::badge_icon::badge_icon_url(ix)
    }) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("badges: {err}, FourCord badges stay off");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let base: &'static str = Box::leak(phoenix_runtime::badges::icon_base().into_boxed_str());
@@ -59,10 +61,13 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       phoenix_runtime::badges::set_icons_ready();
       log::info!("badges: icon address hooked @ {:#x}", found.func);
    }
+   crate::health::hooked(hooked.is_some(), "badge icon address builder")
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+pub fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) -> Outcome {
+   Outcome::Skipped("not supported on this platform".to_owned())
+}
 
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn detour(

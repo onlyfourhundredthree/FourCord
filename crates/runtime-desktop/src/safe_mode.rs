@@ -200,7 +200,10 @@ mod tests {
       // `prepare` hands the reason to every feature installer.
       crate::health::skip_features(off.unwrap());
       let mut ran = false;
-      crate::health::feature("test_safe_mode_feature", || ran = true);
+      crate::health::feature("test_safe_mode_feature", || {
+         ran = true;
+         crate::health::Outcome::Installed
+      });
       assert!(!ran);
       let health = crate::health::snapshot();
       let patch = health

@@ -36,7 +36,10 @@ use phoenix_sigs::{
    },
 };
 
-use crate::server_list;
+use crate::{
+   health::Outcome,
+   server_list,
+};
 
 /// The tile's mask rounds the picture.
 const TILE: u16 = 48;
@@ -122,7 +125,7 @@ struct Hooked {
 }
 
 /// Runs before `server_list` hooks the entry the locator reads.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = crate::located::FOLDER_GRID.get(ix).and_then(|found| {
       let id = found.check(Isa::HOST, || Ok(crate::located::SCALE_FADE.get(ix)?.layout))?;
       Ok((found, id))
@@ -131,7 +134,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("folder icons: {err}, no folder pictures");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let size = MASK_SIZES.iter().position(|&size| size == found.mask_size);
@@ -145,7 +148,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "folder icons: no buffer for a {:#x} byte mask",
             found.mask_size
          );
-         return;
+         return Outcome::Failed(format!("no buffer for a {:#x} byte mask", found.mask_size));
       },
    };
    // SAFETY: the locator found these with these signatures on this build,
@@ -164,7 +167,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let Some(original) =
       (unsafe { crate::hook::<usize>(image, found.grid, detour, "folder icons") })
    else {
-      return;
+      return crate::health::hooked(false, "folder grid");
    };
    let _ = HOOKED.set(Hooked {
       original,
@@ -176,6 +179,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       gap: found.layout.fields - SOURCE_BYTES,
    });
    log::info!("folder icons: hooked the folder grid @ {:#x}", found.grid);
+   Outcome::Installed
 }
 
 /// False when the grid is not hooked.

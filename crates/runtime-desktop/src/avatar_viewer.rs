@@ -18,6 +18,8 @@ use std::sync::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::media_viewer::AvatarViewer;
 
+use crate::health::Outcome;
+
 /// `fn(out: &mut ViewerStart, url, len, animated, options) -> out`. The small
 /// arguments ride in whole registers or stack slots, so they pass through as
 /// `usize`.
@@ -28,12 +30,12 @@ static FOUND: OnceLock<AvatarViewer> = OnceLock::new();
 static UNLOCKED: AtomicBool = AtomicBool::new(false);
 
 /// Hooks the avatar viewer's builder from [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::AVATAR_VIEWER.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("avatar viewer: {err}, avatars stay locked");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let _ = FOUND.set(found);
@@ -50,6 +52,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = ORIGINAL.set(original);
       log::info!("avatar viewer: hooked the builder @ {:#x}", found.build);
    }
+   crate::health::hooked(ready(), "avatar viewer's builder")
 }
 
 /// Whether the builder is hooked.

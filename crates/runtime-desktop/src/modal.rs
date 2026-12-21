@@ -1513,13 +1513,13 @@ fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
 }
 
 /// Locates mana's dismiss stack registration for [`register_dismiss`].
-pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
+pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = crate::located::DISMISS_STACK.get(ix);
    let found = match found {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop modal: {err}, Escape closes what modals are drawn over");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    let read = |offset: usize| {
@@ -1535,7 +1535,7 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
          "desktop modal: no memory for a dismiss stack thunk, Escape closes what modals are drawn \
           over"
       );
-      return;
+      return crate::health::Outcome::Failed("no memory for a dismiss stack thunk".to_owned());
    };
    // SAFETY: the builder and registrar `sigs` found at User Settings' own
    // modal, with the signatures it calls them with.
@@ -1550,6 +1550,7 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
    };
    let _ = DISMISS_STACK.set(stack);
    log::info!("desktop modal: modals join mana's dismiss stack (kind {:#x})", found.kind);
+   crate::health::Outcome::Installed
 }
 
 /// GPUI dispatches a press front to back in the capture phase, then back to

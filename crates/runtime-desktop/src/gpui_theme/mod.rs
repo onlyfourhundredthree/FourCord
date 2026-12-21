@@ -23,8 +23,8 @@ pub fn draw_hooked() -> bool {
 }
 
 /// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   radius::install(image, ix);
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
+   radius::install(image, ix)
 }
 
 #[must_use]

@@ -109,10 +109,10 @@ static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 /// Both are found before either is hooked: the entries without the render
 /// would leave the buttons over the first server, and the render alone draws
 /// nothing.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    if !gpui::supports_push_any() {
       log::warn!("server list: GPUI push primitives unavailable, no plugin buttons");
-      return;
+      return crate::health::Outcome::Failed("GPUI push primitives unavailable".to_owned());
    }
    let found = crate::located::RAIL_LIST
       .get(ix)
@@ -121,7 +121,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("server list: {err}, no plugin buttons");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and `render` has the list
@@ -134,7 +134,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "server list render",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "server list render");
    };
    let _ = HEIGHTS.set(Heights {
       render: original,
@@ -150,6 +150,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = ORIGINAL.set(original);
       log::info!("server list: hooked the entries @ {entries:#x}");
    }
+   // Buttons need both hooks.
+   crate::health::hooked(ready(), "server list entries")
 }
 
 /// Whether buttons can be drawn: both hooks are in.

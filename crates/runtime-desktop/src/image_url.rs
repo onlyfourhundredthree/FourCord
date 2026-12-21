@@ -61,14 +61,14 @@ type BuildFn = unsafe extern "C" fn(
 static ORIGINAL: OnceLock<BuildFn> = OnceLock::new();
 
 /// Hooks the URL builder from [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let at = match crate::located::get("locate::media_url::url_builder", || {
       phoenix_sigs::locate::media_url::url_builder(ix)
    }) {
       Ok(at) => at,
       Err(err) => {
          log::warn!("image url: {err}, chat images keep the size Discord draws them at");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and `build` has the builder's ABI
@@ -80,6 +80,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       image_quality::builder_hooked();
       log::info!("image url: hooked the media URL builder @ {at:#x}");
    }
+   crate::health::hooked(ORIGINAL.get().is_some(), "media URL builder")
 }
 
 /// The size to draw the image at, from its URL and its own size.

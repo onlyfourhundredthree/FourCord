@@ -17,14 +17,18 @@ static PATCHES: OnceLock<Vec<CodePatch>> = OnceLock::new();
 /// Plugins holding the patches in.
 static HOLDERS: Mutex<usize> = Mutex::new(0);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("profile_roles::expand_roles", || {
       profile_roles::expand_roles(ix)
    }) {
       Ok(patches) => {
          let _ = PATCHES.set(patches);
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("profile roles: {err}, profile popouts keep their collapsed list"),
+      Err(err) => {
+         log::warn!("profile roles: {err}, profile popouts keep their collapsed list");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

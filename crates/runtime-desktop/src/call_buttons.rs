@@ -17,6 +17,8 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::calls;
 
+use crate::health::Outcome;
+
 /// `call_buttons(out, client, channel_id) -> out`.
 type CallButtonsFn = unsafe extern "C" fn(*mut usize, *const c_void, u64) -> *mut usize;
 
@@ -24,10 +26,13 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The original, and where the video button sits in its return slot.
 static ORIGINAL: OnceLock<(CallButtonsFn, usize)> = OnceLock::new();
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::get("calls::call_buttons", || calls::call_buttons(ix)) {
       Ok(found) => found,
-      Err(err) => return log::warn!("call buttons: {err}, the call buttons stay"),
+      Err(err) => {
+         log::warn!("call buttons: {err}, the call buttons stay");
+         return Outcome::Failed(err);
+      },
    };
    // SAFETY: runs before Discord's threads, and the detour has the sret
    // builder's ABI.
@@ -42,6 +47,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if let Some(original) = hooked {
       let _ = ORIGINAL.set((original, found.video));
    }
+   crate::health::hooked(ready(), "call buttons")
 }
 
 pub fn ready() -> bool {

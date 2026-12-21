@@ -23,7 +23,7 @@ type SerializeFn = unsafe extern "C" fn(*const u8, *mut *mut RawVec) -> *mut c_v
 static WRITER: OnceLock<(SerializeFn, usize)> = OnceLock::new();
 
 /// Locates the serializer from `prepare`.
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("message::message_writer", || {
       phoenix_sigs::locate::message::message_writer(ix)
    }) {
@@ -37,8 +37,12 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
             )
          });
          log::info!("message json: {found:x?}");
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("message json: {err}, message actions read the cache"),
+      Err(err) => {
+         log::warn!("message json: {err}, message actions read the cache");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

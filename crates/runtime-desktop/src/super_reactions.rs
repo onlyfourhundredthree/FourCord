@@ -87,14 +87,14 @@ thread_local! {
 
 /// Hooks the chat pane's reaction entry and each reaction future poll from
 /// [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let polls = match crate::located::get("reactions::reaction_polls", || {
       reactions::reaction_polls(ix)
    }) {
       Ok(polls) => polls,
       Err(err) => {
          log::warn!("super reactions: {err}, reactions keep their kind");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    if polls.len() > DETOURS.len() {
@@ -103,25 +103,39 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          polls.len(),
          DETOURS.len()
       );
-      return;
+      return crate::health::Outcome::Failed(format!(
+         "{} reaction futures, expected at most {}",
+         polls.len(),
+         DETOURS.len()
+      ));
    }
+   let mut tally = crate::health::Tally::default();
    match crate::located::get("reactions::burst_entry", || {
       reactions::burst_entry(ix, &polls)
    }) {
-      Ok(found) => install_entry(image, found),
-      Err(err) => log::warn!("super reactions: {err}, they draw plain until Discord's echo"),
+      Ok(found) => {
+         install_entry(image, found);
+         if ENTRY.get().is_none() {
+            tally.miss("the pane entry is not hooked, they draw plain until Discord's echo");
+         }
+      },
+      Err(err) => {
+         log::warn!("super reactions: {err}, they draw plain until Discord's echo");
+         tally.miss(format!("{err}, they draw plain until Discord's echo"));
+      },
    }
    for ((poll, detour), slot) in polls.into_iter().zip(DETOURS).zip(&POLLS) {
       // SAFETY: runs from `prepare` before Discord's threads, and each detour
       // has the poll's ABI with the return slot first.
-      if let Some(original) = unsafe {
+      let hooked = unsafe {
          crate::hook_sret::<PollFn>(
             image,
             poll.poll,
             detour as *const () as usize,
             "super reactions",
          )
-      } {
+      };
+      if let Some(original) = tally.note(&format!("reaction future @ {:#x}", poll.poll), hooked) {
          let _ = slot.set((original, poll));
          log::info!(
             "super reactions: hooked the reaction future @ {:#x}",
@@ -129,6 +143,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          );
       }
    }
+   tally.outcome()
 }
 
 /// Hooks the check first, so no toggle is marked without it.

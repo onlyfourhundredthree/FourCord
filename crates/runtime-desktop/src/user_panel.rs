@@ -38,6 +38,7 @@ use phoenix_sigs::locate::user_panel::{
 
 use crate::{
    accessories,
+   health::Outcome,
    gpui::{
       RawDiv,
       RcFnVtbl,
@@ -226,15 +227,15 @@ fn height(panel: &Panel) -> f32 {
 
 /// Hooks the user panel render from [`crate::prepare`], after the composer
 /// buttons hooked `Div::id`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    if !crate::composer::buttons::ids_hooked() {
       log::warn!("user panel: Div::id is not hooked, plugin panels stay off");
-      return;
+      return Outcome::Failed("Div::id is not hooked".to_owned());
    }
    // Without it the times, labels and icons never join their parents.
    if !crate::gpui::supports_push_any() {
       log::warn!("user panel: Div::child for elements was not found, plugin panels stay off");
-      return;
+      return Outcome::Failed("Div::child for elements was not found".to_owned());
    }
    let found = match crate::located::get("user_panel::user_panels", || {
       phoenix_sigs::locate::user_panel::user_panels(ix)
@@ -242,7 +243,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("user panel: {err}, plugin panels stay off");
-         return;
+         return Outcome::Failed(err);
       },
    };
    if found.args > MOST_ARGS {
@@ -250,7 +251,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "user panel: the render takes {} arguments, plugin panels stay off",
          found.args
       );
-      return;
+      return Outcome::Failed(format!("the render takes {} arguments", found.args));
    }
    let _ = ANCHOR.set(found.anchor);
    let _ = APP_ARG.set(found.args - 1);
@@ -266,7 +267,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(target) => target,
       Err(err) => {
          log::warn!("user panel: wrap call: {err}, plugin panels stay off");
-         return;
+         return Outcome::Failed(format!("wrap call: {err}"));
       },
    };
    #[cfg(arm64_desktop)]
@@ -284,10 +285,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "user panel",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "user panel render");
    };
    let _ = ORIG.set(orig);
    log::info!("user panel: hooked the render @ {:#x}", found.render);
+   Outcome::Installed
 }
 
 unsafe extern "C" fn detour(

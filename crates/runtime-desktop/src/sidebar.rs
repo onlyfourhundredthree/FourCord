@@ -63,12 +63,12 @@ thread_local! {
 
 /// Hooks the width getter, its two layout callers and the handle's gate from
 /// [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::CHANNEL_SIDEBAR.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("channel sidebar: {err}, it stays");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: `rail` is a small function taking no arguments and returning an
@@ -98,6 +98,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          HandleGate::Field(patch) => FLAG.set(patch).is_ok(),
       };
    READY.store(hooked, Ordering::Release);
+   // The sidebar works with every part or not at all.
+   if hooked {
+      crate::health::Outcome::Installed
+   } else {
+      crate::health::Outcome::Failed("not every sidebar hook went in, see the log".to_owned())
+   }
 }
 
 /// Hooks the gate's call in `Workspace::render`, since build 2383 also calls

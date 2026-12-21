@@ -59,12 +59,12 @@ static HOLDERS: Mutex<usize> = Mutex::new(0);
 static WRITTEN: AtomicU64 = AtomicU64::new(PER_LINE.to_bits());
 
 /// Hooks both handlers from [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("wheel::wheel", || wheel::wheel(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("wheel line height: {err}, the message list keeps its wheel distance");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and each detour has its
@@ -73,15 +73,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(trampoline) => trampoline,
       Err(err) => {
          log::warn!("wheel line height: {err}");
-         return;
+         return crate::health::Outcome::Failed(err.to_string());
       },
    };
+   let mut missing = Vec::new();
    let glide = found.glide.and_then(|glide| {
       // SAFETY: as above.
       match unsafe { image.hook_entry(glide, glide_detour as *const () as usize) } {
          Ok(trampoline) => Some(trampoline),
          Err(err) => {
             log::warn!("wheel line height: wheel glide: {err}");
+            missing.push(format!("wheel glide: {err}"));
             None
          },
       }
@@ -98,6 +100,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    let _ = HOOKED.set(hooked);
    log::info!("wheel line height: hooked @ {:#x}", found.list);
+   crate::health::Outcome::degraded_by(&missing)
 }
 
 /// Takes a hold, on from the next wheel event. False when this build's

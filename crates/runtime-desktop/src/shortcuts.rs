@@ -241,29 +241,41 @@ pub mod linux {
    /// Hooks both libraries before GPUI connects, loading libwayland-client
    /// early when it is installed. libxkbcommon-x11, which Discord links,
    /// always loads libxcb.
-   pub fn install() {
+   pub fn install() -> crate::health::Outcome {
+      let mut tally = crate::health::Tally::default();
       if let Some(xcb) = open(c"libxcb.so.1") {
-         attach(xcb, c"xcb_poll_for_event", poll_detour as *const (), &POLL);
-         attach(xcb, c"xcb_wait_for_event", wait_detour as *const (), &WAIT);
+         tally.check(
+            attach(xcb, c"xcb_poll_for_event", poll_detour as *const (), &POLL),
+            "xcb_poll_for_event",
+         );
+         tally.check(
+            attach(xcb, c"xcb_wait_for_event", wait_detour as *const (), &WAIT),
+            "xcb_wait_for_event",
+         );
       }
       let Some(wayland) = open(c"libwayland-client.so.0") else {
          log::info!("shortcuts: no libwayland-client, X11 keys only");
-         return;
+         return tally.outcome();
       };
       // SAFETY: a live handle and a NUL-terminated name.
       let get_class = unsafe { libc::dlsym(wayland, c"wl_proxy_get_class".as_ptr()) };
       if get_class.is_null() {
          log::warn!("shortcuts: libwayland-client has no wl_proxy_get_class");
-         return;
+         tally.miss("libwayland-client has no wl_proxy_get_class");
+         return tally.outcome();
       }
       // SAFETY: `wl_proxy_get_class` has this signature.
       let _ = GET_CLASS.set(unsafe { std::mem::transmute::<*mut c_void, GetClass>(get_class) });
-      attach(
-         wayland,
-         c"wl_proxy_add_dispatcher",
-         add_dispatcher_detour as *const (),
-         &ADD_DISPATCHER,
+      tally.check(
+         attach(
+            wayland,
+            c"wl_proxy_add_dispatcher",
+            add_dispatcher_detour as *const (),
+            &ADD_DISPATCHER,
+         ),
+         "wl_proxy_add_dispatcher",
       );
+      tally.outcome()
    }
 
    fn open(name: &CStr) -> Option<*mut c_void> {
@@ -272,18 +284,30 @@ pub mod linux {
       (!lib.is_null()).then_some(lib)
    }
 
-   fn attach(lib: *mut c_void, name: &CStr, detour: *const (), slot: &'static AtomicPtr<c_void>) {
+   /// Whether `name` in `lib` was hooked.
+   fn attach(
+      lib: *mut c_void,
+      name: &CStr,
+      detour: *const (),
+      slot: &'static AtomicPtr<c_void>,
+   ) -> bool {
       // SAFETY: a live handle and a NUL-terminated name.
       let target = NonNull::new(unsafe { libc::dlsym(lib, name.as_ptr()) });
       let (Some(target), Some(detour)) = (target, NonNull::new(detour.cast_mut().cast())) else {
          log::warn!("shortcuts: {} not found", name.to_string_lossy());
-         return;
+         return false;
       };
       // SAFETY: each detour has its target's C signature and reads the
       // original from `slot`, which sunhook fills before the jump.
       match unsafe { Inline::attach_into(target, detour, slot) } {
-         Ok(_) => log::info!("shortcuts: hooked {}", name.to_string_lossy()),
-         Err(err) => log::warn!("shortcuts: {}: {err}", name.to_string_lossy()),
+         Ok(_) => {
+            log::info!("shortcuts: hooked {}", name.to_string_lossy());
+            true
+         },
+         Err(err) => {
+            log::warn!("shortcuts: {}: {err}", name.to_string_lossy());
+            false
+         },
       }
    }
 

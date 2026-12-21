@@ -17,14 +17,18 @@ static PATCH: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the patch in.
 static HOLDERS: Mutex<usize> = Mutex::new(0);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("forward::stay_after_forward", || {
       forward::stay_after_forward(ix)
    }) {
       Ok(patch) => {
          let _ = PATCH.set(patch);
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("stay after forward: {err}, forwards open their channel"),
+      Err(err) => {
+         log::warn!("stay after forward: {err}, forwards open their channel");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

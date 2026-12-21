@@ -14,6 +14,8 @@ use std::sync::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate;
 
+use crate::health::Outcome;
+
 /// `getEmojiUnavailableReason(&Emoji, &EmojiContext) -> u8`, or a function
 /// that inlines it and takes up to [`ARGS`] arguments.
 type CheckFn = unsafe extern "C" fn(
@@ -42,12 +44,12 @@ static WASM_UNLOCKED: AtomicBool = AtomicBool::new(false);
 static CHECK: OnceLock<(CheckFn, usize, usize)> = OnceLock::new();
 
 /// Hooks the check from [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::get("locate::emoji_check", || locate::emoji_check(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("emoji check: {err}, Nitro-locked emojis stay locked");
-         return;
+         return Outcome::Failed(err);
       },
    };
    if found.args > ARGS || found.context >= found.args {
@@ -56,7 +58,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.args,
          found.context
       );
-      return;
+      return Outcome::Failed(format!(
+         "{} arguments with the context at {}",
+         found.args, found.context
+      ));
    }
    // SAFETY: runs before Discord's threads, and the detour takes and forwards
    // every integer argument the check reads.
@@ -65,7 +70,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          Ok(trampoline) => trampoline,
          Err(err) => {
             log::warn!("emoji check: {err}");
-            return;
+            return Outcome::Failed(err.to_string());
          },
       };
    // SAFETY: the trampoline replays the displaced instructions and continues
@@ -73,6 +78,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let original = unsafe { std::mem::transmute::<usize, CheckFn>(trampoline) };
    let _ = CHECK.set((original, found.context, found.intention));
    log::info!("emoji check: hooked @ {:#x}", found.func);
+   Outcome::Installed
 }
 
 /// While `on`, emojis Phoenix keeps for Nitro count as usable in the message

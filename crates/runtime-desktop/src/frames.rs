@@ -12,7 +12,9 @@ pub use imp::{
 };
 
 #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
-pub const fn install(_ix: &crate::located::LazyIndex<'_>) {}
+pub fn install(_ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
+   crate::health::Outcome::Skipped("not supported on this platform".to_owned())
+}
 
 #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
 pub const fn available() -> bool {
@@ -96,12 +98,16 @@ mod imp {
       static PRESENT_AGAIN: Cell<u8> = const { Cell::new(0) };
    }
 
-   pub fn install(ix: &crate::located::LazyIndex<'_>) {
+   pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
       match crate::located::WINDOW_FRAMES.get(ix) {
          Ok(found) => {
             let _ = FOUND.set(found);
+            crate::health::Outcome::Installed
          },
-         Err(err) => log::warn!("window frames: disabled: {err}"),
+         Err(err) => {
+            log::warn!("window frames: disabled: {err}");
+            crate::health::Outcome::Failed(err)
+         },
       }
    }
 

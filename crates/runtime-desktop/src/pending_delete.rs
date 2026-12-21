@@ -29,13 +29,13 @@ static REPLAY_REMOVE: OnceLock<RemoveFn> = OnceLock::new();
 /// The first word of a delete's action, which an edit fills with its text.
 const DELETE: u64 = u64::MAX;
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("pending::pending_delete", || pending::pending_delete(ix))
    {
       Ok(found) => found,
       Err(err) => {
          log::warn!("pending delete: {err}, your own deleted messages leave the screen");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs from `prepare` before Discord's threads; the detours take
@@ -57,6 +57,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "pending delete removal hook failed",
       )
    };
+   let mut tally = crate::health::Tally::default();
    if let Some(copy) = found.replay_remove {
       // SAFETY: as above, the copy taking the removal's arguments.
       let hooked = unsafe {
@@ -67,14 +68,14 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "pending delete replay removal hook failed",
          )
       };
-      if let Some(hooked) = hooked {
+      if let Some(hooked) = tally.note("replay removal", hooked) {
          let _ = REPLAY_REMOVE.set(hooked);
       }
    }
-   if let Some(record) = record {
+   if let Some(record) = tally.note("pending delete record", record) {
       let _ = RECORD.set(record);
    }
-   if let Some(remove) = remove {
+   if let Some(remove) = tally.note("pending delete removal", remove) {
       let _ = REMOVE.set(remove);
    }
    log::info!(
@@ -84,6 +85,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       found.remove,
       REMOVE.get().is_some()
    );
+   tally.outcome()
 }
 
 /// Whether a plugin keeps the message, so the client must not take it off.

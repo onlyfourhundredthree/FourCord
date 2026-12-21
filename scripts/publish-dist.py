@@ -87,6 +87,39 @@ def keep_previous(current: Path, dest: Path, loader_version: str) -> None:
     print(f"Kept previous loader {kept} in previous/.")
 
 
+def publish_prerelease(args: argparse.Namespace, loader_version: str) -> int:
+    """Rewrites only `prerelease/` of the current dist checkout into `--out`.
+
+    Stable's root and `previous/` are copied verbatim, so a prerelease run never
+    changes what the stable channel serves. A real prerelease build carries
+    `-pre.<run>` in its version; one without it is refused as a mistake.
+    """
+    if args.previous is None or not (args.previous / "version.json").is_file():
+        print("--prerelease needs --previous with an existing dist (publish stable first).", file=sys.stderr)
+        return 1
+    if "-pre." not in loader_version:
+        print(f"{loader_version} is not a prerelease build (no -pre.<run>).", file=sys.stderr)
+        return 1
+    if args.out.exists():
+        shutil.rmtree(args.out)
+    shutil.copytree(args.previous, args.out, ignore=shutil.ignore_patterns(".git"))
+    prerelease = args.out / "prerelease"
+    if prerelease.exists():
+        shutil.rmtree(prerelease)
+    plugins_out = prerelease / "plugins"
+    plugins_out.mkdir(parents=True)
+    shutil.copy2(args.dll, plugins_out / LOADER_ASSET)
+    shutil.copy2(args.exe, plugins_out / LAUNCHER_ASSET)
+    version_json = json.loads((args.previous / "version.json").read_text(encoding="utf-8"))
+    version_json["loader"] = loader_version
+    version_json["loader_crcs"] = {LOADER_ASSET: crc32_file(args.dll)}
+    version_json["launcher_crcs"] = {LAUNCHER_ASSET: crc32_file(args.exe)}
+    (prerelease / "version.json").write_text(json.dumps(version_json, indent=2) + "\n", encoding="utf-8")
+    (prerelease / "discord.json").write_text("{}\n", encoding="utf-8")
+    print(f"Published 4Cord prerelease loader {loader_version} to prerelease/ only.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dll", required=True, type=Path, help="Path to FourCord.dll")
@@ -97,9 +130,17 @@ def main() -> int:
         type=Path,
         help="Checkout of the current dist branch, kept as previous/ (skipped when missing)",
     )
+    parser.add_argument(
+        "--prerelease",
+        action="store_true",
+        help="Keep --previous as is and replace only prerelease/ (stable is untouched)",
+    )
     args = parser.parse_args()
 
     loader_version = extract_loader_version(args.dll)
+
+    if args.prerelease:
+        return publish_prerelease(args, loader_version)
 
     if args.out.exists():
         shutil.rmtree(args.out)

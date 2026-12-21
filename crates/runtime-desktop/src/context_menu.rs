@@ -62,6 +62,10 @@ use crate::{
       SharedString,
       VecPusher,
    },
+   health::{
+      Outcome,
+      Tally,
+   },
 };
 
 /// `Vec<MenuItem>` in Discord's Rust ABI (`[cap, ptr, len]`).
@@ -671,7 +675,7 @@ fn legacy_icon(icon: &str) -> Option<u16> {
 }
 
 /// Locates and hooks `MessageContextMenu` from `DllMain`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    match crate::located::get("menu::icon_names", || icon_names(image)) {
       Ok(names) => {
          let _ = ICON_NAMES.set(names);
@@ -680,14 +684,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
-      arm64::install(image, ix);
-      return;
+      return arm64::install(image, ix);
+      #[cfg(not(arm64_desktop))]
+      return Outcome::Skipped("not supported on this platform".to_owned());
    }
    let menu = match crate::located::MESSAGE_CONTEXT_MENU.get(ix) {
       Ok(menu) => menu,
       Err(err) => {
          log::warn!("desktop context menu: {err}, skipping");
-         return;
+         return Outcome::Failed(err);
       },
    };
 
@@ -701,7 +706,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "desktop context menu: hook failed",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "MessageContextMenu builder");
    };
 
    // SAFETY: every address was validated by `menu::message_context_menu`.
@@ -738,7 +743,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       menu.message_channel_offset,
       menu.layout,
    );
-   install_target_menus(image, ix);
+   let mut tally = Tally::default();
+   tally.check(true, "MessageContextMenu builder");
+   install_target_menus(image, ix, &mut tally);
+   tally.outcome()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -818,19 +826,26 @@ unsafe extern "C" fn build_context_menu_detour(
 }
 
 /// Hooks the menus on a person, a channel and a server, which need the
-/// message menu's item constructors, so this runs after them.
-fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+/// message menu's item constructors, so this runs after them. Counts each
+/// menu in `tally`.
+fn install_target_menus(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+   tally: &mut Tally,
+) {
+   const NAMES: [&str; 3] = ["person", "channel", "server"];
    let menus = match crate::located::TARGET_MENUS.get(ix) {
       Ok(menus) => menus,
       Err(err) => {
          log::warn!("desktop context menu: {err}, no rows on people or channels");
+         tally.miss(format!("no rows on people or channels: {err}"));
          return;
       },
    };
    let menus = [
-      ("person", &menus.user),
-      ("channel", &menus.channel),
-      ("server", &menus.guild),
+      (NAMES[0], &menus.user),
+      (NAMES[1], &menus.channel),
+      (NAMES[2], &menus.guild),
    ]
    .map(|(what, menu)| {
       menu
@@ -891,22 +906,25 @@ fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'
    ];
    for (kind_idx, menu) in menus.into_iter().enumerate() {
       let Some((what, menu)) = menu else {
+         tally.miss(format!("no rows on the {} menu", NAMES[kind_idx]));
          continue;
       };
       let Some(&(_, rows_slot)) = hooked_rows.iter().find(|&&(addr, _)| addr == menu.rows) else {
+         tally.miss(format!("the {what} menu's rows step is not hooked"));
          continue;
       };
       // SAFETY: as above; each builder takes its target's id by value in the
       // first argument after the return slot, which `menu::target_menus`
       // checked, and the detour forwards all eight.
-      if let Some(build_fn) = unsafe {
+      let hooked = unsafe {
          crate::hook_sret::<BuildTargetFn>(
             image,
             menu.build,
             builder_detours[kind_idx],
             &format!("desktop context menu: {what} menu hook failed"),
          )
-      } {
+      };
+      if let Some(build_fn) = tally.note(&format!("{what} menu"), hooked) {
          let _ = TARGET_ROWS_SLOT[kind_idx].set(rows_slot);
          let _ = TARGET_ID_ARG[kind_idx].set(menu.id_arg);
          let _ = TARGET_ORIG[kind_idx].set(build_fn);
@@ -1612,7 +1630,9 @@ mod arm64 {
    use super::{
       MENU_SYMS,
       MenuSymbols,
+      Outcome,
       RawMenuVec,
+      Tally,
       Target,
       VecPusher,
       active,
@@ -1643,12 +1663,12 @@ mod arm64 {
       (1 << 32..1 << 63).contains(&value)
    }
 
-   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
       let menu = match crate::located::MESSAGE_CONTEXT_MENU.get(ix) {
          Ok(menu) => menu,
          Err(err) => {
             log::warn!("desktop context menu: {err}, skipping");
-            return;
+            return Outcome::Failed(err);
          },
       };
       let thunks = (
@@ -1658,7 +1678,7 @@ mod arm64 {
       );
       let (Some(props_new), Some(with_id), Some(with_icon)) = thunks else {
          log::warn!("desktop context menu: no memory for the constructor thunks");
-         return;
+         return Outcome::Failed("no memory for the constructor thunks".to_owned());
       };
       // SAFETY: runs from `prepare` before Discord's threads; `detour` has the
       // builder's arm64 signature.
@@ -1670,7 +1690,7 @@ mod arm64 {
             "desktop context menu: hook failed",
          )
       }) else {
-         return;
+         return crate::health::hooked(false, "MessageContextMenu builder");
       };
       let _ = ORIG.set(orig);
       // SAFETY: the thunks take the constructors' arguments the x86 way, result
@@ -1699,7 +1719,10 @@ mod arm64 {
       let _ = MENU_SYMS.set(syms);
       let _ = IDS.set((menu.message_id_offset, menu.channel_id_offset, menu.message));
       log::info!("desktop context menu: hooked MessageContextMenu {menu:x?}");
-      super::install_target_menus(image, ix);
+      let mut tally = Tally::default();
+      tally.check(true, "MessageContextMenu builder");
+      super::install_target_menus(image, ix, &mut tally);
+      tally.outcome()
    }
 
    unsafe extern "C" fn detour(

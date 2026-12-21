@@ -18,6 +18,8 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::http;
 
+use crate::health::Outcome;
+
 /// `Client::new`'s future poll, Rust ABI.
 type ClientPollFn = unsafe fn(*mut u8, *mut c_void) -> ClientPoll;
 
@@ -36,7 +38,7 @@ static ORIG_CLIENT_POLL: OnceLock<ClientPollFn> = OnceLock::new();
 /// Every client seen, each holding one strong count.
 static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    match crate::located::get("http::client_new", || http::client_new(ix)) {
       // SAFETY: runs from `prepare` before Discord builds a client, and
       // `client_poll_detour` has the poll's Rust-ABI signature.
@@ -51,8 +53,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          } {
             let _ = ORIG_CLIENT_POLL.set(orig);
          }
+         crate::health::hooked(kept(), "Client::new poll")
       },
-      Err(err) => log::warn!("clients: {err}"),
+      Err(err) => {
+         log::warn!("clients: {err}");
+         Outcome::Failed(err)
+      },
    }
 }
 

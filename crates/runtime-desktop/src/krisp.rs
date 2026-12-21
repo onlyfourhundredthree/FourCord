@@ -74,27 +74,37 @@ unsafe extern "C" {
 
 /// Swaps both `SecStaticCodeCheckValidity` import slots, from
 /// [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>) {
+pub fn install(image: &Image<'static>) -> crate::health::Outcome {
    let Some(bundle) = own_bundle() else {
       log::warn!("krisp: Discord isn't running from an app bundle, Krisp stays off");
-      return;
+      return crate::health::Outcome::Skipped(
+         "Discord isn't running from an app bundle".to_owned(),
+      );
    };
    let _ = BUNDLE.set(bundle);
    let header = Os::image_base(image);
-   if header != 0 {
-      hook_got(
+   let main = header != 0
+      && hook_got(
          header as *const c_void,
          |slot| image.read_usize(slot),
          "Discord",
       );
-   }
    // SAFETY: the callback lives as long as the process.
    unsafe { _dyld_register_func_for_add_image(media_core_added) };
+   // The media core, which checks for Krisp itself, is hooked once it loads.
+   if main {
+      crate::health::Outcome::Installed
+   } else {
+      crate::health::Outcome::Degraded(
+         "Discord's own signature check is not hooked, see the log".to_owned(),
+      )
+   }
 }
 
 /// Swaps the `SecStaticCodeCheckValidity` slot of the image at `header`, whose
 /// `__DATA_CONST,__got` the callback or the main binary's `read_usize` reaches.
-fn hook_got(header: *const c_void, read: impl Fn(usize) -> Option<usize>, label: &str) {
+/// Whether it did.
+fn hook_got(header: *const c_void, read: impl Fn(usize) -> Option<usize>, label: &str) -> bool {
    let mut len: libc::c_ulong = 0;
    // SAFETY: `header` is the Mach-O header dyld mapped for the image, and the
    // names are NUL-terminated.
@@ -108,7 +118,7 @@ fn hook_got(header: *const c_void, read: impl Fn(usize) -> Option<usize>, label:
    };
    if start.is_null() {
       log::warn!("krisp: {label} has no __got, its signature check stays");
-      return;
+      return false;
    }
    let start = start.addr();
    let len = usize::try_from(len).unwrap_or(0);
@@ -120,13 +130,19 @@ fn hook_got(header: *const c_void, read: impl Fn(usize) -> Option<usize>, label:
       .collect::<Vec<_>>();
    if slots.is_empty() {
       log::warn!("krisp: {label} doesn't import SecStaticCodeCheckValidity, Krisp stays off");
-      return;
+      return false;
    }
    // SAFETY: import slots in {label}'s `__got`, swapped before its threads read
    // them, and the detour has the import's C signature.
    match unsafe { swap_words(&slots) } {
-      Ok(_) => log::info!("krisp: hooked {label}'s code signature check"),
-      Err(err) => log::warn!("krisp: {label} {err}"),
+      Ok(_) => {
+         log::info!("krisp: hooked {label}'s code signature check");
+         true
+      },
+      Err(err) => {
+         log::warn!("krisp: {label} {err}");
+         false
+      },
    }
 }
 

@@ -34,27 +34,28 @@ static X11: OnceLock<RequestFn> = OnceLock::new();
 static ON: AtomicBool = AtomicBool::new(false);
 
 /// Hooks both backends' `request_decorations` from [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("titlebar::decorations", || titlebar::decorations(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("native titlebar: {err}, Discord keeps drawing its titlebar");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
-   for (target, detour, slot) in [
-      (found.wayland, wayland as *const () as usize, &WAYLAND),
-      (found.x11, x11 as *const () as usize, &X11),
+   let mut tally = crate::health::Tally::default();
+   for (what, target, detour, slot) in [
+      ("Wayland", found.wayland, wayland as *const () as usize, &WAYLAND),
+      ("X11", found.x11, x11 as *const () as usize, &X11),
    ] {
       // SAFETY: runs from `prepare` before Discord's threads, and each
       // detour has `request_decorations`' ABI.
-      if let Some(original) =
-         unsafe { crate::hook::<RequestFn>(image, target, detour, "native titlebar") }
-      {
+      let hooked = unsafe { crate::hook::<RequestFn>(image, target, detour, "native titlebar") };
+      if let Some(original) = tally.note(&format!("{what} request_decorations"), hooked) {
          let _ = slot.set(original);
          log::info!("native titlebar: hooked @ {target:#x}");
       }
    }
+   tally.outcome()
 }
 
 /// Whether either backend is hooked.

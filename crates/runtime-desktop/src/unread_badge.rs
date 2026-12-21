@@ -12,22 +12,28 @@ use phoenix_hook::image::Image;
 use phoenix_sigs::locate;
 
 /// Patches the badge apply during [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let patch = match crate::located::UNREAD_BADGE.get(ix) {
       Ok(patch) => patch,
       Err(err) => {
          log::warn!("desktop unread badge: {err}, counts still ignore the setting");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs from `prepare` before Discord's threads execute, and the
    // patch is one condition byte, so the instruction is the old or the new one
    // whole.
    match unsafe { locate::apply_all(image, &[patch], true) } {
-      Ok(()) => log::info!(
-         "desktop unread badge: patched the count override at {:#x}",
-         patch.site
-      ),
-      Err(err) => log::warn!("desktop unread badge: patch failed: {err}"),
+      Ok(()) => {
+         log::info!(
+            "desktop unread badge: patched the count override at {:#x}",
+            patch.site
+         );
+         crate::health::Outcome::Installed
+      },
+      Err(err) => {
+         log::warn!("desktop unread badge: patch failed: {err}");
+         crate::health::Outcome::Failed(format!("patch failed: {err}"))
+      },
    }
 }

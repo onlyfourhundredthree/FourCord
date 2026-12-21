@@ -99,10 +99,12 @@ fn desktop() {
 }
 
 /// Info lines kept in `fourcord.log` besides every warning and error: start-up
-/// (this crate), patch health and safe mode.
+/// (this crate), patch health, safe mode and the desktop UI crate (taskbar,
+/// webview and window fixes, a dozen rare lines, none per frame).
 #[cfg(windows)]
 const PERSISTED: &[&str] = &[
    module_path!(),
+   "phoenix_ui_desktop",
    "phoenix_runtime_desktop::health",
    "phoenix_runtime_desktop::safe_mode",
 ];

@@ -62,12 +62,12 @@ const POSITION_ABSOLUTE: u8 = 1;
 /// Wide enough for the longest provider name and the chevron.
 const SELECT_REMS: f32 = 10.0;
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("gif_picker::gif_picker", || gif_picker::gif_picker(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gif picker: {err}, plugin GIF picker additions stay off");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // Call-site hooks only rewrite x86 calls, and arm64 keeps the bar hook.
@@ -83,9 +83,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       // Where the render adds the row, `search_bar` names the last children
       // copy after the bar's builder (a `Vec` on Windows and Linux
       // 2.0.100825), which the bar detour must not take for a `Div`.
-      return;
+      return crate::health::hooked(buttons_ready(), "GIF picker header row");
    }
    hook_bar(image, &found);
+   crate::health::hooked(buttons_ready(), "GIF picker search bar")
 }
 
 type ChildFn = unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawDiv) -> *mut RawDiv;

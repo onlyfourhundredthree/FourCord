@@ -25,6 +25,8 @@ use phoenix_sigs::locate::gpui::composer_input::{
    RichTextFocus,
 };
 
+use crate::health::Outcome;
+
 type Observer = unsafe fn(*const u8, *const u8, *mut c_void, *mut c_void);
 /// GPUI's `FocusId`, a slot key's two halves.
 type FocusId = [u32; 2];
@@ -43,12 +45,12 @@ static EDITORS: Mutex<Vec<(FocusId, u64)>> = Mutex::new(Vec::new());
 /// suggestion list that time.
 static MESSAGE_BOXES: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::RICH_TEXT_FOCUS.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("ctrl-enter-send: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let _ = FOCUS.set(found);
@@ -64,6 +66,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    } {
       let _ = ORIGINAL.set(original);
    }
+   crate::health::hooked(ORIGINAL.get().is_some(), "caret observer")
 }
 
 pub fn ready() -> bool {

@@ -47,7 +47,7 @@ const ACK: &str = "/read-states/ack-bulk";
 /// How long Discord gets to send [`ACK`] once Mark As Read ran.
 const ACKED: Duration = Duration::from_secs(10);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::MARK_READ.get(ix) {
       Ok(found) => {
          let (MarkRead::Action(handler) | MarkRead::Row(handler)) = found;
@@ -55,8 +55,12 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
          // spells for its four pointer arguments.
          let call = unsafe { std::mem::transmute::<usize, HandlerFn>(handler) };
          let _ = HANDLER.set((found, call));
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("mark read: {err}"),
+      Err(err) => {
+         log::warn!("mark read: {err}");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

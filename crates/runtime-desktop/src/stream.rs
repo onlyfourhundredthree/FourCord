@@ -28,10 +28,13 @@ static UNLOCKED: AtomicBool = AtomicBool::new(false);
 static GATE: OnceLock<(GateFn, bool)> = OnceLock::new();
 static PERKS: OnceLock<(PerksFn, u8, u8)> = OnceLock::new();
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::STREAM_QUALITY.get(ix) {
       Ok(found) => found,
-      Err(err) => return log::warn!("stream quality: {err}"),
+      Err(err) => {
+         log::warn!("stream quality: {err}");
+         return crate::health::Outcome::Failed(err);
+      },
    };
    let (target, feature) = match found.hd {
       HdGate::Check(at) => (at, false),
@@ -57,6 +60,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if let Some(original) = perks_hook {
       let _ = PERKS.set((original, found.stream_mid, found.stream_high));
    }
+   // The unlock needs both.
+   crate::health::hooked(ready(), "stream gate and perks")
 }
 
 pub fn ready() -> bool {

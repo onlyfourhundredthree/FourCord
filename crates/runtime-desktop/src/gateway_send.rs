@@ -47,6 +47,7 @@ use crate::{
       RawVec,
       host_allocator,
    },
+   health::Outcome,
    located::LazyIndex,
 };
 
@@ -111,12 +112,12 @@ struct Dispatch<'a, T> {
    d:  &'a T,
 }
 
-pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> Outcome {
    let found = match crate::located::get("gateway::send", || gateway::send(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gateway send: {err}, phoenix.gateway.onSend inactive");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // located first, since the start_send swap hides the SocketSink
@@ -130,7 +131,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          phoenix_hook::image::sret_callee(start_send_detour as *const () as usize),
       ) else {
          log::warn!("gateway send: no memory for arm64 sret thunks");
-         return;
+         return Outcome::Failed("no memory for arm64 sret thunks".to_owned());
       };
       (orig, detour)
    };
@@ -157,22 +158,33 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          "gateway send: hooked {} SocketSink::start_send slots",
          found.start_send_slots.len(),
       ),
-      Err(err) => log::error!("gateway send: failed to swap vtable slots: {err}"),
+      Err(err) => {
+         log::error!("gateway send: failed to swap vtable slots: {err}");
+         return Outcome::Failed(format!("failed to swap vtable slots: {err}"));
+      },
    }
 
-   install_recv(image, recv, host_alloc.is_some());
+   match install_recv(image, recv, host_alloc.is_some()) {
+      Ok(()) => Outcome::Installed,
+      Err(why) => Outcome::Degraded(format!("gateway receive: {why}")),
+   }
 }
 
-fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: bool) {
+/// Hooks the gateway streams' `poll_next`, or why frames can't be injected.
+fn install_recv(
+   image: &Image<'static>,
+   located: Found<GatewayRecv>,
+   can_alloc: bool,
+) -> Result<(), String> {
    if !can_alloc {
       log::warn!("gateway receive: no host allocator, frames can't be injected");
-      return;
+      return Err("no host allocator, frames can't be injected".to_owned());
    }
    let streams = match located {
       Ok(found) => found.streams,
       Err(err) => {
          log::warn!("gateway receive: {err}, frames can't be injected");
-         return;
+         return Err(err);
       },
    };
    if streams.len() > POLL_NEXT_DETOURS.len() {
@@ -180,7 +192,7 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
          "gateway receive: {} streams, expected at most 2",
          streams.len()
       );
-      return;
+      return Err(format!("{} streams, expected at most 2", streams.len()));
    }
 
    let mut writes = Vec::new();
@@ -195,7 +207,7 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
       };
       let (Some(poll_next), Some(detour)) = (poll_next, detour) else {
          log::warn!("gateway receive: no memory for arm64 sret thunks");
-         return;
+         return Err("no memory for arm64 sret thunks".to_owned());
       };
       // SAFETY: poll_next is a verified dyn Stream poll_next entry (or its
       // arm64 sret_caller thunk).
@@ -210,8 +222,12 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
             "gateway receive: hooked {} stream poll_next slots",
             writes.len()
          );
+         Ok(())
       },
-      Err(err) => log::error!("gateway receive: failed to swap vtable slots: {err}"),
+      Err(err) => {
+         log::error!("gateway receive: failed to swap vtable slots: {err}");
+         Err(format!("failed to swap vtable slots: {err}"))
+      },
    }
 }
 

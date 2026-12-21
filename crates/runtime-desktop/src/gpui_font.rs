@@ -211,13 +211,27 @@ pub fn is_supported() -> bool {
    hook::installed()
 }
 
-pub fn install(image: &phoenix_hook::image::Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   hook::install(image, ix);
+pub fn install(
+   image: &phoenix_hook::image::Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> crate::health::Outcome {
+   let missing = match hook::install(image, ix) {
+      Ok(missing) => missing,
+      Err(why) => return crate::health::Outcome::Failed(why),
+   };
    #[cfg(windows)]
-   match dwrite::fall_back_to_japanese() {
-      Ok(()) => log::info!("desktop fonts: Japanese fallback installed"),
-      Err(err) => log::warn!("desktop fonts: Japanese fallback: {err}"),
-   }
+   let missing = {
+      let mut missing = missing;
+      match dwrite::fall_back_to_japanese() {
+         Ok(()) => log::info!("desktop fonts: Japanese fallback installed"),
+         Err(err) => {
+            log::warn!("desktop fonts: Japanese fallback: {err}");
+            missing.push(format!("Japanese fallback: {err}"));
+         },
+      }
+      missing
+   };
+   crate::health::Outcome::degraded_by(&missing)
 }
 
 /// Installed font families by the name GPUI's text system finds them by,
@@ -702,14 +716,19 @@ mod hook {
       ORIGINAL.get().is_some()
    }
 
-   pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   /// Hooks font resolution, or why fonts are off. What is missing besides,
+   /// when it went in.
+   pub(super) fn install(
+      image: &Image<'static>,
+      ix: &crate::located::LazyIndex<'_>,
+   ) -> Result<Vec<String>, String> {
       let func = match crate::located::get("locate::resolve_font", || {
          locate::resolve_font(ix).map(|func| func.start)
       }) {
          Ok(func) => func,
          Err(err) => {
             log::warn!("desktop fonts: {err}, fonts disabled");
-            return;
+            return Err(err);
          },
       };
       // SAFETY: `resolve_font` found a function start, `prepare` runs before
@@ -725,13 +744,21 @@ mod hook {
          let _ = ORIGINAL.set(original);
          log::info!("desktop fonts: hooked resolve_font @ {func:#x}");
       }
+      if !installed() {
+         return Err("the font resolver is not hooked".to_owned());
+      }
+      let mut missing = Vec::new();
       match crate::located::get("locate::add_fonts", || locate::add_fonts(ix)) {
          // SAFETY: the function `add_fonts` found, of the ABI it checks.
          Ok(func) => {
             let _ = ADD.set(unsafe { std::mem::transmute::<usize, AddFn>(func) });
          },
-         Err(err) => log::warn!("desktop fonts: {err}, a theme's font files are left out"),
+         Err(err) => {
+            log::warn!("desktop fonts: {err}, a theme's font files are left out");
+            missing.push(format!("{err}, a theme's font files are left out"));
+         },
       }
+      Ok(missing)
    }
 
    /// Hands `fonts` to the text system as borrowed `Cow`s, in a `Vec` from

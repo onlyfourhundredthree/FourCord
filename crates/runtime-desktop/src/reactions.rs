@@ -13,18 +13,20 @@ const MOST: u8 = Tweak::MAX_QUICK_REACTIONS;
 
 static TAKE: OnceLock<usize> = OnceLock::new();
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("reactions::quick_reaction_take", || {
       reactions::quick_reaction_take(ix)
    }) {
       Ok(at) => {
          let _ = TAKE.set(at);
+         crate::health::Outcome::Installed
       },
       Err(err) => {
          log::warn!(
             "quick reactions: {err}, the hover bar keeps {}",
             reactions::SHIPPED
          );
+         crate::health::Outcome::Failed(err)
       },
    }
 }

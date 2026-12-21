@@ -21,6 +21,8 @@ use std::{
 
 use phoenix_hook::Inline;
 
+use crate::health::Outcome;
+
 type MessageBeep = unsafe extern "system" fn(u32) -> i32;
 
 static MESSAGE_BEEP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -48,7 +50,7 @@ pub fn silence(on: bool) {
    SILENCE.store(on, Ordering::Release);
 }
 
-pub fn install() {
+pub fn install() -> Outcome {
    let user32: Vec<u16> = "user32.dll".encode_utf16().chain(Some(0)).collect();
    let combase: Vec<u16> = "combase.dll".encode_utf16().chain(Some(0)).collect();
    // SAFETY: NUL-terminated names of system DLLs; loading them only bumps
@@ -61,13 +63,15 @@ pub fn install() {
    let detour = NonNull::new((message_beep_detour as *const ()).cast_mut().cast());
    let (Some(target), Some(detour), false) = (target, detour, combase.is_null()) else {
       log::warn!("taskbar fix: no MessageBeep or combase, the COM beep stays");
-      return;
+      return Outcome::Failed("no MessageBeep or combase".to_owned());
    };
    // SAFETY: before Discord's threads run; the detour has MessageBeep's
    // signature and reads the original from the slot sunhook fills first.
    if let Err(err) = unsafe { Inline::attach_into(target, detour, &MESSAGE_BEEP) } {
       log::warn!("taskbar fix: could not hook MessageBeep, the COM beep stays: {err}");
+      return Outcome::Failed(format!("could not hook MessageBeep: {err}"));
    }
+   Outcome::Installed
 }
 
 /// Whether one of the detour's nearest callers lies in combase.dll.

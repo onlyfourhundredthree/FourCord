@@ -183,25 +183,32 @@ fn startup_card(b: &Builder) -> RawDiv {
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
-   let failed = crate::health::snapshot().feature_failures();
-   if !failed.is_empty() {
-      let names = failed
+   let health = crate::health::snapshot();
+   let names = |patches: Vec<crate::health::Patch>| {
+      patches
          .iter()
          .map(|patch| patch.name)
          .collect::<Vec<_>>()
-         .join(", ");
+         .join(", ")
+   };
+   let (failed, degraded) = (names(health.feature_failures()), names(health.degraded()));
+   let mut lines = Vec::new();
+   if !failed.is_empty() {
+      lines.push(tf(
+         "Bu Discord sürümünde bazı özellikler bağlanamadı ve kapatıldı: {}. 4Cord'un geri \
+          kalanı çalışıyor.",
+         &[&failed],
+      ));
+   }
+   if !degraded.is_empty() {
+      lines.push(tf(
+         "Bu Discord sürümünde bazı özellikler yalnızca kısmen çalışıyor: {}.",
+         &[&degraded],
+      ));
+   }
+   if !lines.is_empty() {
       start_card = b.push_div(start_card, b.divider());
-      start_card = b.push_div(
-         start_card,
-         b.text_block(
-            t("Yama Sağlığı"),
-            &tf(
-               "Bu Discord sürümünde bazı özellikler bağlanamadı ve kapatıldı: {}. 4Cord'un \
-                geri kalanı çalışıyor.",
-               &[&names],
-            ),
-         ),
-      );
+      start_card = b.push_div(start_card, b.text_block(t("Yama Sağlığı"), &lines.join(" ")));
    }
    start_card
 }

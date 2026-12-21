@@ -327,6 +327,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Some features couldn't attach on this Discord version and were turned off: {}. The rest \
        of 4Cord works.",
    ),
+   (
+      "Bu Discord sürümünde bazı özellikler yalnızca kısmen çalışıyor: {}.",
+      "Some features only partly work on this Discord version: {}.",
+   ),
    ("Arayüz Dili", "Interface Language"),
    (
       "4Cord ayarlarının dili. Henüz çevrilmemiş metinler Türkçe görünür.",
@@ -590,6 +594,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ),
    // Page header chips.
    ("Bu Discord sürümünde {} yama devre dışı", "{} patches off on this Discord version"),
+   ("{} yama kısmen çalışıyor", "{} patches partly working"),
    ("Güvenli mod: eklentiler kapalı", "Safe mode: plugins off"),
    ("Uygulamak için yeniden başlat", "Restart to apply"),
    ("Güncelleme mevcut", "Update available"),

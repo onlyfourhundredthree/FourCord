@@ -27,8 +27,12 @@ static LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Scans Discord synchronously from `prepare` so `flag_override` is ready
 /// before the first gateway event fires.
-pub fn prepare(ix: &crate::located::LazyIndex<'_>) {
-   LOCATED.get_or_init(|| locate(ix));
+pub fn prepare(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
+   if LOCATED.get_or_init(|| locate(ix)).is_some() {
+      crate::health::Outcome::Installed
+   } else {
+      crate::health::Outcome::Failed("flag_override not located, see the log".to_owned())
+   }
 }
 
 /// Locates on its own index when [`prepare`] did not run.

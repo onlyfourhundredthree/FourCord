@@ -73,19 +73,31 @@ unsafe extern "system" {
    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
 
-pub fn install(image: &Image<'static>) {
-   redirect_script(image);
-   hook_relaunch();
+pub fn install(image: &Image<'static>) -> crate::health::Outcome {
+   let mut tally = crate::health::Tally::default();
+   for (what, done) in [
+      ("restart script", redirect_script(image)),
+      ("relaunch", hook_relaunch()),
+   ] {
+      match done {
+         Ok(()) => {
+            tally.check(true, what);
+         },
+         Err(why) => tally.miss(format!("{what}: {why}")),
+      }
+   }
+   tally.outcome()
 }
 
-fn redirect_script(image: &Image<'static>) {
+/// Points Discord's restart script at the launcher, or why not.
+fn redirect_script(image: &Image<'static>) -> Result<(), String> {
    let addr = match crate::located::get("locate::windows_restart_script", || {
       windows_restart_script(image)
    }) {
       Ok(addr) => addr,
       Err(err) => {
          log::warn!("could not redirect Discord restart: {err}");
-         return;
+         return Err(err);
       },
    };
    const {
@@ -101,7 +113,7 @@ fn redirect_script(image: &Image<'static>) {
    };
    if ours.len() > original {
       log::warn!("could not redirect Discord restart: the script outgrew Discord's");
-      return;
+      return Err("the script outgrew Discord's".to_owned());
    }
    // GPUI passes the script as a Rust string slice, so keep its original
    // length.
@@ -110,10 +122,13 @@ fn redirect_script(image: &Image<'static>) {
    // SAFETY: the locator matched the script and Discord has yet to start.
    if let Err(err) = unsafe { image.write_code(addr, &script) } {
       log::warn!("could not redirect Discord restart: {err}");
+      return Err(err.to_string());
    }
+   Ok(())
 }
 
-fn hook_relaunch() {
+/// Hooks `CreateProcessW` for Discord's relaunch, or why not.
+fn hook_relaunch() -> Result<(), String> {
    let kernelbase = wide(OsStr::new("kernelbase.dll"));
    // SAFETY: a NUL-terminated name; kernelbase is loaded in every process.
    let module = unsafe { GetModuleHandleW(kernelbase.as_ptr()) };
@@ -122,13 +137,15 @@ fn hook_relaunch() {
    let detour = NonNull::new((create_process_detour as *const ()).cast_mut().cast());
    let (Some(target), Some(detour)) = (target, detour) else {
       log::warn!("could not redirect Discord relaunch: no CreateProcessW in kernelbase");
-      return;
+      return Err("no CreateProcessW in kernelbase".to_owned());
    };
    // SAFETY: before Discord's threads run; the detour has CreateProcessW's
    // signature and reads the original from the slot sunhook fills first.
    if let Err(err) = unsafe { Inline::attach_into(target, detour, &CREATE_PROCESS) } {
       log::warn!("could not redirect Discord relaunch: {err}");
+      return Err(err.to_string());
    }
+   Ok(())
 }
 
 unsafe extern "system" fn create_process_detour(

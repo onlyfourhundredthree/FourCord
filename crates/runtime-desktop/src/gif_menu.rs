@@ -40,6 +40,7 @@ use phoenix_sigs::locate::gif_menu::{
 
 use crate::{
    context_menu,
+   health::Outcome,
    gpui::{
       self,
       RcFnVtbl,
@@ -104,16 +105,16 @@ const MAX_SEEN: usize = 256;
 
 /// Locates and hooks the GIF picker's menu builder, and the GIF clone that
 /// fills [`SEEN`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    // arm64 returns the menu through `x8`, which these detours don't take.
    if !crate::X86_CODE {
-      return;
+      return Outcome::Skipped("not supported on arm64".to_owned());
    }
    let found = match crate::located::GIF_MENU.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gif menu: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // SAFETY: `gif_menu::gif_menu` decoded each constructor from the builder's
@@ -138,11 +139,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "gif menu: hook failed",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "GIF menu builder");
    };
    let _ = BUILD.set(orig);
    log::info!("gif menu: hooked {found:x?}");
    install_item(image, ix);
+   Outcome::Installed
 }
 
 /// Without the clone, presses carry only the url.

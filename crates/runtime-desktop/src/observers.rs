@@ -73,14 +73,14 @@ struct Observers {
    observers: Vec<(usize, OnDispatchFn)>,
 }
 
-pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("gateway::dispatch_observers", || {
       gateway::dispatch_observers(ix)
    }) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("dispatch observers: {err}");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    let _ = SEGMENTS.set(
@@ -107,6 +107,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          found.register
       );
    }
+   crate::health::hooked(REGISTER.get().is_some(), "dispatch observer registration")
 }
 
 unsafe extern "C" fn register_detour(

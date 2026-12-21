@@ -57,6 +57,8 @@ use phoenix_themes::{
 };
 use serde::Serialize;
 
+use crate::health::Outcome;
+
 /// Number of rotating owned `SemanticColors` buffers kept alive for tag-0
 /// publication. Consecutive `set_global` calls always receive distinct
 /// pointers so GPUI's `PartialEq` invalidates cached views while total memory
@@ -395,12 +397,12 @@ const fn layout_within_bounds(size: usize, colors_size: usize, layout: ManaTheme
 
 /// Locates, self-tests, and hooks `App::set_global::<ManaTheme>` during
 /// `prepare()`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::MANA_THEME.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("mana theme: {err}, semantic themes disabled");
-         return;
+         return Outcome::Failed(err);
       },
    };
    if !layout_within_bounds(found.size, found.colors_size, found.layout) {
@@ -411,7 +413,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.colors_size,
          found.layout
       );
-      return;
+      return Outcome::Failed(format!(
+         "decoded layout out of bounds (size {:#x}, colors {:#x})",
+         found.size, found.colors_size
+      ));
    }
    // SAFETY: `mana_theme` verified `sync_pool`, `sync_theme`, `drop_in_place`,
    // and `get_mut` are code entrypoints; `validate_get_mut` verifies `get_mut`'s ABI.
@@ -439,7 +444,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "mana theme: get_mut @ {:#x} failed scratch-table self-test, semantic themes disabled",
          found.get_mut
       );
-      return;
+      return Outcome::Failed(format!(
+         "get_mut @ {:#x} failed scratch-table self-test",
+         found.get_mut
+      ));
    }
    // SAFETY: runs during `prepare` before Discord's threads reach `set_global`,
    // and `set_global_detour` matches `App::set_global::<ManaTheme>`.
@@ -449,7 +457,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(trampoline) => trampoline,
       Err(err) => {
          log::warn!("mana theme set_global: {err}");
-         return;
+         return Outcome::Failed(format!("set_global: {err}"));
       },
    };
    ORIG_SET_GLOBAL.store(trampoline, Ordering::Release);
@@ -467,13 +475,19 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       layout: found.layout,
       dummy_colors,
    });
-   match found.pool_set {
+   let missing = match found.pool_set {
       // SAFETY: runs during `prepare` like the `set_global` hook, and
       // `pool_set_detour` matches `pool_set`'s signature.
       Some(pool_set) => {
          match unsafe { image.hook_entry(pool_set, pool_set_detour as *const () as usize) } {
-            Ok(trampoline) => ORIG_POOL_SET.store(trampoline, Ordering::Release),
-            Err(err) => log::warn!("mana theme pool_set: {err}"),
+            Ok(trampoline) => {
+               ORIG_POOL_SET.store(trampoline, Ordering::Release);
+               None
+            },
+            Err(err) => {
+               log::warn!("mana theme pool_set: {err}");
+               Some(format!("pool_set: {err}"))
+            },
          }
       },
       None => {
@@ -481,8 +495,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "mana theme: no window theme pool setter, windows with their own theme keep Discord's \
              colors"
          );
+         Some(
+            "no window theme pool setter, windows with their own theme keep Discord's colors"
+               .to_owned(),
+         )
       },
-   }
+   };
    log::info!(
       "mana theme: hooked set_global @ {:#x} (size {:#x}, colors {:#x}, get_mut {:#x})",
       found.set_global,
@@ -490,6 +508,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       found.colors_size,
       found.get_mut
    );
+   missing.map_or(Outcome::Installed, Outcome::Degraded)
 }
 
 /// Whether the cross-platform `ManaTheme` semantic engine is active and has at

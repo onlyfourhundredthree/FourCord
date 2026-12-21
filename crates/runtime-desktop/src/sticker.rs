@@ -38,18 +38,22 @@ static SEND: OnceLock<SendFn> = OnceLock::new();
 static GATES: OnceLock<[CodePatch; 2]> = OnceLock::new();
 
 /// Hooks the send from [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   match crate::located::get("sticker::locked_gates", || sticker::locked_gates(ix)) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
+   let gates = match crate::located::get("sticker::locked_gates", || sticker::locked_gates(ix)) {
       Ok(gates) => {
          let _ = GATES.set(gates);
+         None
       },
-      Err(err) => log::warn!("sticker gates: {err}, stickers needing Nitro show the ad"),
-   }
+      Err(err) => {
+         log::warn!("sticker gates: {err}, stickers needing Nitro show the ad");
+         Some(format!("{err}, stickers needing Nitro show the ad"))
+      },
+   };
    let func = match crate::located::get("sticker::sticker_send", || sticker::sticker_send(ix)) {
       Ok(func) => func,
       Err(err) => {
          log::warn!("sticker send: {err}, stickers go straight to Phoenix");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and the detour takes and passes on
@@ -60,6 +64,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = SEND.set(original);
       log::info!("sticker send: hooked @ {func:#x}");
    }
+   if SEND.get().is_none() {
+      return crate::health::hooked(false, "sticker send");
+   }
+   gates.map_or(crate::health::Outcome::Installed, crate::health::Outcome::Degraded)
 }
 
 /// Whether a JS plugin holds an `onStickerPick` handler.

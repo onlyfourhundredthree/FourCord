@@ -67,12 +67,13 @@ struct Edit {
    done:    mpsc::Sender<()>,
 }
 
-pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
+/// Hooks the message box, or why plugins cannot insert into it.
+pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) -> Result<(), String> {
    let input = match located::COMPOSER_INPUT.get(ix) {
       Ok(input) => input,
       Err(err) => {
          log::warn!("composer insertion: {err}");
-         return;
+         return Err(format!("composer insertion: {err}"));
       },
    };
    if let Some(field) = input.field {
@@ -86,12 +87,13 @@ pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
             "composer insertion: message box hook failed",
          )
       }) else {
-         return;
+         return Err("the message box render is not hooked".to_owned());
       };
       let _ = ORIG_FIELD.set(orig);
    }
    let _ = INPUT.set(input);
    super::watch::install(ix);
+   Ok(())
 }
 
 /// Whether the message box is drawn inside its own render, which the button

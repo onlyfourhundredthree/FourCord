@@ -206,12 +206,16 @@ pub mod pane {
    static PANES: LazyLock<Mutex<HashMap<u64, Handle>>> =
       LazyLock::new(|| Mutex::new(HashMap::new()));
 
-   pub fn install(ix: &crate::located::LazyIndex<'_>) {
+   pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
       match crate::located::PANE_COMMANDS.get(ix) {
          Ok(found) => {
             let _ = COMMANDS.set(found);
+            crate::health::Outcome::Installed
          },
-         Err(err) => log::warn!("double click: {err}, replies and edits open the menu"),
+         Err(err) => {
+            log::warn!("double click: {err}, replies and edits open the menu");
+            crate::health::Outcome::Failed(err)
+         },
       }
    }
 

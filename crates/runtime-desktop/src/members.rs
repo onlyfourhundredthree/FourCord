@@ -46,6 +46,10 @@ use crate::{
       Side,
       render_now,
    },
+   health::{
+      Outcome,
+      Tally,
+   },
    cache::{
       BoundedCache,
       batch,
@@ -332,7 +336,8 @@ static ENV_USER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Locates the member row and hooks the calls adding its name, from
 /// `DllMain`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
+   let mut tally = Tally::default();
    let member = crate::located::get("rows::member_row", || rows::member_row(ix));
    // Node rows draw through the header hooks' node primitives, not GPUI's.
    #[cfg(arm64_desktop)]
@@ -344,7 +349,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       ..
    }) = &member
    {
-      arm64::install_builder(image, *func, *stack_args, adds);
+      tally.check(
+         arm64::install_builder(image, *func, *stack_args, adds),
+         "member name builder",
+      );
    }
    #[cfg(x86_desktop)]
    if let Ok(MemberRow {
@@ -357,11 +365,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       ..
    }) = &member
    {
-      install_builder(image, *func, sites, *stack_args, adds);
+      tally.check(
+         install_builder(image, *func, sites, *stack_args, adds),
+         "member name builder",
+      );
    }
    if !gpui::supports_accessories() {
       log::warn!("desktop members: GPUI text/push primitives unavailable, skipping");
-      return;
+      tally.miss("GPUI text/push primitives unavailable");
+      return tally.outcome();
    }
    // Without it, decorations show their text instead of icons.
    gpui::locate_svg(ix);
@@ -370,8 +382,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if redraw::available()
       && let Ok(row) = &member
       && let Some(window) = row.window
+      && !install_member_capture(image, row.func, window)
    {
-      install_member_capture(image, row.func, window);
+      tally.miss("the member view is not captured");
    }
    #[cfg(x86_desktop)]
    if let Ok(MemberRow {
@@ -381,8 +394,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }) = &member
    {
       match crate::located::get("rows::node_row", || rows::node_row(ix, *func)) {
-         Ok(row) => install_node_row(image, row),
-         Err(err) => log::warn!("desktop members: {err}, skipping plain rows"),
+         Ok(row) => {
+            if !install_node_row(image, row) {
+               tally.miss("the plain member name add is not hooked");
+            }
+         },
+         Err(err) => {
+            log::warn!("desktop members: {err}, skipping plain rows");
+            tally.miss(format!("{err}, skipping plain rows"));
+         },
       }
    }
    match member {
@@ -395,19 +415,35 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
                env,
             },
          ..
-      }) => install_name(image, &sites, frame, closure_slot, env),
+      }) => {
+         tally.check(
+            install_name(image, &sites, frame, closure_slot, env),
+            "member name",
+         );
+      },
       #[cfg(arm64_desktop)]
       Ok(MemberRow {
          name: MemberName::Closure { closure, env },
          ..
-      }) => arm64::install_member(image, closure, env),
+      }) => {
+         tally.check(
+            arm64::install_member(image, closure, env),
+            "member name closure",
+         );
+      },
       Ok(MemberRow {
          name: MemberName::Builder { .. },
          ..
       }) => {},
       #[cfg(not(arm64_desktop))]
-      Ok(_) => log::warn!("desktop members: the member row hooks no name calls, skipping"),
-      Err(err) => log::warn!("desktop members: {err}, skipping"),
+      Ok(_) => {
+         log::warn!("desktop members: the member row hooks no name calls, skipping");
+         tally.miss("the member row hooks no name calls");
+      },
+      Err(err) => {
+         log::warn!("desktop members: {err}, skipping");
+         tally.miss(err);
+      },
    }
    match dm {
       Ok(DmRow {
@@ -417,30 +453,49 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          recipient: Recipient::Frame(frame),
          window,
          ..
-      }) => install_dm(image, site, frame, some, user, window),
+      }) => {
+         tally.check(
+            install_dm(image, site, frame, some, user, window),
+            "DM name",
+         );
+      },
       #[cfg(arm64_desktop)]
       Ok(
          row @ DmRow {
             recipient: Recipient::Props { child },
             ..
          },
-      ) => arm64::install_dm(image, &row, child),
+      ) => {
+         tally.check(arm64::install_dm(image, &row, child), "DM row");
+      },
       #[cfg(not(arm64_desktop))]
-      Ok(_) => log::warn!("desktop members: the DM row hooks no name call, skipping the DM list"),
-      Err(err) => log::warn!("desktop members: {err}, skipping the DM list"),
+      Ok(_) => {
+         log::warn!("desktop members: the DM row hooks no name call, skipping the DM list");
+         tally.miss("the DM row hooks no name call");
+      },
+      Err(err) => {
+         log::warn!("desktop members: {err}, skipping the DM list");
+         tally.miss(format!("{err}, skipping the DM list"));
+      },
    }
+   tally.outcome()
 }
 
+/// Whether the member view capture went in.
 #[cfg(any(x86_desktop, target_os = "macos"))]
-fn install_member_capture(image: &Image<'static>, func: usize, window: usize) {
+fn install_member_capture(image: &Image<'static>, func: usize, window: usize) -> bool {
    static HOOK: OnceLock<phoenix_hook::Observed> = OnceLock::new();
    // SAFETY: the locator identifies the outer member renderer's entry and the
    // Window it uses. The observer stub preserves the whole native call.
    match unsafe { member_hook::observe(image, func, capture_member, window) } {
       Ok(hook) => {
          let _ = HOOK.set(hook);
+         true
       },
-      Err(err) => log::warn!("desktop members: member view capture failed: {err}"),
+      Err(err) => {
+         log::warn!("desktop members: member view capture failed: {err}");
+         false
+      },
    }
 }
 
@@ -487,7 +542,7 @@ static DM_WINDOW: OnceLock<usize> = OnceLock::new();
 
 /// Points the call adding the recipient's name to a DM row at
 /// [`dm_child_detour`], so member decorations follow the name there too, as
-/// Vencord's member list setting covers the DM list.
+/// Vencord's member list setting covers the DM list. Whether it did.
 fn install_dm(
    image: &Image<'static>,
    site: usize,
@@ -495,9 +550,9 @@ fn install_dm(
    some: usize,
    user: usize,
    window: Option<usize>,
-) {
+) -> bool {
    let Some(target) = callee_at(image, site) else {
-      return;
+      return false;
    };
    DM_SOME.store(some, Ordering::Release);
    DM_USER.store(user, Ordering::Release);
@@ -513,8 +568,14 @@ fn install_dm(
    let island = frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
    // SAFETY: as in `install_name`.
    match unsafe { image.hook_call(site, &island, dm_child_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop members: hooked the DM name @ {site:#x}"),
-      Err(err) => log::warn!("desktop members: DM name hook failed: {err}"),
+      Ok(_) => {
+         log::info!("desktop members: hooked the DM name @ {site:#x}");
+         true
+      },
+      Err(err) => {
+         log::warn!("desktop members: DM name hook failed: {err}");
+         false
+      },
    }
 }
 
@@ -574,17 +635,18 @@ const DM_LEAD: f32 = 4.0;
 /// Points the calls adding the member's name to its row at
 /// [`name_child_detour`], so decorations follow the name inside that row. The
 /// islands hand the detour the row function's frame or the closure's
-/// environment, which leads to the user id.
+/// environment, which leads to the user id. Whether any call was pointed.
 fn install_name(
    image: &Image<'static>,
    sites: &[usize],
    frame: Frame,
    closure_slot: Option<usize>,
    env: usize,
-) {
+) -> bool {
    CLOSURE_SLOT.store(closure_slot.unwrap_or(ENV_IS_FRAME), Ordering::Release);
    ENV_USER_ID.store(env, Ordering::Release);
    let island = frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
+   let mut hooked = false;
    for &site in sites {
       let Some(target) = callee_at(image, site) else {
          continue;
@@ -597,10 +659,14 @@ fn install_name(
       // only sets the fourth argument register, which the three-argument
       // `Div::child` does not read.
       match unsafe { image.hook_call(site, &island, name_child_detour as *const () as usize) } {
-         Ok(_) => log::info!("desktop members: hooked the member name @ {site:#x}"),
+         Ok(_) => {
+            log::info!("desktop members: hooked the member name @ {site:#x}");
+            hooked = true;
+         },
          Err(err) => log::warn!("desktop members: member name hook failed: {err}"),
       }
    }
+   hooked
 }
 
 /// The member name builder, `(user id, ..) -> node`, with as many stack
@@ -629,7 +695,8 @@ std::thread_local! {
 
 /// Points every call to the member name builder at [`builder_detour`], which
 /// notes the user id, and the calls adding its node to the row at
-/// [`add_name_detour`], which appends decorations after it.
+/// [`add_name_detour`], which appends decorations after it. Whether a builder
+/// call and an add were pointed.
 #[cfg(x86_desktop)]
 fn install_builder(
    image: &Image<'static>,
@@ -637,27 +704,29 @@ fn install_builder(
    sites: &[usize],
    stack_args: usize,
    adds: &[usize],
-) {
+) -> bool {
    let registers = phoenix_hook::x86::Abi::of(image).arg_regs().len();
    if registers + stack_args > 8 {
       log::warn!(
          "desktop members: the member name builder reads {stack_args} stack arguments, skipping"
       );
-      return;
+      return false;
    }
    if adds.len() > ADDS {
       log::warn!("desktop members: {} member name adds, skipping", adds.len());
-      return;
+      return false;
    }
    // SAFETY: `builder` returns a node handle and reads at most the eight
    // arguments `BuilderFn` forwards, checked above.
    let _ = ORIG_BUILDER.set(unsafe { std::mem::transmute::<usize, BuilderFn>(builder) });
+   let (mut builders, mut added) = (false, false);
    for &site in sites {
       // SAFETY: runs from `prepare` before Discord threads execute, with no
       // island code; the detour takes and forwards the builder's arguments.
       match unsafe { image.hook_call(site, &[], builder_detour as *const () as usize) } {
          Ok(target) if target == builder => {
             log::info!("desktop members: hooked the member name builder @ {site:#x}");
+            builders = true;
          },
          Ok(target) => log::warn!("desktop members: {site:#x} called {target:#x}"),
          Err(err) => log::warn!("desktop members: member name builder hook failed: {err}"),
@@ -679,10 +748,14 @@ fn install_builder(
       // SAFETY: runs from `prepare` before Discord threads execute, with no
       // island code; the detour forwards both arguments.
       match unsafe { image.hook_call(site, &[], detour) } {
-         Ok(_) => log::info!("desktop members: hooked the member name add @ {site:#x}"),
+         Ok(_) => {
+            log::info!("desktop members: hooked the member name add @ {site:#x}");
+            added = true;
+         },
          Err(err) => log::warn!("desktop members: member name add hook failed: {err}"),
       }
    }
+   builders && added
 }
 
 /// `(row, name) -> row`, adding a plain member row's name node.
@@ -694,9 +767,9 @@ static NODE_USER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Points the call adding a plain member row's name at [`node_add_detour`].
 #[cfg(x86_desktop)]
-fn install_node_row(image: &Image<'static>, row: rows::NodeRow) {
+fn install_node_row(image: &Image<'static>, row: rows::NodeRow) -> bool {
    let Some(target) = callee_at(image, row.add) else {
-      return;
+      return false;
    };
    NODE_USER_ID.store(row.id, Ordering::Release);
    // SAFETY: `target` is the call's own two-argument add, stored before the
@@ -706,8 +779,14 @@ fn install_node_row(image: &Image<'static>, row: rows::NodeRow) {
    // SAFETY: runs from `prepare` before Discord threads execute; the island
    // only sets the third argument register, which the add does not read.
    match unsafe { image.hook_call(row.add, &island, node_add_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop members: hooked the plain member name add @ {:#x}", row.add),
-      Err(err) => log::warn!("desktop members: plain member name hook failed: {err}"),
+      Ok(_) => {
+         log::info!("desktop members: hooked the plain member name add @ {:#x}", row.add);
+         true
+      },
+      Err(err) => {
+         log::warn!("desktop members: plain member name hook failed: {err}");
+         false
+      },
    }
 }
 
@@ -922,17 +1001,18 @@ mod arm64 {
    /// Hooks the member name builder's entry, noting the user id, and the
    /// entries of the functions its rows add the name with, which append the
    /// decorations' icons after it.
+   /// Whether the builder and an add were hooked.
    pub fn install_builder(
       image: &Image<'static>,
       builder: usize,
       stack_args: usize,
       adds: &[usize],
-   ) {
+   ) -> bool {
       if stack_args > 0 {
          log::warn!(
             "desktop members: the member name builder reads {stack_args} stack arguments, skipping"
          );
-         return;
+         return false;
       }
       let mut targets = adds
          .iter()
@@ -951,7 +1031,7 @@ mod arm64 {
             "desktop members: {} member name add targets, skipping",
             targets.len()
          );
-         return;
+         return false;
       }
       // SAFETY: called from `prepare` before Discord threads run; the builder
       // returns its node in x0 and reads no stack argument, checked above.
@@ -963,7 +1043,7 @@ mod arm64 {
             "desktop members: member name builder hook failed",
          )
       }) else {
-         return;
+         return false;
       };
       let _ = ORIG_BUILDER.set(orig);
       log::info!("desktop members: hooked the member name builder @ {builder:#x}");
@@ -973,6 +1053,7 @@ mod arm64 {
          add_name_detour::<2> as *const () as usize,
          add_name_detour::<3> as *const () as usize,
       ];
+      let mut added = false;
       for ((target, detour), slot) in targets.into_iter().zip(detours).zip(&ORIG_ADDS) {
          // SAFETY: called from `prepare` before Discord threads run; each add
          // takes the row and the parts' address and returns the row in x0.
@@ -986,8 +1067,10 @@ mod arm64 {
          } {
             let _ = slot.set(orig);
             log::info!("desktop members: hooked the member name add @ {target:#x}");
+            added = true;
          }
       }
+      added
    }
 
    #[allow(clippy::too_many_arguments)]
@@ -1042,7 +1125,7 @@ mod arm64 {
 
    /// Hooks the member name closure, `(sret, row, env) -> Div`, reading the
    /// user id behind `[env+env_user_id]`.
-   pub fn install_member(image: &Image<'static>, closure: usize, env_user_id: usize) {
+   pub fn install_member(image: &Image<'static>, closure: usize, env_user_id: usize) -> bool {
       MEMBER_ENV_USER_ID.store(env_user_id, Ordering::Release);
       // SAFETY: called from `prepare` before Discord threads run;
       // `member_name_detour` matches the closure's x86-style sret ABI.
@@ -1059,11 +1142,12 @@ mod arm64 {
             "desktop members: hooked member name closure @ {closure:#x} (env +{env_user_id:#x})"
          );
       }
+      ORIG_MEMBER_NAME.get().is_some()
    }
 
    /// Hooks the DM row and its `Div::child::<AnyElement>` (`child`), which
    /// decorates only the call adding the name box.
-   pub fn install_dm(image: &Image<'static>, row: &DmRow, child: usize) {
+   pub fn install_dm(image: &Image<'static>, row: &DmRow, child: usize) -> bool {
       DM_PROPS_SOME.store(row.some, Ordering::Release);
       DM_PROPS_USER.store(row.user, Ordering::Release);
       DM_NAME_RETURN.store(row.site + 4, Ordering::Release);
@@ -1077,7 +1161,7 @@ mod arm64 {
             dm_row_detour as *const () as usize,
             "desktop members: DM row hook failed",
          ) else {
-            return;
+            return false;
          };
          let _ = ORIG_DM_ROW.set(orig_row);
          match image.hook_sret_entry(child, div_child_any_detour as *const () as usize, Some(3)) {
@@ -1098,6 +1182,7 @@ mod arm64 {
             row.site
          );
       }
+      hooked
    }
 
    unsafe extern "C" fn member_name_detour(

@@ -24,7 +24,10 @@ use phoenix_runtime::codecs::{
 };
 use phoenix_sigs::locate::codecs::CodecList;
 
-use crate::discord::RawVec;
+use crate::{
+   discord::RawVec,
+   health::Outcome,
+};
 
 /// `fn(out, &Vec<Codec>) -> out`, in x86 order.
 type SerializeFn = unsafe extern "C" fn(*mut c_void, *const RawVec) -> *mut c_void;
@@ -35,14 +38,14 @@ const MOST_NAME: usize = 64;
 
 static HOOKED: OnceLock<(SerializeFn, CodecList)> = OnceLock::new();
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::get("codecs::codec_list", || {
       phoenix_sigs::locate::codecs::codec_list(ix)
    }) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("stream codecs: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and `serialize` takes the list
@@ -56,11 +59,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       )
    };
    let Some(original) = hooked else {
-      return;
+      return crate::health::hooked(false, "codec list serializer");
    };
    let _ = HOOKED.set((original, found));
    codecs::ready();
    log::info!("stream codecs: hooked the codec list @ {:#x}", found.serialize);
+   Outcome::Installed
 }
 
 unsafe extern "C" fn serialize(out: *mut c_void, list: *const RawVec) -> *mut c_void {

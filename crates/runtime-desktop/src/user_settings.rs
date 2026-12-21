@@ -39,17 +39,24 @@ type SetFn = unsafe extern "C" fn(
    value: *const BoolValue,
 ) -> *mut u8;
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::USER_SETTINGS_SET.get(ix) {
       Ok(func) => {
          match crate::sret_wrap(func) {
             Ok(call) => {
                let _ = SETTER.set(call);
+               crate::health::Outcome::Installed
             },
-            Err(err) => log::warn!("user settings set: {err}"),
+            Err(err) => {
+               log::warn!("user settings set: {err}");
+               crate::health::Outcome::Failed(err.to_owned())
+            },
          }
       },
-      Err(err) => log::warn!("user settings set: {err}"),
+      Err(err) => {
+         log::warn!("user settings set: {err}");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

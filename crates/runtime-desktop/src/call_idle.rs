@@ -15,6 +15,8 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::call_idle;
 
+use crate::health::Outcome;
+
 static DM_OFF: AtomicBool = AtomicBool::new(false);
 static AFK_OFF: AtomicBool = AtomicBool::new(false);
 static DM_POLL: AtomicUsize = AtomicUsize::new(0);
@@ -41,31 +43,48 @@ impl FromStr for Timer {
 
 /// Hooks the solo DM call timer from [`crate::prepare`], before Discord's
 /// threads run.
-pub fn install_dm(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install_dm(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    match crate::located::get("call_idle::dm_idle", || call_idle::dm_idle(ix)) {
-      // SAFETY: runs before Discord's threads, and the shim keeps the poll's
-      // ABI.
-      Ok(poll) => unsafe { hook(image, poll, dm_shim as *const () as usize, &DM_POLL) },
-      Err(err) => log::warn!("DM call idle: {err}, the timer stays"),
+      Ok(poll) => {
+         // SAFETY: runs before Discord's threads, and the shim keeps the poll's
+         // ABI.
+         let ok = unsafe { hook(image, poll, dm_shim as *const () as usize, &DM_POLL) };
+         crate::health::hooked(ok, "DM call idle timer")
+      },
+      Err(err) => {
+         log::warn!("DM call idle: {err}, the timer stays");
+         Outcome::Failed(err)
+      },
    }
 }
 
 /// Hooks the guild AFK move and disconnect timers from [`crate::prepare`].
-pub fn install_guild_afk(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install_guild_afk(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    match crate::located::GUILD_AFK.get(ix) {
       Ok(found) => {
+         let mut tally = crate::health::Tally::default();
          // SAFETY: as in `install_dm`.
          unsafe {
-            hook(image, found.move_poll, afk_move_shim as *const () as usize, &AFK_MOVE_POLL);
-            hook(
-               image,
-               found.disconnect_poll,
-               afk_disconnect_shim as *const () as usize,
-               &AFK_DISCONNECT_POLL,
+            tally.check(
+               hook(image, found.move_poll, afk_move_shim as *const () as usize, &AFK_MOVE_POLL),
+               "guild AFK move timer",
+            );
+            tally.check(
+               hook(
+                  image,
+                  found.disconnect_poll,
+                  afk_disconnect_shim as *const () as usize,
+                  &AFK_DISCONNECT_POLL,
+               ),
+               "guild AFK disconnect timer",
             );
          }
+         tally.outcome()
       },
-      Err(err) => log::warn!("guild AFK: {err}, the timers stay"),
+      Err(err) => {
+         log::warn!("guild AFK: {err}, the timers stay");
+         Outcome::Failed(err)
+      },
    }
 }
 
@@ -85,12 +104,14 @@ pub fn turn_off(off: impl IntoIterator<Item = Timer>) {
 /// # Safety
 ///
 /// As for [`crate::hook`].
-unsafe fn hook(image: &Image<'static>, poll: usize, shim: usize, original: &AtomicUsize) {
+unsafe fn hook(image: &Image<'static>, poll: usize, shim: usize, original: &AtomicUsize) -> bool {
    // SAFETY: forwarded from the caller.
-   if let Some(trampoline) = unsafe { crate::hook::<usize>(image, poll, shim, "call idle") } {
+   let hooked = unsafe { crate::hook::<usize>(image, poll, shim, "call idle") };
+   if let Some(trampoline) = hooked {
       original.store(trampoline, Ordering::Release);
       log::info!("call idle: hooked @ {poll:#x}");
    }
+   hooked.is_some()
 }
 
 #[cfg(target_arch = "x86_64")]

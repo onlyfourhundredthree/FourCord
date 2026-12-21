@@ -40,6 +40,10 @@ use crate::{
       redraw,
    },
    cache::BoundedCache,
+   health::{
+      Outcome,
+      Tally,
+   },
    members::{
       HEADERS,
       MIN_SNOWFLAKE,
@@ -257,7 +261,7 @@ type ProducerFn = unsafe extern "C" fn(
 static PRODUCERS: [OnceLock<ProducerFn>; SITES] = [const { OnceLock::new() }; SITES];
 
 /// Hooks the name producers that take the name's color.
-fn install_name_tint(image: &Image<'static>, producers: &[usize]) {
+fn install_name_tint(image: &Image<'static>, producers: &[usize], tally: &mut Tally) {
    let detours: [usize; SITES] = [
       producer_detour::<0> as *const () as usize,
       producer_detour::<1> as *const () as usize,
@@ -266,14 +270,15 @@ fn install_name_tint(image: &Image<'static>, producers: &[usize]) {
    for ((&producer, detour), orig) in producers.iter().zip(detours).zip(&PRODUCERS) {
       // SAFETY: runs from `prepare` before Discord threads execute; the detour
       // forwards every argument register and the stack words callers pass.
-      let Some(hooked) = (unsafe {
+      let hooked = unsafe {
          crate::hook::<ProducerFn>(
             image,
             producer,
             detour,
             "desktop headers: name color hook failed",
          )
-      }) else {
+      };
+      let Some(hooked) = tally.note(&format!("name color @ {producer:#x}"), hooked) else {
          continue;
       };
       let _ = orig.set(hooked);
@@ -309,12 +314,12 @@ unsafe extern "C" fn producer_detour<const PRODUCER: usize>(
 }
 
 /// Hooks the header builders' name calls, from `DllMain`.
-pub fn install(image: &Image<'static>, found: Result<Located, String>) {
+pub fn install(image: &Image<'static>, found: Result<Located, String>) -> Outcome {
    let (symbols, sites, frame, tinted) = match found {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop headers: {err}, skipping");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let detours: [usize; SITES] = [
@@ -324,9 +329,11 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
    ];
    let child_node = symbols.nodes.child_node as usize;
    if SYMBOLS.set(symbols).is_err() {
-      return;
+      return Outcome::Failed("the header symbols were already set".to_owned());
    }
    let frame = frame.island(phoenix_hook::x86::Abi::of(image).arg(2));
+   let mut tally = Tally::default();
+   let mut names = 0;
    for (site, detour) in sites.into_iter().zip(detours) {
       // SAFETY: runs from `prepare` before Discord threads execute; the island
       // only sets the third argument register, which the two-argument
@@ -335,12 +342,25 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
       match unsafe { image.hook_call(site, &frame, detour) } {
          Ok(target) if target == child_node => {
             log::info!("desktop headers: hooked the header name @ {site:#x}");
+            tally.check(true, "header name");
+            names += 1;
          },
-         Ok(target) => log::warn!("desktop headers: {site:#x} called {target:#x}"),
-         Err(err) => log::warn!("desktop headers: header name hook failed: {err}"),
+         Ok(target) => {
+            log::warn!("desktop headers: {site:#x} called {target:#x}");
+            tally.miss(format!("{site:#x} called {target:#x}"));
+         },
+         Err(err) => {
+            log::warn!("desktop headers: header name hook failed: {err}");
+            tally.miss(format!("header name hook failed: {err}"));
+         },
       }
    }
-   install_name_tint(image, &tinted);
+   install_name_tint(image, &tinted, &mut tally);
+   // The name tints only color names the detours draw.
+   if names == 0 {
+      return Outcome::Failed("no header name is hooked".to_owned());
+   }
+   tally.outcome()
 }
 
 /// The symbols, the call adding the name in each header builder, what the
@@ -842,6 +862,7 @@ pub mod arm64 {
       icons_for_message,
       name_tint,
    };
+   use crate::health::Outcome;
    #[cfg(target_os = "macos")]
    use super::text_fns;
 
@@ -899,24 +920,24 @@ pub mod arm64 {
       LAST_NAME_NODE.set(0);
    }
 
-   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
       let header = match crate::located::HEADER.get(ix) {
          Ok(header) => header,
          Err(err) => {
             log::warn!("desktop headers: {err}, skipping");
-            return;
+            return Outcome::Failed(err);
          },
       };
       let Some(name_producer) = header.shared_producer() else {
          log::warn!("desktop headers: no header name calls, skipping");
-         return;
+         return Outcome::Failed("no header name calls".to_owned());
       };
       if header.svg.size > LEAF_WORDS * 8 {
          log::warn!(
             "desktop headers: the node SVG leaf is {:#x} bytes, skipping",
             header.svg.size
          );
-         return;
+         return Outcome::Failed(format!("the node SVG leaf is {:#x} bytes", header.svg.size));
       }
       let tints = crate::located::get("header::name_color", || {
          phoenix_sigs::locate::header::name_color(ix, &header)
@@ -925,7 +946,7 @@ pub mod arm64 {
       .is_ok_and(|color| color.producers.contains(&name_producer));
       let Some(svg_new_thunk) = sret_caller(header.svg.new) else {
          log::warn!("desktop headers: no memory for svg_new thunk");
-         return;
+         return Outcome::Failed("no memory for svg_new thunk".to_owned());
       };
       // SAFETY: runs from `prepare` before Discord threads execute.
       let Some(orig_name) = (unsafe {
@@ -936,7 +957,7 @@ pub mod arm64 {
             "desktop headers: name producer hook failed",
          )
       }) else {
-         return;
+         return crate::health::hooked(false, "header name producer");
       };
       // SAFETY: runs from `prepare` before Discord threads execute.
       let Some(orig_child) = (unsafe {
@@ -947,7 +968,7 @@ pub mod arm64 {
             "desktop headers: child_node hook failed",
          )
       }) else {
-         return;
+         return crate::health::hooked(false, "header child_node");
       };
       // `header::node_text` finds no `node_new` on Windows arm64, and circus
       // checks it on macOS alone.
@@ -976,6 +997,7 @@ pub mod arm64 {
          name_producer,
          header.child_node
       );
+      Outcome::Installed
    }
 
    #[allow(clippy::too_many_arguments)]

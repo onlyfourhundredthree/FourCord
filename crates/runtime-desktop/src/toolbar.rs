@@ -90,13 +90,13 @@ static CLICK_VTBL: RcFnVtbl = RcFnVtbl {
 
 /// Hooks the toolbar icon button builder and `append` from
 /// [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found =
       match crate::located::get("channel::channel_toolbar", || channel::channel_toolbar(ix)) {
          Ok(found) => found,
          Err(err) => {
             log::warn!("header buttons: {err}, none are drawn");
-            return;
+            return crate::health::Outcome::Failed(err);
          },
       };
    MEMBERS_ID.store(found.members_id, Ordering::Release);
@@ -114,6 +114,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       append_detour as *const () as usize,
    );
    READY.store(hooked, Ordering::Release);
+   crate::health::hooked(hooked, "toolbar button builder and append")
 }
 
 /// Hooks `target` with `detour` and stores its original in `slot`.

@@ -45,41 +45,66 @@ impl Outcome {
    }
 }
 
+/// [`Outcome::Installed`] when `ok`, else [`Outcome::Failed`] for `what` not
+/// hooked, whose hook helper already logged why.
+#[must_use]
+pub fn hooked(ok: bool, what: &str) -> Outcome {
+   if ok {
+      Outcome::Installed
+   } else {
+      Outcome::Failed(format!("the {what} is not hooked"))
+   }
+}
+
+/// What an installer with several hooks hooked and what did not go in.
+#[derive(Default)]
+pub struct Tally {
+   hooked: usize,
+   missed: Vec<String>,
+}
+
+impl Tally {
+   /// Counts `original` as `what` hooked, or as missed when there is none.
+   pub fn note<F>(&mut self, what: &str, original: Option<F>) -> Option<F> {
+      self.check(original.is_some(), what);
+      original
+   }
+
+   /// Counts `what` as hooked when `ok`, or as missed.
+   pub fn check(&mut self, ok: bool, what: &str) -> bool {
+      if ok {
+         self.hooked += 1;
+      } else {
+         self.missed.push(format!("the {what} is not hooked"));
+      }
+      ok
+   }
+
+   /// Counts `why` as a part that did not go in.
+   pub fn miss(&mut self, why: impl Into<String>) {
+      self.missed.push(why.into());
+   }
+
+   /// [`Outcome::Failed`] by every miss when nothing hooked, else
+   /// [`Outcome::degraded_by`] them.
+   #[must_use]
+   pub fn outcome(self) -> Outcome {
+      if self.hooked == 0 {
+         let why = if self.missed.is_empty() {
+            "nothing is hooked".to_owned()
+         } else {
+            self.missed.join("; ")
+         };
+         Outcome::Failed(why)
+      } else {
+         Outcome::degraded_by(&self.missed)
+      }
+   }
+}
+
 impl From<Result<(), String>> for Outcome {
    fn from(outcome: Result<(), String>) -> Self {
       outcome.map_or_else(Self::Failed, |()| Self::Installed)
-   }
-}
-
-/// What an installer hands [`feature`]: an [`Outcome`], or nothing for the
-/// installers that only log what went wrong.
-pub trait Report {
-   /// The outcome, given how many warnings the installer logged.
-   fn outcome(self, logged: u32) -> Outcome;
-}
-
-impl Report for Outcome {
-   fn outcome(self, _logged: u32) -> Outcome {
-      self
-   }
-}
-
-impl Report for Result<(), String> {
-   fn outcome(self, _logged: u32) -> Outcome {
-      self.into()
-   }
-}
-
-// ponytail: counts this thread's warnings, so an installer that warns about a
-// harmless fallback reads as failed and one that fails silently reads as ok.
-// Return an `Outcome` from the installer instead.
-impl Report for () {
-   fn outcome(self, logged: u32) -> Outcome {
-      if logged == 0 {
-         Outcome::Installed
-      } else {
-         Outcome::Failed(format!("{logged} warning(s) while installing, see the log"))
-      }
    }
 }
 
@@ -232,23 +257,23 @@ pub fn skipping() -> Option<String> {
 
 /// Runs a feature patch's installer, unless [`skip_features`] turned them off,
 /// and records what it came to. A panicking installer reads as failed and does
-/// not stop the patches after it.
-pub fn feature<R: Report>(name: &'static str, install: impl FnOnce() -> R) {
+/// not stop the patches after it. Each installer says what it came to, so a
+/// warning about a harmless fallback is not read as a failure.
+pub fn feature<R: Into<Outcome>>(name: &'static str, install: impl FnOnce() -> R) {
    record(name, Kind::Feature, run(name, skipping().as_deref(), install));
 }
 
 /// What `install` came to, or [`Outcome::Skipped`] for `skip` without running
 /// it.
-fn run<R: Report>(name: &str, skip: Option<&str>, install: impl FnOnce() -> R) -> Outcome {
+fn run<R: Into<Outcome>>(name: &str, skip: Option<&str>, install: impl FnOnce() -> R) -> Outcome {
    if let Some(why) = skip {
       return Outcome::Skipped(why.to_owned());
    }
-   let before = phoenix_runtime::console::problems();
    // `AssertUnwindSafe`: a panicking installer is recorded as failed and what
    // it left half set is never read as installed; the statics installers share
    // are `OnceLock`s and mutexes read through `PoisonError::into_inner`.
    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(install)) {
-      Ok(report) => report.outcome(phoenix_runtime::console::problems().wrapping_sub(before)),
+      Ok(outcome) => outcome.into(),
       Err(payload) => {
          let why = format!("panicked: {}", panic_message(payload.as_ref()));
          log::error!("patch health: {name} {why}");
@@ -317,8 +342,73 @@ mod tests {
       Kind,
       Outcome,
       PatchHealth,
+      Tally,
+      hooked,
       run,
    };
+
+   #[test]
+   fn a_tally_reads_partial_hooks_as_degraded_and_none_as_failed() {
+      let mut tally = Tally::default();
+      assert_eq!(tally.note("Home count", Some(1)), Some(1));
+      assert_eq!(tally.note::<usize>("Home badge", None), None);
+      tally.miss("no tallies");
+      assert_eq!(
+         tally.outcome(),
+         Outcome::Degraded("the Home badge is not hooked; no tallies".to_owned())
+      );
+
+      let mut tally = Tally::default();
+      tally.check(false, "header name");
+      tally.miss("no name color");
+      assert_eq!(
+         tally.outcome(),
+         Outcome::Failed("the header name is not hooked; no name color".to_owned())
+      );
+      assert_eq!(
+         Tally::default().outcome(),
+         Outcome::Failed("nothing is hooked".to_owned())
+      );
+
+      let mut tally = Tally::default();
+      tally.check(true, "send");
+      assert_eq!(tally.outcome(), Outcome::Installed);
+   }
+
+   #[test]
+   fn a_missing_hook_names_what_is_off() {
+      assert_eq!(hooked(true, "GIF send"), Outcome::Installed);
+      assert_eq!(
+         hooked(false, "GIF send"),
+         Outcome::Failed("the GIF send is not hooked".to_owned())
+      );
+   }
+
+   #[test]
+   fn a_failed_installer_is_named_even_without_a_warning() {
+      // Installers report what they came to; the warnings they log no longer
+      // decide it, either way.
+      let mut health = PatchHealth::default();
+      health.record(
+         "sticker",
+         Kind::Feature,
+         run("sticker", None, || Outcome::Failed("sticker send moved".to_owned())),
+      );
+      health.record(
+         "spotify",
+         Kind::Feature,
+         run("spotify", None, || Outcome::Degraded("IdleActivity: moved".to_owned())),
+      );
+      health.record("emoji", Kind::Feature, run("emoji", None, || Outcome::Installed));
+      let failures = health.feature_failures();
+      assert_eq!(failures.len(), 1);
+      assert_eq!(failures[0].name, "sticker");
+      assert_eq!(failures[0].error.as_deref(), Some("sticker send moved"));
+      let degraded = health.degraded();
+      assert_eq!(degraded.len(), 1);
+      assert_eq!(degraded[0].name, "spotify");
+      assert!(degraded[0].error.is_none());
+   }
 
    #[test]
    fn sorts_failures_by_kind() {
@@ -379,7 +469,10 @@ mod tests {
    #[test]
    fn a_skipped_installer_does_not_run() {
       let mut ran = false;
-      let outcome = run("badges", Some("safe mode"), || ran = true);
+      let outcome = run("badges", Some("safe mode"), || {
+         ran = true;
+         Outcome::Installed
+      });
       assert!(!ran);
       assert_eq!(outcome, Outcome::Skipped("safe mode".to_owned()));
       let mut health = PatchHealth::default();

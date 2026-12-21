@@ -32,12 +32,12 @@ static ORIG_JOINS: [OnceLock<JoinFn>; MAX_SLOTS] = [const { OnceLock::new() }; M
 
 /// Hooks the join functions from [`crate::prepare`], before Discord's threads
 /// run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::get("voice_join::voice_join", || voice_join::voice_join(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("voice join: {err}");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    if found.channel_arg >= ARGS || found.joins.len() > MAX_SLOTS {
@@ -46,7 +46,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.joins.len(),
          found.channel_arg
       );
-      return;
+      return crate::health::Outcome::Failed(format!(
+         "{} joins with the channel at argument {} do not fit the detours",
+         found.joins.len(),
+         found.channel_arg
+      ));
    }
    CHANNEL_ARG.store(found.channel_arg, Ordering::Relaxed);
 
@@ -66,10 +70,14 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "voice join: hooked {hooked}/{} joins, leaving it off",
          found.joins.len()
       );
-      return;
+      return crate::health::Outcome::Failed(format!(
+         "hooked {hooked}/{} joins, leaving it off",
+         found.joins.len()
+      ));
    }
    READY.store(true, Ordering::Release);
    log::info!("voice join: hooked {hooked} joins");
+   crate::health::Outcome::Installed
 }
 
 pub fn ready() -> bool {

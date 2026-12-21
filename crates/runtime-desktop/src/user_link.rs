@@ -17,14 +17,18 @@ static PATCH: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the patch in.
 static HOLDERS: Mutex<usize> = Mutex::new(0);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("user_link::open_unloaded_users", || {
       user_link::open_unloaded_users(ix)
    }) {
       Ok(patch) => {
          let _ = PATCH.set(patch);
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("unloaded users: {err}, their mentions stay unclickable"),
+      Err(err) => {
+         log::warn!("unloaded users: {err}, their mentions stay unclickable");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

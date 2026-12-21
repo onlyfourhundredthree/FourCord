@@ -21,7 +21,7 @@ static HOOKED: AtomicBool = AtomicBool::new(false);
 
 /// Hooks the sound player from [`crate::prepare`], before Discord's threads
 /// run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("sounds::play", || phoenix_sigs::locate::sounds::play(ix)) {
       Ok(play) => {
          // SAFETY: runs before Discord's threads, and the shim keeps the
@@ -33,8 +33,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             HOOKED.store(true, Ordering::Release);
             log::info!("sound volume: hooked @ {play:#x}");
          }
+         crate::health::hooked(ready(), "sound player")
       },
-      Err(err) => log::warn!("sound volume: {err}, sounds keep their volume"),
+      Err(err) => {
+         log::warn!("sound volume: {err}, sounds keep their volume");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 

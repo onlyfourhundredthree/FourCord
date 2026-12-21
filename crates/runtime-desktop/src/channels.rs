@@ -30,6 +30,10 @@ use crate::redraw::{self, Target};
 use crate::{
    accessories::Side,
    gpui,
+   health::{
+      Outcome,
+      Tally,
+   },
    members::{
       CHANNELS,
       MIN_SNOWFLAKE,
@@ -112,10 +116,10 @@ pub fn redraw_soon() {
 }
 
 /// Locates the channel row and hooks its label call, from `DllMain`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    if !gpui::supports_accessories() {
       log::warn!("desktop channels: GPUI text/push primitives unavailable, skipping");
-      return;
+      return Outcome::Failed("GPUI text/push primitives unavailable".to_owned());
    }
    // Without it, decorations show their text instead of icons.
    gpui::locate_svg(ix);
@@ -123,20 +127,22 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(row) => row,
       Err(err) => {
          log::warn!("desktop channels: {err}, skipping");
-         return;
+         return Outcome::Failed(err);
       },
    };
    CHANNEL_SLOT.store(row.channel, Ordering::Release);
    LABEL_SLOT.store(row.label, Ordering::Release);
+   let mut tally = Tally::default();
    if let Some(args) = row.args {
       let _ = ARGS.set(args);
    } else {
       log::warn!("desktop channels: no window in the row, animated icons stay still");
+      tally.miss("no window in the row, animated icons stay still");
    }
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
-      arm64::hook(image, &row);
-      return;
+      tally.check(arm64::hook(image, &row), "label setter");
+      return tally.outcome();
    }
    let Some(target) = image
       .read(row.site, 6)
@@ -144,7 +150,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       .map(|(_, callee)| callee)
    else {
       log::warn!("desktop channels: no call at {:#x}, skipping", row.site);
-      return;
+      return Outcome::Failed(format!("no call at {:#x}", row.site));
    };
    // SAFETY: `target` is the call's own label setter, stored before the call
    // can reach the detour.
@@ -155,23 +161,31 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // not read.
    match unsafe { image.hook_call(row.site, &frame, label_detour as *const () as usize) } {
       Ok(_) => log::info!("desktop channels: hooked the channel name @ {:#x}", row.site),
-      Err(err) => log::warn!("desktop channels: channel name hook failed: {err}"),
+      Err(err) => {
+         log::warn!("desktop channels: channel name hook failed: {err}");
+         return Outcome::Failed(format!("channel name hook failed: {err}"));
+      },
    }
+   tally.check(true, "channel name");
    match row.start {
-      Some(start) => hook_start(image, start),
+      Some(start) => {
+         tally.check(hook_start(image, start), "start slot");
+      },
       // The start slot locator reads only Win64 setters.
       None if matches!(phoenix_hook::x86::Abi::of(image), phoenix_hook::x86::Abi::SysV) => {
          log::info!("desktop channels: leading decorations draw before the name on System V");
       },
       None => {
          log::warn!("desktop channels: no start slot, leading decorations draw before the name");
+         tally.miss("no start slot, leading decorations draw before the name");
       },
    }
+   tally.outcome()
 }
 
 /// Hooks the row's start slot call, after the label's, where leading
-/// decorations wrap the channel's type icon.
-fn hook_start(image: &Image<'static>, start: channel::StartSlot) {
+/// decorations wrap the channel's type icon. Whether it went in.
+fn hook_start(image: &Image<'static>, start: channel::StartSlot) -> bool {
    START_SLOT.store(start.slot, Ordering::Release);
    // SAFETY: runs from `prepare` before Discord's threads; the setter takes
    // the label setter's arguments and the island adds nothing.
@@ -181,8 +195,12 @@ fn hook_start(image: &Image<'static>, start: channel::StartSlot) {
          // can reach the detour.
          let _ = ORIG_START.set(unsafe { std::mem::transmute::<usize, LabelFn>(orig) });
          log::info!("desktop channels: hooked the start slot @ {:#x}", start.site);
+         true
       },
-      Err(err) => log::warn!("desktop channels: start slot hook failed: {err}"),
+      Err(err) => {
+         log::warn!("desktop channels: start slot hook failed: {err}");
+         false
+      },
    }
 }
 
@@ -388,7 +406,7 @@ mod arm64 {
    static NAME_SLOT: AtomicUsize = AtomicUsize::new(0);
 
    /// Hooks the label setter's entry, acting only on the row's call.
-   pub fn hook(image: &Image<'static>, row: &ChannelRow) {
+   pub fn hook(image: &Image<'static>, row: &ChannelRow) -> bool {
       ROW_RETURN.store(row.site + 4, Ordering::Release);
       NAME_SLOT.store(row.name, Ordering::Release);
       let detour = setter_detour as *const () as usize;
@@ -405,8 +423,12 @@ mod arm64 {
                row.setter,
                row.site
             );
+            true
          },
-         Err(err) => log::warn!("desktop channels: label setter hook failed: {err}"),
+         Err(err) => {
+            log::warn!("desktop channels: label setter hook failed: {err}");
+            false
+         },
       }
    }
 

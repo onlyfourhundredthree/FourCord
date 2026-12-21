@@ -30,12 +30,16 @@ static HIDERS: Mutex<usize> = Mutex::new(0);
 
 /// Finds the gift button's branch from [`crate::prepare`], while the locator
 /// indexes are built.
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    match crate::located::get("composer::composer_gift", || composer_gift(ix)) {
       Ok(patch) => {
          let _ = GIFT.set(patch);
+         crate::health::Outcome::Installed
       },
-      Err(err) => log::warn!("composer gift: {err}, the gift button stays"),
+      Err(err) => {
+         log::warn!("composer gift: {err}, the gift button stays");
+         crate::health::Outcome::Failed(err)
+      },
    }
 }
 
@@ -174,6 +178,10 @@ pub mod buttons {
          style_div,
          svg_any,
          write_any,
+      },
+      health::{
+         Outcome,
+         Tally,
       },
       js,
       modal,
@@ -415,14 +423,14 @@ pub mod buttons {
    }
 
    /// Hooks the chat bar's button row from [`crate::prepare`].
-   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
       let func = match crate::located::get("composer::composer_buttons", || {
          composer::composer_buttons(ix)
       }) {
          Ok(func) => func,
          Err(err) => {
             log::warn!("composer buttons: {err}, plugin buttons stay off");
-            return;
+            return Outcome::Failed(err);
          },
       };
       // SAFETY: runs from `prepare` before Discord's threads, and `detour` has
@@ -436,24 +444,44 @@ pub mod buttons {
             "composer buttons: hook failed",
          )
       }) else {
-         return;
+         return crate::health::hooked(false, "button row render");
       };
       let _ = ORIG.set(orig);
       log::info!("composer buttons: hooked the button row @ {func:#x}");
+      let mut tally = Tally::default();
+      tally.check(true, "button row render");
       let emoji =
          crate::located::get("composer::composer_emoji", || composer::composer_emoji(ix, func));
       match emoji {
-         Ok(Some(emoji)) => install_emoji(image, emoji),
+         Ok(Some(emoji)) => {
+            install_emoji(image, emoji);
+            tally.check(ORIG_EMOJI.get().is_some(), "emoji button render");
+         },
          Ok(None) => {},
-         Err(err) => log::warn!("composer buttons: {err}, plugin buttons stay off"),
+         Err(err) => {
+            log::warn!("composer buttons: {err}, plugin buttons stay off");
+            tally.miss(err);
+         },
       }
       install_ids(image);
+      tally.check(ids_hooked(), "Div::id");
       install_account(image, ix);
+      if !ACCOUNT_DIV_ID.load(Ordering::Acquire) && !ACCOUNT_NODE_HOOKED.load(Ordering::Acquire) {
+         tally.miss("account row buttons are off");
+      }
       #[cfg(any(x86_desktop, arm64_desktop))]
       if ids_hooked() {
-         super::input::install(image, ix);
+         if let Err(err) = super::input::install(image, ix) {
+            tally.miss(err);
+         } else if !super::watch::readable() {
+            tally.miss("plugins cannot read the message box");
+         }
       }
       install_tooltips(ix);
+      if CLICKABLE.get().is_none() {
+         tally.miss("buttons have no tooltips");
+      }
+      tally.outcome()
    }
 
    type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;

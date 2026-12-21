@@ -133,7 +133,10 @@ static QUEUE: OnceLock<Mutex<Queue>> = OnceLock::new();
 static APP: OnceLock<App> = OnceLock::new();
 static WAKE: OnceLock<transport::Wake> = OnceLock::new();
 
-pub fn install(image: &phoenix_hook::image::Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(
+   image: &phoenix_hook::image::Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> crate::health::Outcome {
    #[cfg(not(target_os = "linux"))]
    let _ = image;
    let found = crate::located::VIEW_NOTIFY
@@ -143,7 +146,7 @@ pub fn install(image: &phoenix_hook::image::Image<'static>, ix: &crate::located:
       Ok(found) => found,
       Err(err) => {
          log::warn!("targeted GPUI redraw: {err}");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: the locators check the native argument setup for the notification,
@@ -160,7 +163,10 @@ pub fn install(image: &phoenix_hook::image::Image<'static>, ix: &crate::located:
    };
    let _ = LAYOUT.set(layout);
    #[cfg(target_os = "linux")]
-   transport::install(image, ix);
+   if let Err(why) = transport::install(image, ix) {
+      return crate::health::Outcome::Degraded(format!("no calloop wake: {why}"));
+   }
+   crate::health::Outcome::Installed
 }
 
 pub fn available() -> bool {
@@ -779,12 +785,16 @@ mod transport {
    static ORIGINAL: OnceLock<Dispatch> = OnceLock::new();
    static OFFSETS: OnceLock<LinuxEventLoop> = OnceLock::new();
 
-   pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   /// Hooks calloop's dispatch for the redraw wake, or why not.
+   pub(super) fn install(
+      image: &Image<'static>,
+      ix: &crate::located::LazyIndex<'_>,
+   ) -> Result<(), String> {
       let offsets = match crate::located::LINUX_EVENT_LOOP.get(ix) {
          Ok(found) => found,
          Err(err) => {
             log::warn!("targeted GPUI redraw: {err}");
-            return;
+            return Err(err);
          },
       };
       let _ = OFFSETS.set(offsets);
@@ -799,6 +809,11 @@ mod transport {
          )
       } {
          let _ = ORIGINAL.set(original);
+      }
+      if ORIGINAL.get().is_some() {
+         Ok(())
+      } else {
+         Err("the calloop dispatch is not hooked".to_owned())
       }
    }
 

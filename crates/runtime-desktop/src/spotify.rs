@@ -28,7 +28,7 @@ impl Tweak {
 static PATCHES: [OnceLock<CodePatch>; 2] = [OnceLock::new(), OnceLock::new()];
 static HOLDERS_PER_TWEAK: Mutex<[usize; 2]> = Mutex::new([0; 2]);
 
-pub fn install(ix: &crate::located::LazyIndex<'_>) {
+pub fn install(ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = [
       (
          Tweak::NoAutoPause,
@@ -39,14 +39,20 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
          crate::located::get("spotify::idle_activity", || spotify::idle_activity(ix)),
       ),
    ];
+   let mut tally = crate::health::Tally::default();
    for (tweak, patch) in found {
       match patch {
          Ok(patch) => {
             let _ = PATCHES[tweak.index()].set(patch);
+            tally.check(true, "Spotify patch");
          },
-         Err(err) => log::warn!("spotify {tweak:?}: {err}, left as Discord ships it"),
+         Err(err) => {
+            log::warn!("spotify {tweak:?}: {err}, left as Discord ships it");
+            tally.miss(format!("{tweak:?}: {err}"));
+         },
       }
    }
+   tally.outcome()
 }
 
 pub fn ready(tweak: Tweak) -> bool {

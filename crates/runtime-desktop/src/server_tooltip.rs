@@ -103,10 +103,10 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// Bumped whenever the cache is dropped, so rows rendered before are not kept.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Hooks the tooltip's render, before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    if !gpui::supports_accessories() {
       log::warn!("server tooltip: GPUI text/push primitives unavailable, skipping");
-      return;
+      return crate::health::Outcome::Failed("GPUI text/push primitives unavailable".to_owned());
    }
    // Without it, plugins' icons show as their text.
    gpui::locate_svg(ix);
@@ -114,7 +114,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("server tooltip: {err}");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    GUILD_FIELD.store(found.guild, Ordering::Release);
@@ -135,6 +135,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.guild
       );
    }
+   crate::health::hooked(ORIGINAL.get().is_some(), "server tooltip render")
 }
 
 /// Whether a JS or wasm plugin adds rows.

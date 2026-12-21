@@ -25,12 +25,12 @@ static DROP_EVENT: OnceLock<DropEvent> = OnceLock::new();
 static KEY_DOWN: OnceLock<KeyDown> = OnceLock::new();
 static AFTER: AtomicPtr<[u8; 1]> = AtomicPtr::new(ptr::null_mut());
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found = match crate::located::KEYSTROKE_DISPATCH.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gpui shortcuts: {err}");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    let _ = KEY_DOWN.set(found.key_down);
@@ -48,6 +48,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = ORIGINAL.set(original);
       log::info!("gpui shortcuts: installed translated dispatch");
    }
+   crate::health::hooked(ready(), "keystroke dispatch")
 }
 
 pub fn ready() -> bool {

@@ -24,13 +24,13 @@ static INSTANT: OnceLock<InstantFn> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
 static ON: AtomicBool = AtomicBool::new(false);
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    let found =
       match crate::located::get("message_fade::message_fade", || message_fade::message_fade(ix)) {
          Ok(found) => found,
          Err(err) => {
             log::warn!("message fade: {err}");
-            return;
+            return crate::health::Outcome::Failed(err);
          },
       };
    let detour = instant_detour as *const () as usize;
@@ -38,7 +38,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let Some(orig) = (unsafe {
       crate::hook_call::<InstantFn>(image, found.arrival, detour, "message fade arrival")
    }) else {
-      return;
+      return crate::health::hooked(false, "message arrival fade");
    };
    let _ = INSTANT.set(orig);
    // SAFETY: runs before Discord's threads; same check ABI at the deletion site.
@@ -54,6 +54,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.deletion
       );
    }
+   // Off unless both fades are hooked.
+   crate::health::hooked(ready(), "message deletion fade")
 }
 
 pub fn ready() -> bool {

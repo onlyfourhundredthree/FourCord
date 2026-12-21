@@ -91,9 +91,9 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// Hooks Discord's asset loader during [`crate::prepare`], once
 /// [`gpui::locate_svg`] found the `Svg` builders.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome {
    if !gpui::svg_ready() {
-      return;
+      return crate::health::Outcome::Failed("the GPUI Svg builders are not located".to_owned());
    }
    gpui::locate_img(ix);
    let found = crate::located::get("svg::asset_load", || asset_load(ix));
@@ -101,7 +101,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(load) => load,
       Err(err) => {
          log::warn!("desktop icons: {err}, icons fall back to text");
-         return;
+         return crate::health::Outcome::Failed(err);
       },
    };
    // SAFETY: runs from `prepare` before Discord threads execute; `load_detour`
@@ -118,6 +118,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = ORIG_LOAD.set(orig);
       log::info!("desktop icons: hooked the asset loader @ {load:#x}");
    }
+   crate::health::hooked(ORIG_LOAD.get().is_some(), "asset loader")
 }
 
 unsafe extern "C" fn load_detour(sret: *mut Loaded, path: *const u8, len: usize) -> *mut Loaded {

@@ -48,11 +48,14 @@ use phoenix_sigs::locate::favorite_media::{
    VideoContext,
 };
 
-use crate::gpui::{
-   self,
-   RawAnyElement,
-   RcFnVtbl,
-   Scratch,
+use crate::{
+   gpui::{
+      self,
+      RawAnyElement,
+      RcFnVtbl,
+      Scratch,
+   },
+   health::Outcome,
 };
 
 type BuildFn = unsafe extern "C" fn(*mut u8, usize, usize, usize, usize) -> *mut u8;
@@ -174,12 +177,12 @@ thread_local! {
    static RENDERING_VIDEO: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::FAVORITE_MEDIA.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("favorite media: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let _ = FOUND.set(found);
@@ -290,9 +293,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    } {
       let _ = ACCESSORY.set(orig);
    }
-   if ready() {
-      log::info!("favorite media: native star hooks installed");
+   if !ready() {
+      return Outcome::Failed("not every native star hook is in, see the log".to_owned());
    }
+   log::info!("favorite media: native star hooks installed");
+   let mut missing = Vec::new();
+   if FINISH.get().is_none() || VIDEO_RENDER.get().is_none() {
+      missing.push("inline players get no star".to_owned());
+   }
+   if COVER.get().is_none() {
+      missing.push("posters get no star".to_owned());
+   }
+   Outcome::degraded_by(&missing)
 }
 
 fn install_video(image: &Image<'static>, found: &FavoriteMedia) {

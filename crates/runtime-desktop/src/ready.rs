@@ -25,6 +25,11 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::gateway;
 use phoenix_sigs::locate::ready;
 
+use crate::health::{
+   Outcome,
+   Tally,
+};
+
 /// The session's READY handler, a future's poll `fn(out, self, cx) -> out`.
 type HandlerFn = unsafe extern "C" fn(*mut u8, usize, usize, usize) -> *mut u8;
 /// `serde_json::from_slice::<ReadySupplemental>`, `fn(out, ptr, len) -> out`.
@@ -89,8 +94,13 @@ struct Rewrite {
 /// Hooks the session's READY handler and the frame text accessor it reads
 /// READY through from [`crate::prepare`], once the registry is read and before
 /// Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   install_supplemental(image, ix);
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
+   let mut tally = Tally::default();
+   if let Err(err) = install_supplemental(image, ix) {
+      tally.miss(format!("READY_SUPPLEMENTAL: {err}"));
+   } else {
+      tally.check(true, "READY_SUPPLEMENTAL parse");
+   }
    let found = crate::located::get("ready::ready_source", || {
       let handler = gateway::original_handler("READY").ok_or("no READY handler")?;
       let parse = ready::ready_parse(ix, handler)?;
@@ -100,32 +110,35 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       Ok(source) => source,
       Err(err) => {
          log::warn!("ready: {err}, READY hooks stay off");
-         return;
+         tally.miss(format!("{err}, READY hooks stay off"));
+         return tally.outcome();
       },
    };
    // SAFETY: runs before Discord's threads, and the detour has the accessor's
    // Rust ABI.
-   let Some(original) = (unsafe {
+   let hooked = unsafe {
       crate::hook::<SourceFn>(
          image,
          source.text,
          source_text as *const () as usize,
          "ready",
       )
-   }) else {
-      return;
+   };
+   let Some(original) = tally.note("READY frame text", hooked) else {
+      return tally.outcome();
    };
    let _ = SOURCE.set(original);
    // SAFETY: as above, for the handler's ABI with its return slot first, and
    // the detour passes on every argument register the poll may read.
-   if let Some(original) = unsafe {
+   let hooked = unsafe {
       crate::hook_sret::<HandlerFn>(
          image,
          source.handler,
          handler_ready as *const () as usize,
          "ready",
       )
-   } {
+   };
+   if let Some(original) = tally.note("READY handler", hooked) {
       let _ = HANDLER.set(original);
       log::info!(
          "ready: hooked the handler @ {:#x} and the frame text @ {:#x}",
@@ -133,6 +146,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          source.text
       );
    }
+   tally.outcome()
 }
 
 /// The JSON standing in for the frame text at `ptr`, if it was rewritten.
@@ -210,7 +224,11 @@ unsafe fn source_text(frame: *const u8) -> (*const u8, usize) {
 
 /// Hooks `READY_SUPPLEMENTAL`'s parse, which the session runs on the gateway
 /// frame past the registry, for the friend presences in it.
-fn install_supplemental(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+/// Hooks READY_SUPPLEMENTAL's parse, or why friend presences stay unknown.
+fn install_supplemental(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+) -> Result<(), String> {
    let found = crate::located::get("ready::supplemental_text", || {
       let handler =
          gateway::original_handler("READY_SUPPLEMENTAL").ok_or("no READY_SUPPLEMENTAL handler")?;
@@ -220,7 +238,7 @@ fn install_supplemental(image: &Image<'static>, ix: &crate::located::LazyIndex<'
       Ok(parse) => parse,
       Err(err) => {
          log::warn!("ready: {err}, friend presences stay unknown");
-         return;
+         return Err(err);
       },
    };
    // SAFETY: runs before Discord's threads, and the detour has the parse's ABI
@@ -235,6 +253,11 @@ fn install_supplemental(image: &Image<'static>, ix: &crate::located::LazyIndex<'
    } {
       let _ = SUPPLEMENTAL.set(original);
       log::info!("ready: hooked READY_SUPPLEMENTAL's parse @ {parse:#x}");
+   }
+   if SUPPLEMENTAL.get().is_some() {
+      Ok(())
+   } else {
+      Err("the parse is not hooked".to_owned())
    }
 }
 

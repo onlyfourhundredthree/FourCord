@@ -24,9 +24,12 @@ use phoenix_runtime::{
 };
 use phoenix_sigs::locate::autocomplete::Autocomplete;
 
-use crate::discord::{
-   HostAllocFn,
-   HostDeallocFn,
+use crate::{
+   discord::{
+      HostAllocFn,
+      HostDeallocFn,
+   },
+   health::Outcome,
 };
 
 /// Some arguments are narrow integers with unspecified high bits. Forward their
@@ -105,16 +108,16 @@ static ROWS: RwLock<Vec<Registration>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Locates and hooks the autocomplete state builder.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    // arm64 returns the state through `x8`, which this detour doesn't take.
    if !crate::X86_CODE {
-      return;
+      return Outcome::Skipped("not supported on arm64".to_owned());
    }
    let found = match crate::located::AUTOCOMPLETE.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("autocomplete: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    let target = found.build;
@@ -130,11 +133,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "autocomplete: hook failed",
          )
       }) else {
-         return;
+         return crate::health::hooked(false, "autocomplete state builder");
       };
       let _ = WIDE_BUILD.set(orig);
       log::info!("autocomplete: hooked {target:#x}");
-      return;
+      return Outcome::Installed;
    }
    // SAFETY: the x64 locator verifies the first argument is the return slot and
    // exactly twelve integer words include it. The native C ABI forwards the
@@ -148,10 +151,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "autocomplete: hook failed",
       )
    }) else {
-      return;
+      return crate::health::hooked(false, "autocomplete state builder");
    };
    let _ = BUILD.set(orig);
    log::info!("autocomplete: hooked {target:#x}");
+   Outcome::Installed
 }
 
 pub fn added(completions: WasmCompletions) -> Result<(), UiRefusal> {

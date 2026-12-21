@@ -6,12 +6,15 @@ use std::sync::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::mana_theme::SceneDraw;
 
-use crate::gpui_theme::geometry::{
-   QUAD_SIZE,
-   read4,
-   repair_quad_partitions,
-   scaled_radii,
-   write4,
+use crate::{
+   gpui_theme::geometry::{
+      QUAD_SIZE,
+      read4,
+      repair_quad_partitions,
+      scaled_radii,
+      write4,
+   },
+   health::Outcome,
 };
 
 static SCENE: OnceLock<SceneDraw> = OnceLock::new();
@@ -326,12 +329,12 @@ mod abi {
 }
 
 #[cfg(any(x86_desktop, arm64_desktop))]
-pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let found = match crate::located::SCENE_DRAW.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop themes: radius hook disabled: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // Publish `SCENE` before activating the hook.
@@ -347,7 +350,10 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
             found.quads
          );
       },
-      Err(err) => log::warn!("desktop themes: hooking renderer draw: {err}"),
+      Err(err) => {
+         log::warn!("desktop themes: hooking renderer draw: {err}");
+         return Outcome::Failed(format!("hooking renderer draw: {err}"));
+      },
    }
    #[cfg(windows)]
    if found.entry != found.draw {
@@ -361,13 +367,19 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
                found.entry
             );
          },
-         Err(err) => log::warn!("desktop themes: hooking renderer draw entry: {err}"),
+         Err(err) => {
+            log::warn!("desktop themes: hooking renderer draw entry: {err}");
+            return Outcome::Degraded(format!("hooking renderer draw entry: {err}"));
+         },
       }
    }
+   Outcome::Installed
 }
 
 #[cfg(not(any(x86_desktop, arm64_desktop)))]
-pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) -> Outcome {
+   Outcome::Skipped("not supported on this platform".to_owned())
+}
 
 #[cfg(test)]
 mod tests {

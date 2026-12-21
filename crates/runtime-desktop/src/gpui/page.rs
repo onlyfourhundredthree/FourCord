@@ -129,10 +129,19 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    // What is wrong or waiting. A healthy, current build shows no chips.
    let mut chips = b.h_row(8.0, false);
    let mut shown = false;
-   let failed = crate::health::snapshot().feature_failures().len();
+   let health = crate::health::snapshot();
+   let failed = health.feature_failures().len();
    if failed > 0 {
       let label = phoenix_runtime::i18n::tf("Bu Discord sürümünde {} yama devre dışı", &[&failed]);
       if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
+         chips = b.push_div(chips, chip);
+         shown = true;
+      }
+   }
+   let degraded = health.degraded().len();
+   if degraded > 0 {
+      let label = phoenix_runtime::i18n::tf("{} yama kısmen çalışıyor", &[&degraded]);
+      if let Some(chip) = b.chip(&label, b.theme.accent, 0.16) {
          chips = b.push_div(chips, chip);
          shown = true;
       }

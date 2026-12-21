@@ -27,6 +27,7 @@ use phoenix_sigs::locate;
 
 use crate::{
    gpui,
+   health::Outcome,
    image_quality,
 };
 
@@ -60,14 +61,14 @@ pub fn hooked() -> bool {
 
 /// Locates and inline-hooks `libdiscord_media::fetch` during
 /// [`crate::prepare`].
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let func = match crate::located::get("locate::media_fetch", || {
       locate::media_fetch(ix).map(|func| func.start)
    }) {
       Ok(func) => func,
       Err(err) => {
          log::warn!("desktop badges: {err}, custom badge icons disabled");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // SAFETY: runs from `prepare` before Discord threads execute;
@@ -78,7 +79,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          Ok(trampoline) => trampoline,
          Err(err) => {
             log::warn!("desktop badges: media_fetch hook failed: {err}");
-            return;
+            return Outcome::Failed(format!("media_fetch hook failed: {err}"));
          },
       };
    // SAFETY: `trampoline` replays the 15-byte prologue and jumps to `func +
@@ -87,6 +88,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let _ = ORIG_MEDIA_FETCH.set(orig);
    phoenix_runtime::plugin_badges::set_ready();
    log::info!("desktop badges: hooked libdiscord_media::fetch @ {func:#x}");
+   Outcome::Installed
 }
 
 fn decode_hex_url(hex: &str) -> Option<String> {

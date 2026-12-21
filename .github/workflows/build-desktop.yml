@@ -11,6 +11,11 @@ on:
       - "official-plugins/**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Build a prerelease (-pre.<run>) and publish only to dist prerelease/ and the `prerelease` GitHub release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -36,11 +41,20 @@ jobs:
       - name: Run unit tests
         run: cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop
 
+      # The workspace warns on clippy pedantic+nursery and has many old
+      # warnings, so `-D warnings` would fail; deny only the groups that flag
+      # real bugs. Explicit CLI levels override the workspace's warn levels.
+      - name: Clippy (correctness, suspicious)
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -D clippy::suspicious
+
       - name: Build Windows release binaries
         # Symbols are CI-only so local release builds stay unchanged: the profile's
         # `strip = true` makes rustc pass /DEBUG:NONE (no PDB), so override it here.
         # /MAP (no path) writes <image>.map next to each linked image.
+        # A prerelease dispatch bakes `-pre.<run>` into the version (see
+        # crates/runtime/build.rs); empty leaves the stable version.
         env:
+          SUNBIRD_PRERELEASE: ${{ inputs.prerelease && github.run_number || '' }}
           RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/MAP"
           CARGO_PROFILE_RELEASE_STRIP: "false"
           CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
@@ -87,6 +101,11 @@ jobs:
     needs: [build-windows]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    # Stable and prerelease publishes both force-push `dist`; run them one at a
+    # time so neither overwrites the other's half-built tree.
+    concurrency:
+      group: publish-dist
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -109,23 +128,29 @@ jobs:
           fi
 
       - name: Build dist branch payload
+        env:
+          PRERELEASE: ${{ inputs.prerelease && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          previous=()
+          extra=()
           if [ -d previous-dist ]; then
-            previous=(--previous previous-dist)
+            extra+=(--previous previous-dist)
+          fi
+          if [ "$PRERELEASE" = true ]; then
+            extra+=(--prerelease)
           fi
           python3 scripts/publish-dist.py \
             --dll artifacts/win/FourCord.dll \
             --exe artifacts/win/FourCord.exe \
             --out dist-branch \
-            "${previous[@]}"
+            "${extra[@]}"
 
       # The release goes first: launchers that predate the dist copy of the
       # exe download it from the release and verify it against the CRC-32 in
       # dist's version.json, so dist must never list a launcher the release
       # doesn't hold yet. A failed release leaves dist on the last build.
       - name: Publish GitHub Release
+        if: ${{ !inputs.prerelease }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -150,6 +175,34 @@ jobs:
               --target "${{ github.sha }}" \
               --title "4Cord Latest" \
               --notes "Automated Windows desktop build from \`${{ github.sha }}\`."
+          fi
+
+      # Never `latest`: a separate, always-prerelease release under its own tag.
+      - name: Publish GitHub prerelease
+        if: ${{ inputs.prerelease }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp artifacts/win/FourCord.exe release-assets/FourCord.exe
+          cp artifacts/win/FourCord.dll release-assets/FourCord.dll
+          cp artifacts/win/sigscan.exe release-assets/sigscan.exe
+          (cd artifacts/win && zip -9 "../../release-assets/FourCord-windows-x86_64.zip" FourCord.exe FourCord.dll sigscan.exe)
+          notes="Automated Windows prerelease build (run ${{ github.run_number }}) from \`${{ github.sha }}\`."
+          if gh release view prerelease >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -fa prerelease -m "Latest 4Cord prerelease build" "${{ github.sha }}"
+            git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" refs/tags/prerelease
+            gh release edit prerelease --prerelease --latest=false --title "4Cord Prerelease" --notes "$notes"
+            gh release upload prerelease release-assets/* --clobber
+          else
+            gh release create prerelease release-assets/* \
+              --prerelease --latest=false \
+              --target "${{ github.sha }}" \
+              --title "4Cord Prerelease" \
+              --notes "$notes"
           fi
 
       - name: Push dist branch

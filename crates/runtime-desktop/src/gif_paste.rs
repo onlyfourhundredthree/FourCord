@@ -12,6 +12,8 @@ use std::sync::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::gif_picker;
 
+use crate::health::Outcome;
+
 /// `<ChatPaneView as PanePickers>::chat_send_gif_link(&mut self, _, link:
 /// String, ...)`, the link passed by pointer and dropped by the send. Eight
 /// words cover its arguments on every desktop.
@@ -33,12 +35,12 @@ static ON: AtomicBool = AtomicBool::new(false);
 static SEND: OnceLock<SendFn> = OnceLock::new();
 
 /// Hooks the send from [`crate::prepare`], before Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
    let func = match crate::located::get("gif_picker::gif_send", || gif_picker::gif_send(ix)) {
       Ok(func) => func,
       Err(err) => {
          log::warn!("gif paste: {err}");
-         return;
+         return Outcome::Failed(err);
       },
    };
    // SAFETY: runs before Discord's threads, and the detour takes and passes on
@@ -49,6 +51,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = SEND.set(original);
       log::info!("gif paste: hooked the send @ {func:#x}");
    }
+   crate::health::hooked(SEND.get().is_some(), "GIF send")
 }
 
 pub fn ready() -> bool {

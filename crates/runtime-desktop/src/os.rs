@@ -7,8 +7,8 @@ use phoenix_hook::image::Image;
 /// [`Os`].
 pub trait DesktopOs {
    /// Hooks what [`Self::force_redraw`] needs, from `prepare` before
-   /// Discord's own code runs.
-   fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>);
+   /// Discord's own code runs, and says what that came to.
+   fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> crate::health::Outcome;
 
    /// Makes every visible GPUI window in this process render a frame soon,
    /// from any thread. `validation_offset` is where GPUI's Windows window
@@ -132,7 +132,12 @@ mod windows {
          phoenix_runtime::TapModifiers { ctrl, shift }
       }
 
-      fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+      fn install(
+         _image: &Image<'static>,
+         _ix: &crate::located::LazyIndex<'_>,
+      ) -> crate::health::Outcome {
+         crate::health::Outcome::Skipped("nothing to hook on Windows".to_owned())
+      }
 
       fn force_redraw(validation_offset: usize) {
          let target = (std::process::id(), validation_offset);
@@ -745,7 +750,12 @@ mod linux {
          crate::shortcuts::linux::tap_modifiers()
       }
 
-      fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      fn install(
+         image: &Image<'static>,
+         ix: &crate::located::LazyIndex<'_>,
+      ) -> crate::health::Outcome {
+         // ponytail: the video and display helpers below report only to the
+         // log; the outcome is the Wayland frame hook's.
          skip_va_scaler(image, ix);
          allow_avdec_h264(image, ix);
          offer_system_frames();
@@ -757,7 +767,7 @@ mod linux {
             Ok(found) => found,
             Err(err) => {
                log::warn!("desktop redraw: {err}, plugin UI waits for the next frame");
-               return;
+               return crate::health::Outcome::Failed(err);
             },
          };
          // SAFETY: from `prepare`, before Discord's threads run; the detour
@@ -767,7 +777,7 @@ mod linux {
                Ok(trampoline) => trampoline,
                Err(err) => {
                   log::warn!("desktop redraw: {err}");
-                  return;
+                  return crate::health::Outcome::Failed(err.to_string());
                },
             };
          // SAFETY: both are functions of these signatures, located by sigs.
@@ -779,6 +789,7 @@ mod linux {
             }
          });
          log::info!("desktop redraw: hooked Wayland frame @ {:#x}", found.frame);
+         crate::health::Outcome::Installed
       }
 
       fn force_redraw(_validation_offset: usize) {
@@ -896,13 +907,19 @@ mod macos {
       /// Points Discord's relaunch after an update at the launcher in
       /// `$FOURCORD`, set by the copy's Info.plist, since the updated bundle is
       /// signed by Discord again and ignores the loader.
-      fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      fn install(
+         image: &Image<'static>,
+         ix: &crate::located::LazyIndex<'_>,
+      ) -> crate::health::Outcome {
          match crate::located::get("macos::relaunch", || {
             phoenix_sigs::locate::macos::relaunch(ix)
          }) {
             Ok(Relaunch::Script(at)) => rewrite_relaunch_script(image, at),
             Ok(Relaunch::Helper(_)) => redirect_relaunch_helper(image),
-            Err(err) => log::warn!("relaunch: {err}, an update restarts without FourCord"),
+            Err(err) => {
+               log::warn!("relaunch: {err}, an update restarts without FourCord");
+               crate::health::Outcome::Failed(err)
+            },
          }
       }
 
@@ -971,7 +988,7 @@ mod macos {
       }
    }
 
-   fn rewrite_relaunch_script(image: &Image<'static>, at: usize) {
+   fn rewrite_relaunch_script(image: &Image<'static>, at: usize) -> crate::health::Outcome {
       const SCRIPT: &[u8] =
          br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${FOURCORD:-$1}";rm -rf "$2""#;
 
@@ -980,17 +997,23 @@ mod macos {
       // SAFETY: a string no thread reads while the loader's constructor
       // runs, replaced by one of the same length.
       match unsafe { image.write_code(at, &script) } {
-         Ok(()) => log::info!("relaunch: Discord's updater restarts through FourCord"),
-         Err(err) => log::warn!("relaunch: {err}"),
+         Ok(()) => {
+            log::info!("relaunch: Discord's updater restarts through FourCord");
+            crate::health::Outcome::Installed
+         },
+         Err(err) => {
+            log::warn!("relaunch: {err}");
+            crate::health::Outcome::Failed(format!("relaunch: {err}"))
+         },
       }
    }
 
    /// Swaps Discord's `posix_spawnp` import, which std's `Command` spawns the
    /// relaunch helper through.
-   fn redirect_relaunch_helper(image: &Image<'static>) {
+   fn redirect_relaunch_helper(image: &Image<'static>) -> crate::health::Outcome {
       if std::env::var_os("FOURCORD").is_none() {
          log::warn!("relaunch: no FOURCORD launcher, an update restarts without FourCord");
-         return;
+         return crate::health::Outcome::Skipped("no FOURCORD launcher".to_owned());
       }
       let header = Macos::image_base(image);
       let mut len: libc::c_ulong = 0;
@@ -1006,7 +1029,7 @@ mod macos {
       };
       if header == 0 || start.is_null() {
          log::warn!("relaunch: Discord has no __got, an update restarts without FourCord");
-         return;
+         return crate::health::Outcome::Failed("Discord has no __got".to_owned());
       }
       let start = start.addr();
       let len = usize::try_from(len).unwrap_or(0);
@@ -1020,13 +1043,21 @@ mod macos {
          log::warn!(
             "relaunch: Discord doesn't import posix_spawnp, an update restarts without 4Cord"
          );
-         return;
+         return crate::health::Outcome::Failed(
+            "Discord doesn't import posix_spawnp".to_owned(),
+         );
       }
       // SAFETY: import slots in Discord's `__got`, swapped before its threads
       // spawn anything, and the detour has the import's C signature.
       match unsafe { image.swap_words(&slots) } {
-         Ok(_) => log::info!("relaunch: Discord's relaunch helper restarts through FourCord"),
-         Err(err) => log::warn!("relaunch: {err}"),
+         Ok(_) => {
+            log::info!("relaunch: Discord's relaunch helper restarts through FourCord");
+            crate::health::Outcome::Installed
+         },
+         Err(err) => {
+            log::warn!("relaunch: {err}");
+            crate::health::Outcome::Failed(format!("relaunch: {err}"))
+         },
       }
    }
 
