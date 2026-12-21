@@ -1405,7 +1405,8 @@ declare namespace Phoenix {
   /// What an `addMenuAction` row's menu was opened on. The id is under `id`
   /// and under the name its own kind carries, so a row registered for one
   /// menu can read either. Unlike `UiContext.channelId`, a channel menu's
-  /// `channelId` is the channel that was right clicked, not the open one.
+  /// `channelId` is the channel that was right clicked, not the open one, and a
+  /// `"guild"` row's `guildId` is the server whose icon or header menu it is in.
   interface MenuContext {
     target: "user" | "channel" | "guild";
     id: string;
@@ -1936,9 +1937,10 @@ declare namespace Phoenix {
     /// A row in the context menu on a person (the member list, a message's
     /// author, a voice channel, a DM), on a channel in the channel list, or on
     /// a server in the server list, under Discord's own rows. The menu closes
-    /// on press. Desktop only. `"guild"` is the server icon's right-click menu
-    /// only; the dropdown under the server name is a different view and gets
-    /// no plugin rows.
+    /// on press. Desktop only. `"guild"` rows show in the server icon's
+    /// right-click menu and, on Windows builds where it could be hooked, at the
+    /// end of the dropdown under the server name above the channel list; both
+    /// show them without icons, a row's `children` listed flat in its place.
     addMenuAction?(options: {
       target: "user" | "channel" | "guild";
       label: string;

@@ -1549,6 +1549,121 @@ fn item_select(ix: &Index<'_>, build: &Func<'_>) -> Found<(usize, u64)> {
    only(found, "the server menu's click handler")
 }
 
+/// The dropdown under the server's name above the channel list
+/// (`server_menu.rs`), drawn from the server menu's item type.
+#[cfg(desktop_locators)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct HeaderMenu {
+   /// `fn(out: &mut Vec<Item>, input, cx) -> out`, mapping the rows it
+   /// works out for the server into items, one call per draw.
+   pub items:    usize,
+   /// Where `items`' input holds the server's id.
+   pub guild_at: usize,
+   /// The `call` of the `Fn(&Text, cx)` the dropdown hands a clicked row's id,
+   /// which does nothing for an id that names none of its rows.
+   pub click:    usize,
+}
+
+/// The server header's dropdown, from the server menu's `items`.
+///
+/// Its items function is the one in `server_menu.rs` that collects its rows
+/// into items: a call whose closure calls the row renderer, which builds each
+/// with `items.new`. It hands the row builder the server's id, loaded from
+/// its input, in the first argument after the builder's pointers. The click
+/// handler loads "server menu row has no workspace", and turns an id back
+/// into a row with the same row builder, which ties the two together.
+#[cfg(desktop_locators)]
+pub fn header_menu(ix: &Index<'_>, items: &ItemMenu) -> Found<HeaderMenu> {
+   /// The click handler's warning, logged when a row runs without a window.
+   const CLICK: &[u8] = b"server menu row has no workspace";
+   let calls = |func: usize| ix.func(func).map_or_else(|_| Vec::new(), |func| func.calls());
+   let renders = |func: usize| calls(func).contains(&items.new);
+   let collects = |func: usize| {
+      calls(func)
+         .into_iter()
+         .any(|closure| calls(closure).into_iter().any(renders))
+   };
+   let found = ix
+      .source("/server_menu.rs")
+      .filter(|func| func.calls().into_iter().any(collects));
+   let func = found.one("the server header menu's items")?;
+   let (builder, guild_at) = guild_field(ix, &func.flat_steps())
+      .ok_or("the server header menu loads no server id for its rows")?;
+   let click = ix
+      .text(CLICK)
+      .into_iter()
+      .flat_map(|hit| ix.loads_of(hit..hit + 1))
+      .filter_map(|(site, _)| ix.function(site))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   let click = one("the server header menu's click handler", &click)?;
+   let reaches = calls(click)
+      .into_iter()
+      .any(|callee| callee == builder || calls(callee).contains(&builder));
+   if !reaches {
+      return Err(format!(
+         "the server header click handler {click:#x} builds no rows with {builder:#x}"
+      ));
+   }
+   for (what, at) in [("items", func.start), ("click handler", click)] {
+      crate::locate::hookable(ix, at)?;
+      let arity = crate::locate::stack_arity(ix, &ix.func(at)?);
+      if arity.is_some_and(|args| args > 8) {
+         return Err(format!("the server header menu's {what} take more than eight arguments"));
+      }
+   }
+   Abi::sret(&[Ptr, Ptr]).check(ix, "server header menu items", func.start)?;
+   Abi::plain(&[Ptr, Ptr, Ptr]).check(ix, "server header menu click", click)?;
+   Ok(HeaderMenu {
+      items: func.start,
+      guild_at: usize::try_from(guild_at).map_err(|_| "a negative server id offset")?,
+      click,
+   })
+}
+
+/// The first call `steps` make with an 8-byte field of their input (the
+/// first argument after the return slot) in the second, and the field's
+/// offset: the row builder and where the server id sits.
+#[cfg(desktop_locators)]
+fn guild_field(ix: &Index<'_>, steps: &[Step]) -> Option<(usize, isize)> {
+   let input = ix.isa.slot_arg(0)?;
+   let id = ix.isa.slot_arg(1)?;
+   let mut fields = [None::<isize>; 32];
+   let mut found = None;
+   flow::follow(ix.isa, steps, input, |step, holds| {
+      if found.is_some() {
+         return;
+      }
+      let field = match step.op {
+         Op::Call(target) => {
+            if let Some(offset) = fields.get(usize::from(id)).copied().flatten() {
+               found = Some((target, offset));
+            }
+            None
+         },
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } if holds(base) => Some((reg, Some(offset))),
+         Op::Move { dst, src } => Some((dst, fields.get(usize::from(src)).copied().flatten())),
+         _ => None,
+      };
+      for (reg, slot) in fields.iter_mut().enumerate() {
+         if step.writes & (1 << reg) != 0 {
+            *slot = None;
+         }
+      }
+      if let Some((reg, value)) = field
+         && let Some(slot) = fields.get_mut(usize::from(reg))
+      {
+         *slot = value;
+      }
+   });
+   found
+}
+
 /// The server list menu's Mark As Read, run on `Context<Workspace>` with
 /// neither an event nor a window.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]

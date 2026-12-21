@@ -288,7 +288,7 @@ static WASM_ACTIONS: RwLock<Vec<ActionMeta>> = RwLock::new(Vec::new());
 
 /// Maps an opaque click token stored inside `RcInner::action_id` to the
 /// `(action_id, message_id, channel_id)` to invoke when the user clicks it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PendingClick {
    action: u64,
    target: Target,
@@ -313,6 +313,26 @@ impl<T> ClickTable<T> {
       }
       self.order.push_back(token);
       self.map.insert(token, value);
+      token
+   }
+}
+
+impl<T: PartialEq> ClickTable<T> {
+   /// The token `value` is already kept under, made the newest, else a fresh
+   /// one. A menu Discord rebuilds every frame then keeps its rows' ids, and
+   /// the rows of the other menus are not pushed out.
+   fn reuse(&mut self, value: T) -> u64 {
+      let held = self
+         .map
+         .iter()
+         .find_map(|(&token, held)| (*held == value).then_some(token));
+      let Some(token) = held else {
+         return self.insert(value);
+      };
+      if let Some(at) = self.order.iter().position(|&kept| kept == token) {
+         self.order.remove(at);
+         self.order.push_back(token);
+      }
       token
    }
 }
@@ -931,6 +951,16 @@ fn install_target_menus(
          log::info!("desktop context menu: hooked the {what} menu @ {:#x}", menu.build);
       }
    }
+   // The header dropdown draws the server menu's items, with the constructors
+   // made callable above.
+   let items = TARGET_ORIG[2]
+      .get()
+      .and_then(|_| TARGET_ROWS_SLOT[2].get())
+      .and_then(|&slot| ROWS_ITEMS.get(slot).and_then(OnceLock::get).copied());
+   match items {
+      Some(items) => install_header_menu(image, ix, items, tally),
+      None => log::info!("desktop context menu: no server menu items, no server header rows"),
+   }
 }
 
 /// Hooks the handler [`ItemMenu`] rows get their clicks from, once.
@@ -1289,10 +1319,13 @@ fn append_item_rows(layout: &ItemMenu, vec: *mut RawMenuVec, target: Target) {
       }
    }
    for action in rows {
-      let token = register_click(PendingClick {
-         action: action.id,
-         target,
-      });
+      let token = CLICKS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .reuse(PendingClick {
+            action: action.id,
+            target,
+         });
       let id = format!("{ITEM_ID}{token}");
       let mut label: Text = [0; 3];
       let mut item = RawMenuItem::zeroed();
@@ -1323,24 +1356,8 @@ unsafe extern "C" fn select_detour(
    let Some(&(select, tag)) = SELECT_ORIG.get() else {
       return out;
    };
-   // SAFETY: `id` points to the row's 24-byte id, whose first byte is its
-   // length when `smol_str` keeps it inline, as every id `append_item_rows`
-   // makes is.
-   let token = unsafe {
-      let len = usize::from(*id);
-      (len < size_of::<Text>())
-         .then(|| std::slice::from_raw_parts(id.add(1), len))
-         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-         .and_then(|id| id.strip_prefix(ITEM_ID))
-         .and_then(|token| token.parse::<u64>().ok())
-   };
-   let ours = token.filter(|token| {
-      CLICKS
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .map
-         .contains_key(token)
-   });
+   // SAFETY: `id` is the row's live 24-byte id.
+   let ours = unsafe { our_token(id) };
    if let Some(token) = ours
       && let Some(rc) = gpui::alloc_rc_u64(token)
    {
@@ -1357,6 +1374,179 @@ unsafe extern "C" fn select_detour(
    }
    // SAFETY: forwards all arguments verbatim to Discord's handler.
    unsafe { select(out, handler, id, a3, s0, s1, s2, s3) }
+}
+
+/// The click token of a row [`append_item_rows`] added, when `id` is one's
+/// and the click is still kept.
+///
+/// # Safety
+/// `id` points to a live 24-byte `smol_str` row id.
+unsafe fn our_token(id: *const u8) -> Option<u64> {
+   if id.is_null() {
+      return None;
+   }
+   // SAFETY: the caller's live id, whose first byte is its length when
+   // `smol_str` keeps it inline, as every id `append_item_rows` makes is.
+   let token = unsafe {
+      let len = usize::from(*id);
+      (len < size_of::<Text>())
+         .then(|| std::slice::from_raw_parts(id.add(1), len))
+         .and_then(|bytes| std::str::from_utf8(bytes).ok())
+         .and_then(|id| id.strip_prefix(ITEM_ID))
+         .and_then(|token| token.parse::<u64>().ok())
+   };
+   token.filter(|token| {
+      CLICKS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .map
+         .contains_key(token)
+   })
+}
+
+/// The server header dropdown's items function: `fn(out, input, cx) -> out`,
+/// with room for every argument it reads.
+type HeaderItemsFn = unsafe extern "C" fn(
+   sret: *mut RawMenuVec,
+   input: *const u8,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) -> *mut RawMenuVec;
+/// The dropdown's click handler, `Fn(&Text, cx)`'s `call(self, id, cx)`, with
+/// room for every argument it reads.
+type HeaderClickFn = unsafe extern "C" fn(
+   this: *const c_void,
+   id: *const u8,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+);
+
+static HEADER_ITEMS: OnceLock<(HeaderItemsFn, usize, ItemMenu)> = OnceLock::new();
+static HEADER_CLICK: OnceLock<HeaderClickFn> = OnceLock::new();
+
+/// Hooks the dropdown under the server's name, which draws the server menu's
+/// item type, so the `guild` rows show there too. `items` is that type with
+/// its constructors callable. Counts it in `tally`.
+fn install_header_menu(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+   items: ItemMenu,
+   tally: &mut Tally,
+) {
+   let found = match crate::located::HEADER_MENU.get(ix) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("desktop context menu: no rows in the server header menu: {err}");
+         tally.miss(format!("server header menu: {err}"));
+         return;
+      },
+   };
+   // The click goes first: rows nothing answers would do nothing.
+   // SAFETY: runs from `prepare` before Discord threads execute; the detour
+   // takes the handler's arguments and forwards every one it reads, which
+   // `menu::header_menu` checked are at most eight.
+   let click = unsafe {
+      crate::hook::<HeaderClickFn>(
+         image,
+         found.click,
+         header_click_detour as *const () as usize,
+         "desktop context menu: server header click hook failed",
+      )
+   };
+   let Some(click) = tally.note("server header menu click", click) else {
+      return;
+   };
+   let _ = HEADER_CLICK.set(click);
+   // SAFETY: as above; the items function returns through a slot in the x86
+   // convention `hook_sret` expects and reads at most eight arguments.
+   let hooked = unsafe {
+      crate::hook_sret::<HeaderItemsFn>(
+         image,
+         found.items,
+         header_items_detour as *const () as usize,
+         "desktop context menu: server header menu hook failed",
+      )
+   };
+   if let Some(orig) = tally.note("server header menu", hooked) {
+      let _ = HEADER_ITEMS.set((orig, found.guild_at, items));
+      log::info!(
+         "desktop context menu: hooked the server header menu @ {:#x} (server +{:#x}, click {:#x})",
+         found.items,
+         found.guild_at,
+         found.click,
+      );
+   }
+}
+
+/// Appends the `guild` rows to the items the dropdown just made from its own.
+unsafe extern "C" fn header_items_detour(
+   sret: *mut RawMenuVec,
+   input: *const u8,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) -> *mut RawMenuVec {
+   let Some((orig, guild_at, layout)) = HEADER_ITEMS.get() else {
+      return sret;
+   };
+   // Read before the call, though the input is only borrowed.
+   let guild = (!input.is_null() && active(MenuTarget::Guild) > 0).then(|| {
+      // SAFETY: `input` is the live input the dropdown reads the server's id
+      // from at `guild_at`, which `menu::header_menu` decoded.
+      unsafe { input.add(*guild_at).cast::<u64>().read_unaligned() }
+   });
+   // SAFETY: forwards all arguments verbatim to Discord's items function.
+   let out = unsafe { orig(sret, input, a2, a3, s0, s1, s2, s3) };
+   if let Some(guild) = guild.filter(|&id| id != 0 && id != u64::MAX)
+      && !out.is_null()
+   {
+      let _ = std::panic::catch_unwind(|| append_item_rows(layout, out, Target::Guild(guild)));
+   }
+   out
+}
+
+/// Runs a row [`append_item_rows`] added to the dropdown, and hands every
+/// other row to Discord. Discord's handler turns the id back into one of its
+/// rows and does nothing for an id that names none, so ours never reach it.
+unsafe extern "C" fn header_click_detour(
+   this: *const c_void,
+   id: *const u8,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) {
+   let Some(&click) = HEADER_CLICK.get() else {
+      return;
+   };
+   // SAFETY: `id` is the clicked row's live 24-byte id.
+   if let Some(token) = unsafe { our_token(id) } {
+      let pending = CLICKS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .map
+         .get(&token)
+         .copied();
+      if let Some(pending) = pending {
+         let _ = ensure_worker().send(pending);
+      }
+      return;
+   }
+   // SAFETY: forwards all arguments verbatim to Discord's handler.
+   unsafe { click(this, id, a2, a3, s0, s1, s2, s3) }
 }
 
 /// Fills in the props, id, icon and danger color of `item`, whose variant

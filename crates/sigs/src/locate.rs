@@ -953,6 +953,20 @@ pub const LOCATORS: &[Locator] = &[
          Ok(format!("{menus:x?}"))
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server header menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if menu::linux_arm64(ix) {
+            return Ok("Linux arm64 not supported yet".to_owned());
+         }
+         let item = menu::message_context_menu(ix)?.layout.size;
+         let guild = menu::target_menus(ix, item)?.guild?;
+         let items = guild.items.ok_or("the server menu has no item rows")?;
+         menu::header_menu(ix, &items).map(|found| format!("{found:x?}"))
+      },
+   },
    Locator {
       name:     "menu submenu",
       families: DESKTOP,

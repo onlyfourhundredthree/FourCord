@@ -112,6 +112,7 @@ use phoenix_sigs::{
       },
       menu::{
          self,
+         HeaderMenu,
          MarkRead,
          MessageMenu,
          SubmenuLayout,
@@ -295,6 +296,15 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+pub static HEADER_MENU: Locator<HeaderMenu> = Locator::new("menu::header_menu", |ix| {
+   // Drawn from the server menu's items, which are located and cached already.
+   let items = TARGET_MENUS
+      .get(ix)?
+      .guild?
+      .items
+      .ok_or("the server menu has no item rows")?;
+   menu::header_menu(ix, &items)
+});
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
@@ -464,6 +474,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &LINUX_EVENT_LOOP,
       &MESSAGE_CONTEXT_MENU,
       &TARGET_MENUS,
+      &HEADER_MENU,
       &DM_ROW,
       &MODAL,
       #[cfg(target_os = "linux")]
