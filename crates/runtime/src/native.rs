@@ -757,6 +757,9 @@ unsafe extern "C" fn backdrop_from(
 /// Runs the libraries' draw callbacks. The platform's renderer draw hook
 /// calls it around each draw.
 pub fn draw(renderer: usize, entering: bool) {
+   if entering {
+      crate::perf::frame();
+   }
    // Copied out so a callback can call `observe_draw`, which takes the write
    // lock on this thread.
    let draws = DRAWS.read().unwrap_or_else(PoisonError::into_inner).clone();

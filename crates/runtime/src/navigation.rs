@@ -77,6 +77,13 @@ pub fn current() -> Option<Location> {
    })
 }
 
+/// The location last settled by the worker, without touching the store: safe
+/// on the UI thread every frame. `None` until a channel was drawn.
+#[must_use]
+pub fn cached() -> Option<Location> {
+   *CURRENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Whether Phoenix's cache holds `channel`, which the user can then open.
 #[must_use]
 pub fn channel_exists(channel: u64) -> bool {

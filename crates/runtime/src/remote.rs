@@ -754,6 +754,7 @@ fn dispatch(req: &Request) -> Reply {
       ("POST", "/complete") => complete(body),
       ("GET", "/events") => EVENTS.recent(query, 50),
       ("GET", "/http") => crate::traffic::list(),
+      ("GET", "/budget") => crate::discord::budget::report(),
       _ if method == "GET" && path.starts_with("/http/") => {
          crate::traffic::entry(&path["/http/".len()..])
       },
@@ -771,6 +772,9 @@ fn dispatch(req: &Request) -> Reply {
          crate::update::apply();
          ok_json(&Done::Started)
       },
+      ("GET", "/perf") | ("POST", "/perf/start" | "/perf/stop" | "/perf/reset") => {
+         perf_route(path, query)
+      },
       ("POST", "/debug/staff") => {
          let text = String::from_utf8_lossy(body);
          let on = matches!(text.trim(), "1" | "true" | "on");
@@ -785,11 +789,37 @@ fn dispatch(req: &Request) -> Reply {
             "endpoints: GET /status, GET /plugins, POST /plugins/reload-all, GET|PUT|DELETE \
              /plugins/<name>, POST /plugins/<name>/{{reload,enable,disable,setting,press}}, GET /update, POST \
              /update/{{check,apply}}, POST /eval, POST /complete, GET /logs, GET /events[?match=&limit=], GET \
-             /http[/<id>], POST /clear{routes}"
+             /http[/<id>], POST /clear, GET /perf[?limit=], POST /perf/{{start,stop,reset}}{routes}"
          );
          err("404 Not Found", &help)
       },
    }
+}
+
+/// `GET /perf[?limit=]`, the profiler's top rows as a table (20 by default),
+/// and `POST /perf/{start,stop,reset}`, which answer whether it is running.
+fn perf_route(path: &str, query: &str) -> Reply {
+   let text = match path {
+      "/perf/start" => {
+         crate::perf::start();
+         "running".to_owned()
+      },
+      "/perf/stop" => {
+         crate::perf::stop();
+         "stopped".to_owned()
+      },
+      "/perf/reset" => {
+         crate::perf::reset();
+         (if crate::perf::enabled() { "running" } else { "stopped" }).to_owned()
+      },
+      _ => {
+         let limit = query_param(query, "limit")
+            .and_then(|limit| limit.parse().ok())
+            .unwrap_or(20);
+         crate::perf::table(&crate::perf::report(), limit)
+      },
+   };
+   ("200 OK", "text/plain; charset=utf-8", text.into_bytes())
 }
 
 /// The property names of `body`, a dotted path like `phoenix.discord` (the

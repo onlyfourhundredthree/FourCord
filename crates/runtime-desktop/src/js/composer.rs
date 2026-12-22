@@ -121,6 +121,7 @@ pub fn dispatch(engine: &Engine, snapshot: &Snapshot) {
          .collect::<Vec<_>>();
       drop(registry);
       for (plugin, handler) in handlers {
+         let _span = phoenix_runtime::perf::plugin(&plugin, "onComposerChange", "");
          let Ok(arg) = state(&ctx, snapshot) else {
             continue;
          };

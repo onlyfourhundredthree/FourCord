@@ -66,6 +66,8 @@ pub struct Desktop<'js> {
    pub server_tooltips:  RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addProfileSection` sections.
    pub profile_sections: RefCell<Vec<ui::DesktopSection<'js>>>,
+   /// `phoenix.ui.addProfileBadgeDecoration` callbacks.
+   pub badge_decorations: RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addChannelDecoration` callbacks.
    pub channels:         RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addMessageAction` callbacks.
@@ -158,6 +160,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
 
    unload_server_tooltips(&registry, name);
    ui::unload_profile_sections(&registry, name);
+   ui::unload_badge_decorations(&registry, name);
 
    for place in [Place::Members, Place::Headers, Place::Channels] {
       let mut decorations = registry.decorations(place).borrow_mut();

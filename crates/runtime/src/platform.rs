@@ -894,6 +894,12 @@ pub trait Platform: Sync {
 
    fn toast(&self, message: &str);
 
+   /// Whether one of Discord's windows is the one in front, `None` where the
+   /// platform can't tell.
+   fn foreground(&self) -> Option<bool> {
+      None
+   }
+
    fn notify(&self, notice: Notice<'_>);
 
    /// Shows plugin `plugin`'s banner, closing it after a few seconds unless

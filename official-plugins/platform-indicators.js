@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.3.1
+// @version 1.5.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -32,7 +32,10 @@ const settings = phoenix.settings.define({
       "Show indicators in user profiles, as badges",
     ),
     default: true,
-    onChange: () => syncBadges(null, true),
+    onChange: () => {
+      badgeRow?.update?.();
+      syncBadges(null, true);
+    },
   },
   messages: {
     type: "switch",
@@ -244,20 +247,44 @@ function indicator(userId) {
 
 const removers = [];
 
-const members = phoenix.ui.addMemberDecoration?.({
-  render: ({ userId }) => (settings.list ? indicator(userId) : null),
-});
+/// Adds a decoration at `side`, or where the runtime puts it by default on runtimes that
+/// don't know that side (they throw before adding anything).
+function decorate(add, side, render) {
+  if (!add) return null;
+  try {
+    return add({ side, render });
+  } catch {
+    return add({ render });
+  }
+}
+
+// Right after the name in the member list, and after the timestamp in message headers.
+const members = decorate(phoenix.ui.addMemberDecoration, "inline", ({ userId }) =>
+  settings.list ? indicator(userId) : null,
+);
 if (members) removers.push(members);
 
-const headers = phoenix.ui.addMessageHeaderDecoration?.({
-  render: ({ userId }) => (settings.messages ? indicator(userId) : null),
-});
+const headers = decorate(phoenix.ui.addMessageHeaderDecoration, "end", ({ userId }) =>
+  settings.messages ? indicator(userId) : null,
+);
 if (headers) removers.push(headers);
 
-// Profile badges, like Vencord's badge API: one per platform in the colour of its status,
-// with the platform's name as the tooltip. Discord draws them from pictures, so the runtime
-// paints each icon in its colour (`setProfileBadges`). Absent where the runtime can't.
-const setBadges = phoenix.ui.setProfileBadges;
+// On profiles, one icon per platform in the colour of its status with the platform's name as
+// the tooltip, right of the badges. Where the runtime can't draw there, they are badges like
+// Vencord's badge API (`setProfileBadges`, which paints each icon in its colour).
+const badgeRow = phoenix.ui.addProfileBadgeDecoration?.({
+  render: ({ userId }) =>
+    settings.badges
+      ? entriesOf(statusOf(userId)).map(([platform, state]) => ({
+          text: shortOf(platform),
+          color: colorOf(state),
+          icons: [{ svg: iconOf(platform), color: colorOf(state) }],
+          tooltip: platformName(platform),
+        }))
+      : null,
+});
+if (badgeRow) removers.push(badgeRow);
+const setBadges = badgeRow ? null : phoenix.ui.setProfileBadges;
 /// Users whose badges are set, so they can be taken back when the switch goes off.
 const badged = new Set();
 
@@ -302,7 +329,7 @@ function syncBadges(userId, everyone = false) {
 
 /// Draws one user's indicators again, or everyone's.
 function redraw(userId) {
-  for (const handle of [members, headers]) {
+  for (const handle of [members, headers, badgeRow]) {
     try {
       handle?.update?.(userId);
     } catch (e) {
@@ -321,7 +348,8 @@ function describe(userId) {
 }
 
 // Where profiles can't take badges, a row in the user menu stands in for them.
-const menu = setBadges
+const menu =
+  setBadges || badgeRow
   ? null
   : phoenix.ui.addMenuAction?.({
       target: "user",

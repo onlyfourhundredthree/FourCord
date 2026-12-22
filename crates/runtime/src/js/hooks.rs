@@ -55,6 +55,7 @@ impl Engine {
          let mut current = json.to_owned();
          let what = format!("before {name}");
          for (plugin, before) in hooks {
+            let _span = crate::perf::plugin(&plugin, "before", name);
             restart_budget(&ctx);
             match before.call::<_, Value<'_>>((payload.clone(),)).catch(&ctx) {
                Ok(result) if result.as_bool() == Some(false) => return Ok(Before::Drop),
@@ -95,6 +96,7 @@ impl Engine {
          }
          let payload = ctx.json_parse(json).catch(&ctx).map_err(js_error)?;
          for (plugin, after) in hooks {
+            let _span = crate::perf::plugin(&plugin, "after", name);
             restart_budget(&ctx);
             if let Err(err) = after.call::<_, ()>((payload.clone(), ok)).catch(&ctx) {
                log::error!("[{plugin}] after {name}: {err}");
@@ -145,6 +147,7 @@ impl Engine {
             .and_then(|s| s.to_string().ok());
          let mut replaced = false;
          for (plugin, function) in hooks {
+            let _span = crate::perf::plugin(&plugin, "gateway.onSend", "");
             restart_budget(&ctx);
             match function.call::<_, Value<'_>>((payload.clone(),)).catch(&ctx) {
                Ok(result) if result.as_bool() == Some(false) => {

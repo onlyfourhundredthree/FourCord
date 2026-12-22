@@ -66,6 +66,7 @@ pub mod markup;
 pub mod native;
 pub mod navigation;
 pub mod official;
+pub mod perf;
 pub mod permissions;
 mod platform;
 pub mod plugin_badges;
@@ -252,6 +253,13 @@ pub fn safe_mode() -> bool {
 #[must_use]
 pub fn state() -> Option<&'static State> {
    STATE.get()
+}
+
+/// Writes every plugin's queued storage now, JS and wasm, for an exit or a
+/// read of the files themselves.
+pub fn flush_storage() {
+   atomic_file::flush_all();
+   wasm::imports::flush(std::time::Duration::from_secs(2));
 }
 
 /// Whether the notice `name` has not been shown for `value` yet.
@@ -791,6 +799,13 @@ pub fn toast(message: &str) {
    if let Some(platform) = platform() {
       platform.toast(message);
    }
+}
+
+/// Whether one of Discord's windows is in front, `None` where the platform
+/// can't tell.
+#[must_use]
+pub fn foreground() -> Option<bool> {
+   platform().and_then(Platform::foreground)
 }
 
 /// Every plugin found at start, enabled or not.

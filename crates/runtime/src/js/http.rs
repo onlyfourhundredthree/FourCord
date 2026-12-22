@@ -139,8 +139,10 @@ fn send<'js>(
    init: Init,
 ) -> rquickjs::Result<rquickjs::Promise<'js>> {
    allow(ctx, permissions, &init.method, &path)?;
+   let owner = plugin.to_owned();
    in_background(ctx, plugin, move || {
-      Settlement::Discord(discord::send(
+      Settlement::Discord(discord::send_for(
+         &owner,
          &init.method,
          &path,
          init.headers,

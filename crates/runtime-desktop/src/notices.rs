@@ -181,11 +181,15 @@ pub fn wait_ready(wait: Duration) {
 /// on this build.
 pub fn show(notice: Notice) -> Option<u64> {
    static NEXT: AtomicU64 = AtomicU64::new(1);
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   static SHOWN: crate::redraw::Diag = crate::redraw::Diag::new();
 
    if !READY.load(Ordering::Acquire) {
       return None;
    }
    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   SHOWN.log(format_args!("notices: notice #{id} shown, requesting a redraw"));
    {
       let mut shown = shown();
       shown.push(Shown {

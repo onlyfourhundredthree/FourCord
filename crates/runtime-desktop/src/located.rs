@@ -439,8 +439,24 @@ pub static NAME_STYLE: Locator<locate::header::NameStyle> =
    Locator::new("header::name_style", |ix| {
       locate::header::name_style(ix, &HEADER.get(ix)?)
    });
+/// Per header name call, the call adding the rest of its row, where
+/// `side: "end"` header decorations draw.
+#[cfg(x86_desktop)]
+pub static HEADER_END: Locator<Vec<Option<usize>>> =
+   Locator::new("header::header_ends", |ix| {
+      locate::header::header_ends(ix, &HEADER.get(ix)?)
+   });
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
+/// The node setters the message body builder lays its column out with.
+#[cfg(x86_desktop)]
+pub static BODY_COLUMN: Locator<locate::header::NodeColumn> =
+   Locator::new("header::node_column", |ix| {
+      let row = MESSAGE_ROW.get(ix)?;
+      let body = get("message::message_body", || message::message_body(ix, row.func))?;
+      let style = GPUI_LAYOUTS.get(ix)?.style;
+      locate::header::node_column(ix, body.func, style.display, style.flex_direction)
+   });
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
@@ -519,10 +535,15 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      #[cfg(x86_desktop)]
+      &BODY_COLUMN,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
       &NAME_STYLE,
+      // Reads the header name calls `headers` hooks.
+      #[cfg(x86_desktop)]
+      &HEADER_END,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];

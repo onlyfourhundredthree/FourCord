@@ -44,6 +44,7 @@ use phoenix_runtime::{
       Observed,
       RequestAction,
       api_path,
+      budget,
       log_response_headers,
       observe_request,
       run_response_hooks,
@@ -1071,6 +1072,24 @@ unsafe fn buffered_poll_detour(future: *mut c_void, cx: *mut c_void) -> Buffered
       return result;
    }
 
+   // Any answer that should stand plugin requests down, Discord's own or not.
+   if result.is_ok()
+      && matches!(result.status, 400 | 401 | 403 | 429)
+      && panic::catch_unwind(AssertUnwindSafe(|| {
+         let body = if result.body.len == 0 || result.body.ptr.is_null() {
+            &[][..]
+         } else {
+            // SAFETY: `Poll::Ready(Ok(resp)).body` is a live `Vec<u8>`, read
+            // here as the response hooks below read it, before any is run.
+            unsafe { slice::from_raw_parts(result.body.ptr, result.body.len) }
+         };
+         budget::observe(i32::from(result.status), body);
+      }))
+      .is_err()
+   {
+      log::error!("discord desktop: budget observe panicked");
+   }
+
    if let Some(in_flight) = take_response(future.addr() as u64)
       && result.is_ok()
       && panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1120,12 +1139,21 @@ unsafe fn streamed_poll_detour(future: *mut c_void, cx: *mut c_void) -> Streamed
    if result.tag == PENDING {
       return result;
    }
-   let Some(in_flight) = take_response(future.addr() as u64).filter(|_| result.tag != ERR) else {
+   if result.tag == ERR {
+      // Dropped, as an error has no response for the hooks.
+      drop(take_response(future.addr() as u64));
+      return result;
+   }
+   // SAFETY: `locate` saw `poll` store the `u16` status at `status`, inside the
+   // result, for every answer that is not an error.
+   let status = i32::from(unsafe { ptr::from_ref(&result).byte_add(status).cast::<u16>().read() });
+   // The body isn't in yet, so only a 429 stands plugin requests down here.
+   if status == 429 && panic::catch_unwind(|| budget::observe(status, &[])).is_err() {
+      log::error!("discord desktop: budget observe panicked");
+   }
+   let Some(in_flight) = take_response(future.addr() as u64) else {
       return result;
    };
-   // SAFETY: `locate` saw `poll` store the `u16` status at `status`, inside the
-   // result.
-   let status = i32::from(unsafe { ptr::from_ref(&result).byte_add(status).cast::<u16>().read() });
    if result.body_kind == STREAM_BODY && !result.body.vtable.is_null() {
       result.body = body_stream::wrap(result.body, in_flight, status);
    } else if panic::catch_unwind(AssertUnwindSafe(|| {

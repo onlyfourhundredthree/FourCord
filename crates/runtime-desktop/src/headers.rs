@@ -5,7 +5,9 @@
 //! mode's header row adds the name wrapper with one `child_node` call, found by
 //! [`header::message_header`]; those calls are pointed at [`name_detour`],
 //! which adds the decorations' icons as Discord's node SVG leaves right after,
-//! and their text as nodes of its own ([`header::node_text`]).
+//! and their text as nodes of its own ([`header::node_text`]). `side: "end"`
+//! decorations wait for the next call, which adds the rest of the row
+//! ([`header::header_ends`]), and follow it.
 //!
 //! The header only knows the message id, so a worker looks its author up in
 //! Phoenix's message store once per message.
@@ -14,6 +16,7 @@
 //! as an argument ([`header::name_color`]), which a detour swaps for the tint.
 
 use std::{
+   cell::RefCell,
    collections::HashSet,
    ffi::c_void,
    sync::{
@@ -22,6 +25,10 @@ use std::{
       OnceLock,
       PoisonError,
       RwLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
       mpsc,
    },
 };
@@ -37,6 +44,7 @@ use crate::{
    accessories::{
       self,
       RenderedAccessory,
+      Side,
       redraw,
    },
    cache::BoundedCache,
@@ -164,8 +172,11 @@ impl Scale {
 
 /// The `SmolStr` Discord keeps node text in, built so it owns nothing: up to
 /// 23 bytes inline after the length byte, longer text as a `&'static str`.
+/// Owning nothing, a copy is as good as the original, so the body keeps the
+/// lines it draws above messages built ([`SmolStr::line`]).
+#[derive(Clone, Copy)]
 #[repr(C, align(8))]
-struct SmolStr([u8; 24]);
+pub struct SmolStr([u8; 24]);
 
 impl SmolStr {
    const INLINE: usize = 23;
@@ -181,6 +192,25 @@ impl SmolStr {
       }
       let text = &text[..text.floor_char_boundary(Self::MAX)];
       let Some(text) = keep(text, Self::MAX_KEPT) else {
+         let cut = text.floor_char_boundary(Self::INLINE - '…'.len_utf8());
+         return Self::inline(&format!("{}…", &text[..cut]));
+      };
+      let mut raw = [0; 24];
+      raw[0] = Self::STATIC;
+      raw[8..16].copy_from_slice(&text.as_ptr().addr().to_ne_bytes());
+      raw[16..].copy_from_slice(&text.len().to_ne_bytes());
+      Self(raw)
+   }
+
+   /// A line drawn above a message's body: up to 1 KiB, longer ones kept for
+   /// good until [`MAX_LINE_BYTES`] are, then shortened.
+   pub fn line(text: &str) -> Self {
+      const MAX_LINE: usize = 1024;
+      if text.len() <= Self::INLINE {
+         return Self::inline(text);
+      }
+      let text = &text[..text.floor_char_boundary(MAX_LINE)];
+      let Some(text) = keep_line(text) else {
          let cut = text.floor_char_boundary(Self::INLINE - '…'.len_utf8());
          return Self::inline(&format!("{}…", &text[..cut]));
       };
@@ -213,6 +243,36 @@ fn keep(text: &str, cap: usize) -> Option<&'static str> {
    }
    let leaked: &'static str = Box::leak(text.into());
    kept.insert(leaked);
+   drop(kept);
+   Some(leaked)
+}
+
+/// Lines above message bodies, leaked so Discord can borrow them, and how
+/// many bytes they hold.
+static KEPT_LINES: LazyLock<Mutex<(HashSet<&'static str>, usize)>> = LazyLock::new(Mutex::default);
+/// The most bytes [`KEPT_LINES`] leaks.
+const MAX_LINE_BYTES: usize = 4 << 20;
+
+/// `text` as `&'static str`, or nothing once [`MAX_LINE_BYTES`] are kept.
+fn keep_line(text: &str) -> Option<&'static str> {
+   let mut kept = KEPT_LINES.lock().unwrap_or_else(PoisonError::into_inner);
+   let (lines, bytes) = &mut *kept;
+   if let Some(&known) = lines.get(text) {
+      return Some(known);
+   }
+   if *bytes + text.len() > MAX_LINE_BYTES {
+      static FULL: AtomicBool = AtomicBool::new(false);
+      if !FULL.swap(true, Ordering::Relaxed) {
+         log::info!(
+            "desktop headers: {MAX_LINE_BYTES} bytes of lines above messages are kept, so \
+             longer new ones are shortened"
+         );
+      }
+      return None;
+   }
+   let leaked: &'static str = Box::leak(text.into());
+   lines.insert(leaked);
+   *bytes += leaked.len();
    drop(kept);
    Some(leaked)
 }
@@ -315,7 +375,7 @@ unsafe extern "C" fn producer_detour<const PRODUCER: usize>(
 
 /// Hooks the header builders' name calls, from `DllMain`.
 pub fn install(image: &Image<'static>, found: Result<Located, String>) -> Outcome {
-   let (symbols, sites, frame, tinted) = match found {
+   let (symbols, sites, frame, tinted, ends) = match found {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop headers: {err}, skipping");
@@ -360,12 +420,97 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) -> Outcom
    if names == 0 {
       return Outcome::Failed("no header name is hooked".to_owned());
    }
+   install_row_ends(image, &ends);
    tally.outcome()
 }
 
+/// `(row, &pieces, ..) -> row`, adding the rest of a header row after the
+/// name, with every register argument forwarded.
+type RowEndFn = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> *mut c_void;
+
+static ROW_END_ORIG: [OnceLock<RowEndFn>; SITES] = [const { OnceLock::new() }; SITES];
+/// Whether the row end at each site is hooked, so `side: "end"` decorations
+/// wait for it rather than drawing after the name.
+static ROW_END_HOOKED: [AtomicBool; SITES] = [const { AtomicBool::new(false) }; SITES];
+
+std::thread_local! {
+   /// What [`name_detour`] held back for the end of the header row it is
+   /// adding the name to, with its site, until [`row_end_detour`] there draws
+   /// it, which is the next call the row makes.
+   static ROW_END: RefCell<Option<(usize, Vec<RenderedAccessory>)>> = const { RefCell::new(None) };
+}
+
+/// Points the calls adding the rest of each header row at [`row_end_detour`].
+/// Where one is not found or not hooked, `side: "end"` decorations there draw
+/// after the name.
+fn install_row_ends(image: &Image<'static>, ends: &[Option<usize>]) {
+   let detours: [usize; SITES] = [
+      row_end_detour::<0> as *const () as usize,
+      row_end_detour::<1> as *const () as usize,
+      row_end_detour::<2> as *const () as usize,
+   ];
+   for (site, &end) in ends.iter().enumerate().take(SITES) {
+      let Some(end) = end else {
+         continue;
+      };
+      let Some(target) = crate::members::callee_at(image, end) else {
+         continue;
+      };
+      // SAFETY: `target` is the call's own callee, which the locator checked
+      // reads no stack arguments, so forwarding the register ones is the whole
+      // call; stored before the call can reach the detour.
+      let _ = ROW_END_ORIG[site].set(unsafe { std::mem::transmute::<usize, RowEndFn>(target) });
+      // SAFETY: runs from `prepare` before Discord threads execute, with no
+      // island code; the detour forwards every register argument.
+      match unsafe { image.hook_call(end, &[], detours[site]) } {
+         Ok(_) => {
+            log::info!("desktop headers: hooked the header row end @ {end:#x}");
+            ROW_END_HOOKED[site].store(true, Ordering::Release);
+         },
+         Err(err) => log::warn!("desktop headers: header row end hook failed: {err}"),
+      }
+   }
+}
+
+/// Adds the rest of the header row, then the `side: "end"` decorations
+/// [`name_detour`] held back for it.
+unsafe extern "C" fn row_end_detour<const SITE: usize>(
+   node: *mut c_void,
+   pieces: *mut c_void,
+   a2: usize,
+   a3: usize,
+) -> *mut c_void {
+   let Some(orig) = ROW_END_ORIG[SITE].get() else {
+      return node;
+   };
+   // SAFETY: forwards the call's own register arguments.
+   let node = unsafe { orig(node, pieces, a2, a3) };
+   let held = ROW_END.take();
+   let Some((site, drawn)) = held else {
+      return node;
+   };
+   if site != SITE || drawn.is_empty() || node.is_null() || !active() {
+      return node;
+   }
+   let Some(symbols) = SYMBOLS.get() else {
+      return node;
+   };
+   std::panic::catch_unwind(|| {
+      append_drawn(
+         &symbols.nodes,
+         node,
+         drawn,
+         header_icon_size(&symbols.nodes),
+         false,
+      )
+   })
+   .unwrap_or(node)
+}
+
 /// The symbols, the call adding the name in each header builder, what the
-/// detours read the message id from, and the name producers taking a color.
-type Located = (Symbols, Vec<usize>, Frame, Vec<usize>);
+/// detours read the message id from, the name producers taking a color, and
+/// the call adding the rest of each builder's row.
+type Located = (Symbols, Vec<usize>, Frame, Vec<usize>, Vec<Option<usize>>);
 
 /// Finds [`Located`]. Runs before any hook goes in.
 pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<Located, String> {
@@ -396,11 +541,19 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
    let tinted = crate::located::get("header::name_color", || header::name_color(ix, &found))
       .inspect_err(|err| log::warn!("desktop headers: {err}, names keep their color"))
       .map_or_else(|_| Vec::new(), |color| color.producers);
+   #[cfg(x86_desktop)]
+   let ends = crate::located::HEADER_END
+      .get(ix)
+      .inspect_err(|err| log::warn!("desktop headers: {err}, end decorations follow the name"))
+      .unwrap_or_default();
+   #[cfg(not(x86_desktop))]
+   let ends = Vec::new();
    Ok((
       symbols,
       sites,
       Frame::of(phoenix_hook::x86::Abi::of(image)),
       tinted,
+      ends,
    ))
 }
 
@@ -698,6 +851,72 @@ fn append_text(
    }
 }
 
+/// `flex(node) -> node` or `flex_col(node) -> node`
+/// ([`header::NodeColumn`]).
+pub type NodeStyleFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+
+/// Discord's setters putting a node's children in a column.
+#[derive(Clone, Copy)]
+pub struct Column {
+   pub flex:     NodeStyleFn,
+   pub flex_col: NodeStyleFn,
+}
+
+/// `body` in a column under `lines`, each a text node in its color, or `None`
+/// with `body` untouched where the header node builders are not found or a
+/// builder hands back no node.
+///
+/// # Safety
+///
+/// Runs on the render thread inside Discord's message body builder; `body`
+/// is the live node handle it returned and `column` was located on this build.
+pub unsafe fn column_above(
+   body: *mut c_void,
+   lines: &[(SmolStr, Option<u32>)],
+   column: Column,
+) -> Option<*mut c_void> {
+   let symbols = SYMBOLS.get()?;
+   let fns = symbols.nodes.text.as_ref()?;
+   if body.is_null() || lines.is_empty() {
+      return None;
+   }
+   // SAFETY: each builder takes a live handle and returns one, as Discord's
+   // own body wrapper chains `node_new`, `flex` and `flex_col`; `push_text`
+   // moves the 24 bytes of a `SmolStr` that owns nothing, and `child_node`
+   // moves `body` into the column, which then owns it.
+   unsafe {
+      let mut node = (fns.new)();
+      if !node.is_null() {
+         node = (column.flex)(node);
+      }
+      if !node.is_null() {
+         node = (column.flex_col)(node);
+      }
+      for &(text, color) in lines {
+         if node.is_null() {
+            break;
+         }
+         let mut piece = (fns.new)();
+         if !piece.is_null()
+            && let Some(argb) = color
+         {
+            piece = (fns.color)(piece, accessories::argb_to_rgba(argb));
+         }
+         if !piece.is_null() {
+            piece = (fns.push)(piece, &raw const text);
+         }
+         if !piece.is_null() {
+            node = (symbols.nodes.child_node)(node, piece);
+         }
+      }
+      if node.is_null() {
+         return None;
+      }
+      // `body` is the column's now, so the column goes back as it is.
+      Some((symbols.nodes.child_node)(node, body))
+   }
+}
+
 /// `child_node` adding the name wrapper, then the decorations' icons, or
 /// their text where they drew none. The island hands it what the builder's
 /// frame slots are addressed from as `frame`.
@@ -711,6 +930,11 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    };
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (symbols.nodes.child_node)(node, child) };
+   // Cleared on every path first, so a row that returns early below never
+   // leaves the row end an earlier author's `end` items.
+   if ROW_END_HOOKED[SITE].load(Ordering::Acquire) {
+      ROW_END.set(None);
+   }
    if node.is_null() || frame.is_null() {
       return node;
    }
@@ -720,9 +944,15 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    if !active() {
       return node;
    }
-   let Ok(drawn) = std::panic::catch_unwind(|| drawn(symbols, SITE, frame)) else {
+   let Ok(mut drawn) = std::panic::catch_unwind(|| drawn(symbols, SITE, frame)) else {
       return node;
    };
+   // Set for every row, so a row never draws what an earlier one held back.
+   if ROW_END_HOOKED[SITE].load(Ordering::Acquire) {
+      let (end, name) = drawn.into_iter().partition(|item| item.side == Side::End);
+      ROW_END.set(Some((SITE, end)));
+      drawn = name;
+   }
    append_drawn(
       &symbols.nodes,
       node,

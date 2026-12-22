@@ -345,6 +345,15 @@ pub fn fix_taskbar_restore(on: bool) {
    let _ = on;
 }
 
+/// Registers `f` to run when Discord's main window closes or the Windows
+/// session ends, so the runtime can flush write-behind storage. Windows only.
+pub fn set_on_shutdown(f: fn()) {
+   #[cfg(windows)]
+   webview::set_on_shutdown(f);
+   #[cfg(not(windows))]
+   let _ = f;
+}
+
 #[must_use]
 pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)

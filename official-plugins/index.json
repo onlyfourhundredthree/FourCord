@@ -2,7 +2,7 @@
   {
     "id": "message-logger",
     "name": "Mesaj Kaydedici",
-    "description": "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
+    "description": "Silinen ve düzenlenen mesajları kaydeder; hepsi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.",
     "tags": ["Sohbet", "Araç"],
     "version": "1.6.0",
     "sha256": "8ffc7afd7ecb332d0bf5d29fedaa85dea067593ede49a332d0dc7ae9882cb7a4"
@@ -10,7 +10,7 @@
   {
     "id": "relationship-notifier",
     "name": "İlişki Bildirici",
-    "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
+    "description": "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.",
     "tags": ["Sosyal", "Bildirim"],
     "version": "1.5.0",
     "sha256": "b45cb032c28681ff5d7ba456c477a4c753627b8ac324643fe4c2a4ecf8549199"
@@ -20,8 +20,8 @@
     "name": "Platform Göstergeleri",
     "description": "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
     "tags": ["Sosyal", "Görünüm"],
-    "version": "1.3.1",
-    "sha256": "d84eb3b4962e308e4be03b0b56ff34be10e29ceed8e87bffe352428e26d50582"
+    "version": "1.5.0",
+    "sha256": "290ed4b1d03b6c51b83c6bd1b6482435778dbc3dc6aef3fe288786c827fb2cf6"
   },
   {
     "id": "always-expand-roles",
@@ -34,7 +34,7 @@
   {
     "id": "character-counter",
     "name": "Karakter Sayacı",
-    "description": "Mesajın karakter sayısını sınırla karşılaştırır: gönderirken sınırı aşan mesajı uyarıyla durdurur, /charcount ile metni önceden sayar.",
+    "description": "Mesaj kutusunun sağ altına canlı karakter sayacı ekler: yazdıkça sayı/sınır görünür, sınıra yaklaştıkça renk değişir, metin seçiliyken seçilen/sayı/sınır gösterilir.",
     "tags": ["Sohbet", "Araç"],
     "version": "2.0.0",
     "sha256": "e632657223ba628a14edbee999724e7f5406b30dd2a312266841a78ed415e71d"
@@ -58,7 +58,7 @@
   {
     "id": "game-activity-toggle",
     "name": "Oyun Etkinliği Düğmesi",
-    "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
+    "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.",
     "tags": ["Sosyal", "Araç"],
     "version": "1.2.1",
     "sha256": "69c931c711b6abdc0768099283b7ff071f23c442a1bbaee616dd652950a1dbe4"
@@ -74,7 +74,7 @@
   {
     "id": "taskbar-click-fix",
     "name": "Görev Çubuğu Tıklama Düzeltmesi",
-    "description": "Ses kanalındayken görev çubuğundan tıklanınca Discord'un açılıp hemen küçülmesini engeller (Discord hatası için geçici düzeltme).",
+    "description": "Ses kanalındayken görev çubuğu veya Alt+Tab ile geçince Discord'un küçültülmüş kalıp uyarı sesi çıkarmasını engeller (Discord hatası için geçici düzeltme).",
     "tags": ["Araç"],
     "version": "1.1.0",
     "sha256": "a98c627b6775f935ee01ada92f8e8ef8b76e4837e4f0af0709d090f79115e253"
@@ -84,31 +84,31 @@
     "name": "Spotify Kontrolleri",
     "description": "Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.",
     "tags": ["Medya", "Araç"],
-    "version": "1.1.1",
-    "sha256": "4912721e1c10489d51ea72cca30b9f2d514b561e04c1a5f27a14294e8b082d09"
+    "version": "1.1.2",
+    "sha256": "ea3d9167b25758323915e87afd76e7f1b616f3c3011830bf67760e8e01ade133"
   },
   {
     "id": "permissions-viewer",
     "name": "İzin Görüntüleyici",
-    "description": "Profilde üyenin sunucudaki izinlerini ve bu izinleri hangi rollerin verdiğini gösterir.",
+    "description": "Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca \"İzinleri Görüntüle\" seçeneği ekler.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.3.0",
-    "sha256": "8e24bf5568ef4995d64764babd3c0c95c10da5d5064e338c8bd0a973a0050531"
+    "version": "1.4.2",
+    "sha256": "22f8bc706731d4c5e9bf0cf125d52fbff50ca2f82dc8f65769396a51dd76f601"
   },
   {
     "id": "valid-reply",
     "name": "Geçerli Yanıt",
     "description": "Yanıtladığı mesaj yüklü olmadığında \"Orijinal mesaj silindi\" yazmak yerine mesajı Discord'dan çekip gösterir.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.1.1",
-    "sha256": "26d3fea4a186316fb26fd88a992c8acd4b76966d0989a4d822e784c024b01bc3"
+    "version": "1.2.1",
+    "sha256": "1787914565c87f9c6f08d8e98f951d173e47d8d1fbb9d8641e6792b292fda476"
   },
   {
     "id": "valid-user",
     "name": "Geçerli Kullanıcı",
     "description": "Yüklenmemiş kullanıcıların etiketlerinde \"@unknown-user\" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.2.0",
-    "sha256": "e103b12c49c01ca4ca2c72a6f5598027a6748d5b4de7ea662daf059d7ead8351"
+    "version": "1.3.1",
+    "sha256": "c1e9f878f1c301a14fd7c4a2fda73b1b0525c5d5140599f01ad7edbcc068d94f"
   }
 ]

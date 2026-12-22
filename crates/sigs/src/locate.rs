@@ -1305,6 +1305,17 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message body column",
+      families: DESKTOP,
+      run:      |ix| {
+         let body = message::message_row(ix).and_then(|row| message::message_body(ix, row.func))?;
+         let style = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.style;
+         header::node_column(ix, body.func, style.display, style.flex_direction)
+            .map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "settings label",
       families: DESKTOP,
       run:      |ix| {

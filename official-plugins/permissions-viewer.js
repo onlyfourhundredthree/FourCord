@@ -1,5 +1,5 @@
-// @description Üyenin, kanalın veya sunucunun izinlerini ve bu izinleri hangi rollerin verdiğini gösterir (Vencord PermissionsViewer).
-// @version 1.3.0
+// @description Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca "İzinleri Görüntüle" seçeneği ekler.
+// @version 1.4.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -10,9 +10,9 @@ const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
 // Vencord's PermissionsViewer: a member's permissions coloured by the role that
-// grants them (chips under the roles in the server profile popout, and a
-// profile tab), and a roles/users modal reachable from the popout's Details
-// button and the user, channel and server context menus.
+// grants them (chips under the roles in the server profile popout only), and
+// a roles/users modal reachable from the popout's Details button and the
+// person context menu.
 // Roles, members and channels come from Discord's API; bitfields are combined here.
 
 const settings = phoenix.settings.define({
@@ -192,14 +192,78 @@ const ADMIN = 1n << 3n;
 const ptitle = (p) => L(p[1], p[2]);
 const pdesc = (p) => L(p[3], p[4]);
 
+// Lookups only run when a profile popout or the modal is opened, and their answers are kept:
+// servers and roles change rarely, a member's roles more often. A failed lookup is not repeated
+// for FAIL_TTL, and callers asking at once share one request.
 const TTL = 60_000;
+const SERVER_TTL = 10 * 60_000;
+const FAIL_TTL = 30_000;
+const CACHE_MAX = 300;
 const cache = new Map();
-async function cached(key, load) {
+const failedAt = new Map();
+const inFlight = new Map();
+async function cached(key, load, ttl = TTL) {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL) return hit.value;
-  const value = await load();
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
+  const failed = failedAt.get(key);
+  if (failed && Date.now() - failed.at < FAIL_TTL) throw failed.error;
+  let job = inFlight.get(key);
+  if (!job) {
+    job = load()
+      .then((value) => {
+        remember(key, value);
+        failedAt.delete(key);
+        return value;
+      })
+      .catch((error) => {
+        failedAt.set(key, { at: Date.now(), error });
+        throw error;
+      })
+      .finally(() => inFlight.delete(key));
+    inFlight.set(key, job);
+  }
+  return job;
+}
+
+function remember(key, value) {
+  cache.delete(key);
+  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(key, { at: Date.now(), value });
-  return value;
+}
+
+// Discord fetches the profile itself when a popout opens; its answer is kept so the section
+// doesn't send the same request again. Key -> resolvers waiting for it.
+const PROFILE_WAIT_MS = 1500;
+const profileWaiters = new Map();
+try {
+  phoenix.discord.onResponse({ method: "GET", pathPrefix: "/users/", pathSuffix: "/profile" }, (res) => {
+    if (res.status !== 200) return undefined;
+    const user = /^\/users\/(\d+)\/profile/.exec(res.path)?.[1];
+    const guild = /[?&]guild_id=(\d+)/.exec(res.path)?.[1];
+    if (!user || !guild) return undefined;
+    const profile = res.json();
+    if (!profile) return undefined;
+    const key = `m:${guild}:${user}`;
+    remember(key, profile);
+    for (const resolve of profileWaiters.get(key) ?? []) resolve();
+    profileWaiters.delete(key);
+    return undefined;
+  });
+} catch (e) {
+  phoenix.log.warn("permissions-viewer: profiles not watched", e);
+}
+
+/// Waits up to PROFILE_WAIT_MS for Discord's own answer for `key`.
+async function discordsOwn(key) {
+  await Promise.race([
+    new Promise((resolve) => {
+      const list = profileWaiters.get(key) ?? [];
+      list.push(resolve);
+      profileWaiters.set(key, list);
+    }),
+    phoenix.sleep(PROFILE_WAIT_MS),
+  ]);
+  profileWaiters.delete(key);
 }
 
 async function api(path) {
@@ -226,10 +290,17 @@ const highest = () => settings.permissionsSortOrder !== "Lowest Role";
 const sortRoles = (roles) =>
   [...roles].sort((a, b) => (highest() ? b.position - a.position : a.position - b.position));
 
-const loadGuild = (g) => cached(`g:${g}`, () => api(`/guilds/${g}`));
-const loadRoles = (g) => cached(`r:${g}`, () => api(`/guilds/${g}/roles`));
-const loadProfile = (g, u) =>
-  cached(`m:${g}:${u}`, () => api(`/users/${u}/profile?with_mutual_guilds=false&guild_id=${g}`));
+const loadGuild = (g) => cached(`g:${g}`, () => api(`/guilds/${g}`), SERVER_TTL);
+const loadRoles = (g) => cached(`r:${g}`, () => api(`/guilds/${g}/roles`), SERVER_TTL);
+const loadProfile = (g, u) => {
+  const key = `m:${g}:${u}`;
+  return cached(key, async () => {
+    await discordsOwn(key);
+    const own = cache.get(key);
+    if (own && Date.now() - own.at < TTL) return own.value;
+    return api(`/users/${u}/profile?with_mutual_guilds=false&guild_id=${g}`);
+  });
+};
 
 function userName(profile, id) {
   const u = profile?.user;
@@ -439,102 +510,11 @@ async function openModal(target, guildId) {
   });
 }
 
-// ---------------------------------------------------------------- profile tab
-
-async function build(ctx, tab) {
-  const userId = ctx.userId;
-  const loc = phoenix.navigation.current();
-  const guildId = loc?.guildId;
-  if (!userId) {
-    return [{ type: "text", text: L("Bu profil için kullanıcı bulunamadı.", "No user for this profile.") }];
-  }
-  if (!guildId) {
-    return [{
-      type: "text",
-      title: L("Sunucu yok", "No server"),
-      text: L(
-        "İzinler bir sunucuya bağlıdır. Profili bir sunucu kanalından açın.",
-        "Permissions belong to a server. Open the profile from a server channel.",
-      ),
-    }];
-  }
-  const [guild, roles, profile] = await Promise.all([
-    loadGuild(guildId),
-    loadRoles(guildId),
-    loadProfile(guildId, userId),
-  ]);
-  const member = profile?.guild_member;
-  if (!member) {
-    return [{
-      type: "text",
-      text: L("Bu kullanıcı bu sunucunun üyesi değil.", "This user is not a member of this server."),
-    }];
-  }
-  const { bits, held, owner, admin } = guildPerms(guild, roles, member.roles ?? [], userId);
-  const sorted = sortRoles(held);
-  const rname = (r) => (r.id === guildId ? "@everyone" : r.name);
-
-  const blocks = [{
-    type: "buttons",
-    buttons: [
-      {
-        label: highest() ? L("En Yüksek Role Göre", "Highest Role") : L("En Düşük Role Göre", "Lowest Role"),
-        onPress: () => {
-          settings.permissionsSortOrder = highest() ? "Lowest Role" : "Highest Role";
-          tab?.update(userId);
-          section?.update?.();
-        },
-      },
-      { label: L("Rol Detayları", "Role Details"), onPress: () => openModal({ kind: "user", id: userId }, guildId) },
-    ],
-  }];
-
-  if (owner) {
-    blocks.push({ type: "text", title: L("Sunucu Sahibi", "Server Owner"), text: L("Tüm izinlere sahip.", "Has every permission."), color: GREEN });
-  }
-  const granted = PERMS.filter((p) => has(bits, p));
-  if (!granted.length) {
-    blocks.push({ type: "text", text: L("Verilmiş sunucu izni yok.", "No server permissions granted.") });
-  }
-  for (const p of granted) {
-    // The first role in sort order that grants it; an Administrator role grants all.
-    const by = sorted.find((r) => {
-      const b = big(r.permissions);
-      return has(b, p) || (b & ADMIN) !== 0n;
-    });
-    blocks.push({
-      type: "text",
-      title: ptitle(p),
-      text: by ? L(`Veren: ${rname(by)}`, `Granted By ${rname(by)}`) : L("Veren: Sunucu Sahibi", "Granted By Server Owner"),
-      color: roleColor(by),
-    });
-  }
-  if (admin && !owner) {
-    blocks.splice(1, 0, { type: "text", title: L("Yönetici", "Administrator"), text: L("Yönetici rolü tüm izinleri verir.", "An Administrator role grants every permission.") });
-  }
-  return blocks;
-}
-
-const tab = phoenix.ui.addProfileTab({
-  title: L("İzinler", "Permissions"),
-  async render(ctx) {
-    try {
-      return await build(ctx, tab);
-    } catch (e) {
-      phoenix.log.warn("permissions-viewer: izinler alınamadı", e);
-      return [{
-        type: "text",
-        title: L("Hata", "Error"),
-        text: L("İzinler alınamadı. Discord'a bağlı olduğunuzdan emin olun.", "Could not load permissions. Make sure Discord is connected."),
-      }];
-    }
-  },
-});
-
 // ---------------------------------------------------------------- popout section
 
 // Chips under the member's roles in the server profile popout, like Vencord:
-// one per permission, coloured by the first granting role in sort order.
+// one per permission, coloured by the first granting role in sort order. The
+// runtime passes the popout's server, falling back to the open one.
 async function chips(ctx) {
   const userId = ctx.userId;
   const guildId = ctx.guildId ?? phoenix.navigation.current()?.guildId;
@@ -583,35 +563,20 @@ const section = phoenix.ui.addProfileSection({
 
 // ---------------------------------------------------------------- menus
 
-const removers = [tab, section];
+// The only other entry: "View Permissions" on a person's right click menu
+// (the member list, a message's author).
+const removers = [section];
 if (phoenix.ui.addMenuAction) {
-  const label = L("İzinleri Görüntüle", "View Permissions");
   const nav = () => phoenix.navigation.current()?.guildId ?? null;
   removers.push(
     phoenix.ui.addMenuAction({
       target: "user",
-      label,
+      label: L("İzinleri Görüntüle", "View Permissions"),
       visible: () => !!nav(),
       onPress: (ctx) => {
         const g = nav();
         if (g) openModal({ kind: "user", id: ctx.userId ?? ctx.id }, g);
       },
-    }),
-    phoenix.ui.addMenuAction({
-      target: "channel",
-      label,
-      visible: (ctx) => !!(ctx.guildId ?? nav()),
-      onPress: (ctx) => {
-        const g = ctx.guildId ?? nav();
-        if (g) openModal({ kind: "channel", id: ctx.channelId ?? ctx.id }, g);
-      },
-    }),
-    // The server list's right click menu (Vencord's "guild-context"): every
-    // role of the server, as Vencord lists them.
-    phoenix.ui.addMenuAction({
-      target: "guild",
-      label: L("Sunucu İzinleri", "Server Permissions"),
-      onPress: (ctx) => openModal({ kind: "guild", id: ctx.id }, ctx.guildId ?? ctx.id),
     }),
   );
 }
@@ -625,4 +590,6 @@ phoenix.onUnload(() => {
     }
   }
   cache.clear();
+  failedAt.clear();
+  profileWaiters.clear();
 });

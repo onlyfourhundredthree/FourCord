@@ -83,6 +83,8 @@ fn read_file(path: &Path) -> Option<String> {
 /// The settings in `home` as a backup file's text, whole: what the user keeps
 /// in a file of their own.
 pub fn export(home: &Path) -> Result<String, String> {
+   // Plugin storage written behind its plugin reaches the files read here.
+   phoenix_runtime::flush_storage();
    let mut files = Map::new();
    let mut add = |key: String, text: Option<String>| {
       if let Some(text) = text

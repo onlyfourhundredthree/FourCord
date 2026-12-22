@@ -282,7 +282,8 @@ fn badges_of(user: u64) -> Option<Vec<Badge>> {
    }
 }
 
-/// `body` with `user`'s badges in front of the profile's own. Anything but a
+/// `body` with `user`'s badges (FourCord's, then plugins') after the profile's
+/// own. Anything but a
 /// profile object comes back as it was.
 #[must_use]
 pub fn inject(user: u64, body: Vec<u8>) -> Vec<u8> {
@@ -303,7 +304,9 @@ fn add(ours: &[Badge], body: Vec<u8>) -> Vec<u8> {
    add_all(ours.iter().map(Badge::to_discord).collect(), body)
 }
 
-fn add_all(front: Vec<serde_json::Value>, body: Vec<u8>) -> Vec<u8> {
+/// Puts `ours` after Discord's own badges (dropping any we added before, as a
+/// cached response might carry them).
+fn add_all(ours: Vec<serde_json::Value>, body: Vec<u8>) -> Vec<u8> {
    let Ok(serde_json::Value::Object(mut profile)) = serde_json::from_slice(&body) else {
       return body;
    };
@@ -314,13 +317,16 @@ fn add_all(front: Vec<serde_json::Value>, body: Vec<u8>) -> Vec<u8> {
       Some(serde_json::Value::Array(badges)) => badges,
       _ => Vec::new(),
    };
-   let mut badges = front;
-   badges.extend(theirs.into_iter().filter(|badge| {
-      badge
-         .get("id")
-         .and_then(serde_json::Value::as_str)
-         .is_none_or(|id| !id.starts_with(ICON_PREFIX))
-   }));
+   let mut badges: Vec<_> = theirs
+      .into_iter()
+      .filter(|badge| {
+         badge
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|id| !id.starts_with(ICON_PREFIX))
+      })
+      .collect();
+   badges.extend(ours);
    profile.insert("badges".to_owned(), serde_json::Value::Array(badges));
    serde_json::to_vec(&profile).unwrap_or(body)
 }
@@ -386,12 +392,12 @@ mod tests {
       assert_eq!(ours[0].link.as_deref(), Some("https://4cord.com/"));
       let profile = br#"{"user":{"id":"1078973188718993418"},"badges":[{"id":"premium","description":"Nitro","icon":"abc"}]}"#;
       let out: serde_json::Value = serde_json::from_slice(&add(ours, profile.to_vec())).unwrap();
-      assert_eq!(out["badges"][0]["id"], "4cord-4cord");
+      assert_eq!(out["badges"][0]["id"], "premium");
+      assert_eq!(out["badges"][1]["id"], "4cord-4cord");
       // Discord builds `{base}/badge-icons/{icon}.png`, which the site serves.
-      assert_eq!(out["badges"][0]["icon"], "4cord-4cord-7c62252c");
-      assert_eq!(out["badges"][0]["description"], "4Cord Geliştiricisi");
-      assert_eq!(out["badges"][0]["link"], "https://4cord.com/");
-      assert_eq!(out["badges"][1]["id"], "premium");
+      assert_eq!(out["badges"][1]["icon"], "4cord-4cord-7c62252c");
+      assert_eq!(out["badges"][1]["description"], "4Cord Geliştiricisi");
+      assert_eq!(out["badges"][1]["link"], "https://4cord.com/");
       assert_eq!(out["user"]["id"], "1078973188718993418");
    }
 
@@ -409,7 +415,7 @@ mod tests {
    }
 
    #[test]
-   fn badges_go_in_front_of_discords_own() {
+   fn badges_go_after_discords_own() {
       let ours = [Badge {
          id:          "dev".to_owned(),
          description: "4Cord Geliştiricisi".to_owned(),
@@ -420,9 +426,9 @@ mod tests {
       let out: serde_json::Value = serde_json::from_slice(&add(&ours, body.to_vec())).unwrap();
       let badges = out["badges"].as_array().unwrap();
       assert_eq!(badges.len(), 2);
-      assert_eq!(badges[0]["id"], "4cord-dev");
-      assert_eq!(badges[0]["icon"], "4cord-dev");
-      assert_eq!(badges[1]["id"], "hypesquad");
+      assert_eq!(badges[0]["id"], "hypesquad");
+      assert_eq!(badges[1]["id"], "4cord-dev");
+      assert_eq!(badges[1]["icon"], "4cord-dev");
       // Run twice, as a cached response might be, it adds nothing more.
       let again: serde_json::Value =
          serde_json::from_slice(&add(&ours, serde_json::to_vec(&out).unwrap())).unwrap();

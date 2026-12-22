@@ -75,6 +75,8 @@ unsafe extern "system" {
 
 pub fn install(image: &Image<'static>) -> crate::health::Outcome {
    let mut tally = crate::health::Tally::default();
+   // Window close and session end flush write-behind storage too.
+   phoenix_ui_desktop::set_on_shutdown(phoenix_runtime::flush_storage);
    for (what, done) in [
       ("restart script", redirect_script(image)),
       ("relaunch", hook_relaunch()),
@@ -165,9 +167,13 @@ unsafe extern "system" fn create_process_detour(
       std::mem::transmute::<*mut c_void, CreateProcessW>(CREATE_PROCESS.load(Ordering::Acquire))
    };
    // SAFETY: CreateProcessW takes a NUL-terminated command line or null.
-   let mut relaunch = unsafe { is_relaunch(command) }
-      .then(relaunch_command)
-      .flatten();
+   let is_relaunch = unsafe { is_relaunch(command) };
+   if is_relaunch {
+      // The old process exits right after this, so write-behind storage
+      // still inside its settle window would be lost.
+      let _ = std::panic::catch_unwind(phoenix_runtime::flush_storage);
+   }
+   let mut relaunch = is_relaunch.then(relaunch_command).flatten();
    let (app, command) = match &mut relaunch {
       Some((launcher, line)) => (launcher.as_ptr(), line.as_mut_ptr()),
       None => (app, command),

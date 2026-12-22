@@ -51,6 +51,14 @@ impl Engine {
          else {
             return;
          };
+         // Refused by the request budget unsent: `{ budget: true, retryAfter }`
+         // on the error tells a plugin to back off rather than retry now.
+         let budget = match &settlement {
+            Settlement::Discord(Err(discord::DiscordError::Budget { retry_after, .. })) => {
+               Some(u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX))
+            },
+            _ => None,
+         };
          let value: rquickjs::Result<Result<Value<'_>, String>> = match settlement {
             Settlement::Fetch(Ok(response)) => {
                response_object(&ctx, &response).map(|object| Ok(object.into_value()))
@@ -70,23 +78,22 @@ impl Engine {
             Settlement::Text(Ok(text)) => {
                rquickjs::String::from_str(ctx.clone(), &text).map(|text| Ok(text.into_value()))
             },
-            Settlement::Rows(Ok(rows)) => {
-               serde_json::to_string(&rows)
-                  .map_err(|err| Exception::throw_internal(&ctx, &err.to_string()))
-                  .and_then(|json| ctx.json_parse(json))
-                  .map(Ok)
-            },
             Settlement::Json(Ok(Some(json))) => ctx.json_parse(json).map(Ok),
             Settlement::Json(Ok(None)) => Ok(Ok(Value::new_null(ctx.clone()))),
             Settlement::Fetch(Err(err)) => Ok(Err(err.to_string())),
             Settlement::Discord(Err(err)) | Settlement::Text(Err(err)) => Ok(Err(err.to_string())),
-            Settlement::Rows(Err(err)) | Settlement::Json(Err(err)) => Ok(Err(err.to_string())),
+            Settlement::Json(Err(err)) => Ok(Err(err.to_string())),
          };
          let outcome = value.and_then(|value| {
             match value {
                Ok(value) => resolve.call::<_, ()>((value,)),
                Err(message) => {
-                  reject.call::<_, ()>((Exception::from_message(ctx.clone(), &message)?,))
+                  let error = Exception::from_message(ctx.clone(), &message)?;
+                  if let Some(retry_after) = budget {
+                     error.set("budget", true)?;
+                     error.set("retryAfter", retry_after)?;
+                  }
+                  reject.call::<_, ()>((error,))
                },
             }
          });
@@ -104,7 +111,7 @@ pub enum Settlement {
    Discord(Result<fetch::Response, discord::DiscordError>),
    Text(Result<String, discord::DiscordError>),
    Int(Result<i32, String>),
-   Rows(Result<store::Rows, store::StoreError>),
+   /// JSON a worker serialized, so the engine only parses it.
    Json(Result<Option<String>, store::StoreError>),
 }
 

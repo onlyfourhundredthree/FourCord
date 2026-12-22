@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.1.1
+// @version 1.1.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -38,7 +38,10 @@ const settings = phoenix.settings.define({
 // Discord hands out a short-lived Spotify token for the connected account, so the plugin never
 // holds Spotify credentials of its own. It is cached until just before it expires.
 const API = "https://api.spotify.com/v1/me/player";
+/// Player reads while something plays and Discord is in front.
 const POLL_MS = 5000;
+/// Player reads while nothing plays: no track, paused, or nothing linked.
+const IDLE_POLL_MS = 15000;
 const TICK_MS = 1000;
 const AUTO_HIDE_MS = 5 * 60 * 1000;
 const DEBOUNCE_MS = 300;
@@ -127,7 +130,12 @@ async function spotify(method, path = "", query = "") {
     method,
     headers: { Authorization: `Bearer ${value}` },
   });
-  if (res.status === 401) token = null;
+  if (res.status === 401) {
+    // A token Spotify refuses before its time: back off before asking Discord for another, so
+    // a token Spotify keeps refusing can't turn every poll into a Discord request.
+    token = null;
+    tokenRetryAt = Math.max(tokenRetryAt, Date.now() + FAIL_BACKOFF_MS);
+  }
   return res;
 }
 
@@ -430,12 +438,23 @@ phoenix.onUnload(() => {
   panel();
 });
 
-// One loop: re-read Spotify every POLL_MS, redraw every TICK_MS so the bar moves between reads.
+/// Whether Discord is in front; true where the runtime can't tell.
+function inFront() {
+  try {
+    return phoenix.isForeground?.() !== false;
+  } catch {
+    return true;
+  }
+}
+
+// One loop: re-read Spotify every POLL_MS while a track plays (IDLE_POLL_MS when nothing does),
+// only while Discord is in front, and redraw every TICK_MS so the bar moves between reads.
 (async () => {
   let last = 0;
   while (!stopped) {
+    const every = state?.item && state.is_playing ? POLL_MS : IDLE_POLL_MS;
     // No token and inside the backoff window: don't poll the player, check again afterwards.
-    if (Date.now() - last >= POLL_MS && (token || Date.now() >= tokenRetryAt)) {
+    if (Date.now() - last >= every && inFront() && (token || Date.now() >= tokenRetryAt)) {
       last = Date.now();
       await refresh();
     }

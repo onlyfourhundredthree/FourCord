@@ -352,6 +352,8 @@
 
   #net-note { color: var(--accent); font-size: 12px; }
   #net-hidden { color: var(--faint); font-size: 12px; }
+  #net-budget { color: var(--faint); font-size: 12px; }
+  #net-budget.paused { color: var(--accent); }
 
   .menu {
     position: fixed;
@@ -407,6 +409,7 @@
   <div class="tools hidden" data-for="network">
     <span id="net-note" role="status"></span>
     <span id="net-hidden"></span>
+    <span id="net-budget"></span>
     <label class="follow" title="Telemetriyi (/science, /metrics) ve oyun derlemesi yoklamalarını gizler"><input type="checkbox" id="net-noise" checked /> Gürültüyü gizle</label>
     <input type="search" id="net-filter" placeholder="Filtrele (-terim gizler)" aria-label="İstekleri filtrele, başındaki eksi eşleşmeleri gizler" />
     <button id="net-clear" class="ghost" title="Listeyi temizle">Temizle</button>
@@ -1062,7 +1065,26 @@ function showSub(name) {
   }
 }
 
+// Plugin requests' budget: totals in the toolbar, each plugin and route in its tooltip.
+async function pollBudget() {
+  let budget;
+  try { budget = JSON.parse(await api('/budget')); } catch { return; }
+  const sum = (key) => budget.rows.reduce((total, row) => total + row[key], 0);
+  const el = $('net-budget');
+  const paused = budget.paused
+    ? ` · duraklatıldı (${budget.paused.reason === 'verification' ? 'doğrulama' : '429'}, ${Math.ceil(budget.paused.ms / 1000)} sn)`
+    : '';
+  el.textContent = budget.rows.length || paused
+    ? `Eklenti: ${sum('sent')} gönderildi · ${sum('delayed')} bekletildi · ${sum('rejected')} reddedildi · ${sum('limited')} 429${paused}`
+    : '';
+  el.classList.toggle('paused', Boolean(budget.paused));
+  el.title = budget.rows
+    .map((row) => `${row.plugin} ${row.route}: ${row.sent} gönderildi, ${row.delayed} bekletildi, ${row.rejected} reddedildi, ${row.limited} 429`)
+    .join('\n');
+}
+
 async function pollNet() {
+  pollBudget();
   try {
     const text = await api('/http');
     if (text === lastList) return;

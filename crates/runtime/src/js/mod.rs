@@ -5,6 +5,7 @@ pub mod http;
 mod intercept;
 mod lockdown;
 pub mod messages;
+mod perf;
 mod settings;
 mod source_error;
 mod storage;
@@ -400,8 +401,11 @@ impl Engine {
    }
 
    /// Runs `work` in the engine's context, then the promise reactions it
-   /// queued.
+   /// queued. Profiled per caller, every way native code reaches plugin JS
+   /// going through here.
+   #[track_caller]
    pub fn with<R>(&self, work: impl FnOnce(Ctx<'_>) -> R) -> R {
+      let _span = crate::perf::here();
       self.budget.restart();
       let result = self.context.with(work);
       self.drain();
@@ -414,6 +418,7 @@ impl Engine {
    /// after [`OVERRUNS`] entries is starved, since starving fails every
    /// plugin's pending jobs.
    fn drain(&self) {
+      let _span = crate::perf_span!("js promise jobs");
       self.budget.restart();
       while !self.budget.spent() {
          match self.runtime.execute_pending_job() {
@@ -679,6 +684,8 @@ impl Engine {
          }
          hooks.retain(|_, list| !list.is_empty());
       });
+      // After `onUnload`, which may have stored something last.
+      storage::flush(name);
    }
 
    pub fn set_enabled(&mut self, name: &str, enabled: bool) -> Result<(), crate::ToggleError> {
@@ -863,6 +870,7 @@ impl Engine {
                if let Some(platform) = crate::platform() {
                   platform.console(&ctx, &phoenix)?;
                }
+               perf::install(&ctx, &phoenix)?;
                ctx.globals().set("phoenix", phoenix)?;
             }
             let result = ctx.eval::<Value<'_>, _>(code)?;
@@ -1203,6 +1211,9 @@ fn api<'js>(
          crate::account::current_user().map(|id| id.to_string())
       })?,
    )?;
+   // Whether Discord's window is in front, or null where the platform can't
+   // tell, so pollers can stand down in the background.
+   api.set("isForeground", Function::new(ctx.clone(), crate::foreground)?)?;
    // The interface language, "tr" or "en", for plugins that draw text in both.
    api.set(
       "language",

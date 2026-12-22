@@ -573,13 +573,30 @@ fn switch_row(ix: &Index<'_>, needle: &[u8], div_new: usize) -> Found<SwitchRow>
       return Err(format!("the {what} row's first call {switch_new:#x} builds no Switch"));
    }
    let page_regs = regs_of(ix, &steps);
+   let held = |site: usize, reg: Option<Reg>| {
+      let at = steps.iter().position(|step| step.at == site)?;
+      Some(page_regs[at][usize::from(reg?)]).filter(|val| *val != Val::Unknown)
+   };
+   // 2.0.102086 builds the label's text in two calls: one takes the key from
+   // the blob and returns the lookup's arguments, the next takes those through
+   // its first argument after the return slot and formats the text. That one
+   // loads nothing from the blob, so the call right after a lookup that takes
+   // the lookup's return slot is dropped as its tail.
+   let mut lookup = None;
    let setters = rest
       .iter()
       .filter(|&&(site, callee)| {
+         let tail_of = lookup.take();
+         if gap_loads(site).any(|target| (hit..hit + BLOB).contains(&target)) {
+            lookup = held(site, Some(ix.isa.sret()));
+            return false;
+         }
+         if tail_of.is_some() && held(site, ix.isa.slot_arg(0)) == tail_of {
+            return false;
+         }
          ix.function(callee).is_some_and(|func| func.size() > GLUE)
             && !ix.is_block_copy(callee)
             && !copies(ix, &steps, &page_regs, site)
-            && !gap_loads(site).any(|target| (hit..hit + BLOB).contains(&target))
       })
       .map(|&(_, callee)| callee)
       .collect::<Vec<usize>>();

@@ -10,6 +10,7 @@ mod backdrop;
 mod backup;
 mod badge_art;
 mod badge_icons;
+mod badge_row;
 mod badges;
 mod builtins;
 mod cache;
@@ -887,6 +888,27 @@ impl Platform for Desktop {
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
       discord::authorize(request)
+   }
+
+   #[cfg(windows)]
+   fn foreground(&self) -> Option<bool> {
+      #[link(name = "user32")]
+      unsafe extern "system" {
+         // Handles as `isize`, as `os.rs` declares them.
+         fn GetForegroundWindow() -> isize;
+         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+      }
+      // SAFETY: takes no arguments and returns a handle, 0 when no window is
+      // in front.
+      let front = unsafe { GetForegroundWindow() };
+      if front == 0 {
+         return Some(false);
+      }
+      let mut process = 0;
+      // SAFETY: `front` is a window handle just returned, and a stale one
+      // only makes the call return 0; `process` is a live `u32` to write.
+      unsafe { GetWindowThreadProcessId(front, &raw mut process) };
+      Some(process == std::process::id())
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]

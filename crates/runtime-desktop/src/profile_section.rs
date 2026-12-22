@@ -3,10 +3,12 @@
 //!
 //! The element layout hook ([`crate::elements`]) puts them last in the first
 //! container Discord lays out under the `pb-roles` ID: the role list of the
-//! profile popout a server member opens with, and of the full profile. A
-//! profile outside a server has no role list, so they show only in servers.
-//! Whose profile it is comes from the profile Discord fetched last, and the
-//! server from that fetch's `guild_id`. Plugins render on a worker thread and
+//! profile popout a server member opens with, and of the full profile. That ID
+//! is a `NamedInteger` on the role list's host, which can sit a view and the
+//! list's own ID above the container. A profile outside a server has no role
+//! list, so they show only in servers. Whose profile it is comes from the
+//! profile Discord fetched last, and the server from that fetch's `guild_id`,
+//! else the server open now. Plugins render on a worker thread and
 //! what they return is kept per user and server, so the layout never waits on
 //! them.
 
@@ -18,6 +20,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicU64,
          AtomicUsize,
          Ordering,
@@ -85,10 +88,14 @@ pub fn set_active_count(count: usize) {
 }
 
 /// The profile open now: the user Discord fetched a profile of last, and the
-/// server it fetched it for.
+/// server it fetched it for, else the server open now, as a fetch without a
+/// `guild_id` still lays out a server member's role list there. Runs in the
+/// per-Div layout hook, so it only reads the cached location, never the store.
 pub fn current() -> Option<Key> {
    let user = phoenix_runtime::badges::last_profile_user()?;
-   Some((user, phoenix_runtime::badges::last_profile_guild().unwrap_or(0)))
+   let guild = phoenix_runtime::badges::last_profile_guild()
+      .or_else(|| phoenix_runtime::navigation::cached().and_then(|here| here.guild));
+   Some((user, guild.unwrap_or(0)))
 }
 
 /// Where the cache stands, read before a render so [`store`] drops what was
@@ -185,7 +192,14 @@ fn worker() -> Option<&'static mpsc::Sender<Key>> {
 /// The sections of the profile open now, a column to put last in its role
 /// list, or `None` while none has anything to show.
 pub fn element() -> Option<RawAnyElement> {
-   let sections = lookup(current()?);
+   static UNKNOWN: AtomicBool = AtomicBool::new(false);
+   let Some(key) = current() else {
+      if !UNKNOWN.swap(true, Ordering::Relaxed) {
+         log::info!("profile sections: a role list laid out before any profile fetch was seen");
+      }
+      return None;
+   };
+   let sections = lookup(key);
    if sections.is_empty() {
       return None;
    }

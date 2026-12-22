@@ -529,7 +529,7 @@ extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
 
 /// The callee of the call at `site`, before it is hooked: `call rel32`, or
 /// through a pointer slot in ELF builds.
-fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
+pub fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
    let code = image.read(site, 6).or_else(|| image.read(site, 5))?;
    phoenix_hook::x86::call_target(image, code, site).map(|(_, callee)| callee)
 }
@@ -688,9 +688,11 @@ static ORIG_ADDS: [OnceLock<AddNameFn>; ADDS] = [const { OnceLock::new() }; ADDS
 
 #[cfg(x86_desktop)]
 std::thread_local! {
-   /// The user id the member name builder last took on this thread, until
-   /// the row adds that name.
-   static BUILT_FOR: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+   /// What the member decorations drew for the user the member name builder
+   /// last took on this thread, less the `side: "inline"` ones it drew inside
+   /// the name, until the row adds that name.
+   static BUILT_FOR: std::cell::RefCell<Option<Vec<RenderedAccessory>>> =
+      const { std::cell::RefCell::new(None) };
 }
 
 /// Points every call to the member name builder at [`builder_detour`], which
@@ -835,19 +837,20 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
    };
    // SAFETY: forwards the add's own arguments.
    let row = unsafe { orig(row, parts) };
-   let user_id = BUILT_FOR.replace(0);
-   if user_id < MIN_SNOWFLAKE || row.is_null() || !MEMBERS.active() {
+   let Some(drawn) = BUILT_FOR.take() else {
+      return row;
+   };
+   if drawn.is_empty() || row.is_null() || !MEMBERS.active() {
       return row;
    }
-   match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
-      Ok(Some(drawn)) => crate::headers::append_to_node(row, drawn, ICON_SIZE),
-      _ => row,
-   }
+   crate::headers::append_to_node(row, drawn, ICON_SIZE)
 }
 
-/// Notes the user id the member name builder takes for [`add_name_detour`].
-/// Arguments past the builder's own are the caller's stack, read and passed
-/// back untouched.
+/// Looks up what the member decorations drew for the user the member name
+/// builder takes: the `side: "inline"` ones go inside the name it returns,
+/// right after the name, and the rest wait for [`add_name_detour`]. Arguments
+/// past the builder's own are the caller's stack, read and passed back
+/// untouched.
 #[cfg(x86_desktop)]
 unsafe extern "C" fn builder_detour(
    user_id: u64,
@@ -862,9 +865,29 @@ unsafe extern "C" fn builder_detour(
    let Some(orig) = ORIG_BUILDER.get() else {
       return std::ptr::null_mut();
    };
-   BUILT_FOR.set(user_id);
    // SAFETY: forwards the builder's own arguments.
-   unsafe { orig(user_id, a1, a2, a3, a4, a5, a6, a7) }
+   let name = unsafe { orig(user_id, a1, a2, a3, a4, a5, a6, a7) };
+   let drawn = if user_id >= MIN_SNOWFLAKE && MEMBERS.active() {
+      std::panic::catch_unwind(|| MEMBERS.lookup(user_id))
+         .ok()
+         .flatten()
+   } else {
+      None
+   };
+   let Some(drawn) = drawn else {
+      BUILT_FOR.set(None);
+      return name;
+   };
+   let (inline, rest) = drawn
+      .into_iter()
+      .partition::<Vec<_>, _>(|item| item.side == Side::Inline);
+   BUILT_FOR.set(Some(rest));
+   if inline.is_empty() || name.is_null() {
+      return name;
+   }
+   // The name builder hands back a node the row then moves into its parts, so
+   // the decorations follow the name inside the name's own box.
+   crate::headers::append_to_node(name, inline, ICON_SIZE)
 }
 
 unsafe extern "C" fn name_child_detour(

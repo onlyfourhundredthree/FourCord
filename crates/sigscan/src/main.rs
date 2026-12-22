@@ -695,6 +695,27 @@ fn check(
                      )
                   })
             });
+            checks.report("header row end", || {
+               header
+                  .as_ref()
+                  .map_err(|_| "needs the message header".to_owned())
+                  .and_then(|header| locate::header::header_ends(ix, header))
+                  .map(|ends| {
+                     ends
+                        .iter()
+                        .map(|end| end.map_or_else(|| "none".to_owned(), at))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                  })
+            });
+            // The badge row's host ID `addProfileBadgeDecoration` finds at
+            // layout, with no code locator of its own.
+            checks.report("profile badges id", || {
+               match ix.text(b"profile-badges").len() {
+                  0 => Err("\"profile-badges\" is not in the file".to_owned()),
+                  found => Ok(format!("{found} literal(s)")),
+               }
+            });
          },
          // Desktop Phoenix built for arm64, on macOS or Linux.
          Machine::Aarch64 if !image.find_data(DESKTOP_GATE).is_empty() => {

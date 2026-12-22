@@ -2360,7 +2360,16 @@ fn set_install_status(status: FieldStatus) {
 
 pub fn refresh_overlays() {
    #[cfg(any(x86_desktop, target_os = "macos"))]
-   crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Overlays]);
+   {
+      static FALLBACK: crate::redraw::Diag = crate::redraw::Diag::new();
+      if !crate::redraw::invalidate(&[crate::redraw::Target::Overlays]) {
+         FALLBACK.log(format_args!(
+            "desktop modal: overlays wake requested via a forced frame (no drawn Overlays view or \
+             no transport yet)"
+         ));
+         crate::redraw::force_frame();
+      }
+   }
    #[cfg(not(any(x86_desktop, target_os = "macos")))]
    force_redraw();
 }

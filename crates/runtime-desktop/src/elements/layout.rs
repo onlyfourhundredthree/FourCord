@@ -18,7 +18,13 @@ use std::{
    },
    ptr,
    rc::Rc,
-   sync::Once,
+   sync::{
+      Once,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
+   },
 };
 
 use phoenix_sigs::locate::{
@@ -260,6 +266,7 @@ unsafe fn lay_out_div(call: Call) -> usize {
 /// What a `Div`'s layout undoes as it ends: its frame, and the count of added
 /// elements being laid out.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each undoes one thing on leave")]
 struct Leave {
    depth:  Option<usize>,
    adding: bool,
@@ -267,9 +274,14 @@ struct Leave {
    nested: bool,
    /// Set [`IN_ROLES`], having put the profile sections in.
    roles:  bool,
+   /// Set [`IN_BADGES`], having found the badge row's container.
+   badges: bool,
 }
 
 thread_local! {
+   /// Whether the badge row's container is laying out, so the containers
+   /// inside it, under the same ID, get no plugin row.
+   static IN_BADGES: Cell<bool> = const { Cell::new(false) };
    /// How many `Div`s are laying out around the one entering, counted while
    /// a theme has a background picture: a window's outermost has none.
    static NESTED: Cell<usize> = const { Cell::new(0) };
@@ -299,61 +311,152 @@ fn root_key(stack: &Stack<'_>) -> RootKey {
    Some(key)
 }
 
-/// Each window's root view, by the window's address: the first top-level
-/// `Div` a window lays out is its root's, as GPUI draws the root before its
+/// A hash of `stack`'s whole path: each entry's name, or its tag and first
+/// payload word as [`RootKey`] takes them. Tells one top-level `Div` from
+/// another at the same depth (a sibling view, a list row) without keeping
+/// the stack.
+fn path_hash(stack: &Stack<'_>) -> u64 {
+   fn eat(hash: &mut u64, bytes: &[u8]) {
+      for &byte in bytes {
+         *hash ^= u64::from(byte);
+         *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+      }
+   }
+   let mut hash = 0xCBF2_9CE4_8422_2325;
+   for index in 0..stack.len() {
+      if let Some(name) = stack.name(index) {
+         eat(&mut hash, &[0xFE]);
+         eat(&mut hash, name);
+      } else if let Some(entry) = stack.entry(index) {
+         eat(&mut hash, &entry[..1]);
+         eat(&mut hash, entry.get(8..16).unwrap_or_default());
+      }
+   }
+   hash
+}
+
+/// `stack`'s path for the log: its names, `_` for an entry without one.
+fn describe(stack: &Stack<'_>) -> String {
+   let parts = (0..stack.len())
+      .map(|index| stack.name(index).map_or_else(|| "_".into(), String::from_utf8_lossy))
+      .collect::<Vec<_>>();
+   parts.join(" > ")
+}
+
+/// A `Div` laid out with no other around it: list rows and cached views,
+/// laid out as roots of their own, are, as are the window's root, its
 /// deferred elements, prompts and tooltips.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TopLevel {
+   key:    RootKey,
+   /// The ID stack's length, with the `Div`'s own ID if it has one.
+   depth:  usize,
+   path:   u64,
+   has_id: bool,
+}
+
+/// What [`Roots::accept`] made of a top-level `Div`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+   /// The window's root: the picture goes in.
+   Root,
+   /// The shallowest of its window so far, learned as the root to be.
+   Shallower,
+   /// Another, or the root before it is trusted.
+   Other,
+}
+
+/// A window's root as learned so far.
+#[derive(Clone, Copy)]
+struct Learned {
+   window: usize,
+   /// The shallowest top-level `Div` under the window's key.
+   root:   TopLevel,
+   /// Top-level `Div`s under the key since `root` was learned.
+   seen:   u32,
+   /// Top-level `Div`s in a row under another key.
+   misses: u32,
+}
+
+/// Each window's root, by the window's address. Every element of a window
+/// is laid out under its root view's ID, the first on the stack, and its
+/// root `Div` is the shallowest of them: a list row or a cached view, laid
+/// out alone, is under the root's path, and a deferred element under the
+/// path of the element that made it. A tooltip or a prompt, a view of its
+/// own, has another first ID. What the root's `Div` looks like is learned,
+/// as the first one a window lays out need not be it, and trusted after
+/// [`Self::WARM`] more.
 struct Roots {
-   /// Window, root key, top-level `Div`s since the root's last, oldest first.
-   windows: [(usize, RootKey, u32); Self::WINDOWS],
+   /// Oldest first.
+   windows: [Learned; Self::WINDOWS],
    len:     usize,
 }
 
 impl Roots {
    /// The most windows remembered; past it the oldest is forgotten.
    const WINDOWS: usize = 16;
-   /// Top-level `Div`s in a row without the root's after which a window is
-   /// taken to be new, at a reused address, and its root learned again. A
-   /// live root lays out every frame, so only a few others come between.
+   /// Top-level `Div`s in a row under another first ID after which a window
+   /// is taken to be new, at a reused address, or to have a new root view,
+   /// and its root learned again. Only a tooltip or a prompt comes between.
    const MISSES: u32 = 32;
+   /// Top-level `Div`s under a window's key after which the shallowest is
+   /// trusted to be the root: a root lays out whenever any view in it
+   /// changes, well within these.
+   const WARM: u32 = 64;
 
    const fn new() -> Self {
-      Self { windows: [(0, None, 0); Self::WINDOWS], len: 0 }
+      const EMPTY: Learned = Learned {
+         window: 0,
+         root:   TopLevel { key: None, depth: 0, path: 0, has_id: false },
+         seen:   0,
+         misses: 0,
+      };
+      Self { windows: [EMPTY; Self::WINDOWS], len: 0 }
    }
 
-   /// Whether a top-level `Div` with `key` in `window` is the root's, learning
-   /// it if the window has none.
-   fn accept(&mut self, window: usize, key: RootKey) -> bool {
+   /// What `top`, laid out in `window`, is: its root once learned, learning
+   /// it as it goes.
+   fn accept(&mut self, window: usize, top: TopLevel) -> Verdict {
+      let fresh = Learned { window, root: top, seen: 0, misses: 0 };
       let known = &mut self.windows[..self.len];
-      if let Some(slot) = known.iter_mut().find(|slot| slot.0 == window) {
-         if slot.1 == key {
-            slot.2 = 0;
-            return true;
+      let Some(slot) = known.iter_mut().find(|slot| slot.window == window) else {
+         if self.len == Self::WINDOWS {
+            self.windows.copy_within(1.., 0);
+            self.len -= 1;
          }
-         slot.2 += 1;
-         if slot.2 <= Self::MISSES {
-            return false;
+         self.windows[self.len] = fresh;
+         self.len += 1;
+         return Verdict::Shallower;
+      };
+      if slot.root.key != top.key {
+         slot.misses += 1;
+         if slot.misses > Self::MISSES {
+            *slot = fresh;
+            return Verdict::Shallower;
          }
-         *slot = (window, key, 0);
-         return true;
+         return Verdict::Other;
       }
-      if self.len == Self::WINDOWS {
-         self.windows.copy_within(1.., 0);
-         self.len -= 1;
+      slot.misses = 0;
+      if top.depth < slot.root.depth {
+         *slot = fresh;
+         return Verdict::Shallower;
       }
-      self.windows[self.len] = (window, key, 0);
-      self.len += 1;
-      true
+      slot.seen = slot.seen.saturating_add(1);
+      if top == slot.root && slot.seen >= Self::WARM { Verdict::Root } else { Verdict::Other }
    }
 }
 
 impl Drop for Leave {
    fn drop(&mut self) {
-      let Self { depth, adding, nested, roles } = *self;
+      let Self { depth, adding, nested, roles, badges } = *self;
       if nested {
          let _ = NESTED.try_with(|cell| cell.set(cell.get().saturating_sub(1)));
       }
       if roles {
          let _ = IN_ROLES.try_with(|cell| cell.set(false));
+      }
+      if badges {
+         let _ = IN_BADGES.try_with(|cell| cell.set(false));
       }
       if depth.is_none() && !adding {
          return;
@@ -386,9 +489,13 @@ unsafe fn enter(call: &Call) -> Leave {
    let previewing = previews();
    let walling = crate::wallpaper::wanted();
    let sectioning = crate::profile_section::wanted();
-   if adding() || !(inspecting || styling || previewing || walling || sectioning) {
+   let badging = crate::badge_row::wanted();
+   if adding() || !(inspecting || styling || previewing || walling || sectioning || badging) {
       return leave;
    }
+   // Lock-free, and one relaxed load while the profiler is off: this runs for
+   // every `Div` of every frame.
+   let _span = phoenix_runtime::perf_span!("layout enter");
    let [window, _, env, ..] = call.x;
    // SAFETY: the closure whose first word is the `Div` being laid out.
    let div = if env == 0 { ptr::null_mut() } else { unsafe { *(env as *const *mut u8) } };
@@ -408,6 +515,13 @@ unsafe fn enter(call: &Call) -> Leave {
       guard("adding profile sections", || leave.roles = unsafe { roles_list(window, div) });
       if leave.roles {
          let _ = IN_ROLES.try_with(|cell| cell.set(true));
+      }
+   }
+   if badging && !IN_BADGES.try_with(Cell::get).unwrap_or(true) {
+      // SAFETY: Discord's live window and the `Div` it is laying out.
+      guard("adding profile badge decorations", || leave.badges = unsafe { badge_row(window, div) });
+      if leave.badges {
+         let _ = IN_BADGES.try_with(|cell| cell.set(true));
       }
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
@@ -466,13 +580,10 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
 }
 
 /// Puts the theme's background picture first in `div`, a window's outermost
-/// container, laid over all of it and under everything else in it. A
-/// deferred element (a popup, a menu) lays out outermost too, but under the
-/// named IDs of where it was made, so only a `Div` with no name above it gets
-/// one. Every view pushes its unnamed entity ID, so the window root's `Div`
-/// has the root view's (and any wrapping view's) above it; a tooltip or a
-/// prompt, laid out as a view of its own, has only its own, so [`Roots`]
-/// keeps each window's root and only its `Div` gets one.
+/// container, laid over all of it and under everything else in it. Many
+/// `Div`s lay out with none around them (list rows, cached views, deferred
+/// elements, tooltips); [`Roots`] learns which is the window's root, the
+/// shallowest under the root view's ID, and only its `Div` gets one.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
@@ -503,24 +614,35 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
       !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
    };
-   let above = stack.len().saturating_sub(usize::from(has_id));
-   if (0..above).any(|index| stack.name(index).is_some()) {
-      once!(
-         "wallpaper: skipped a Div under named IDs (stack {}, own ID {has_id})",
-         stack.len()
-      );
-      return;
-   }
-   let key = root_key(&stack);
-   let root = ROOTS
-      .try_with(|roots| roots.try_borrow_mut().is_ok_and(|mut roots| roots.accept(window, key)))
-      .unwrap_or(false);
-   if !root {
-      once!(
-         "wallpaper: skipped a non-root top-level view (stack {}, own ID {has_id})",
-         stack.len()
-      );
-      return;
+   let top = TopLevel {
+      key: root_key(&stack),
+      depth: stack.len(),
+      path: path_hash(&stack),
+      has_id,
+   };
+   let verdict = ROOTS
+      .try_with(|roots| roots.try_borrow_mut().map(|mut roots| roots.accept(window, top)))
+      .ok()
+      .and_then(Result::ok)
+      .unwrap_or(Verdict::Other);
+   match verdict {
+      Verdict::Root => {},
+      Verdict::Shallower => {
+         // A handful at most per window, as the depth only drops.
+         static LEARNED: AtomicU32 = AtomicU32::new(0);
+         if LEARNED.fetch_add(1, Ordering::Relaxed) < 24 {
+            log::warn!(
+               "wallpaper: window root so far: depth {}, own ID {has_id}, path {}",
+               stack.len(),
+               describe(&stack)
+            );
+         }
+         return;
+      },
+      Verdict::Other => {
+         once!("wallpaper: skipped a top-level Div, not the window root (depth {})", stack.len());
+         return;
+      },
    }
    let Some(url) = crate::wallpaper::url() else {
       once!("wallpaper: skipped, no picture showing");
@@ -550,8 +672,9 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
    });
    if let Some(picture) = picture {
       once!(
-         "wallpaper: picture put in a root Div (stack {}, own ID {has_id}) from {url}",
-         stack.len()
+         "wallpaper: picture put in the window root (depth {}, own ID {has_id}, path {}) from {url}",
+         stack.len(),
+         describe(&stack)
       );
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, vec![picture], Vec::new(), false) };
@@ -604,14 +727,54 @@ unsafe fn preview_row(window: usize, div: *mut u8) {
    unsafe { crate::views::fill(div, vec![row], Vec::new(), false) };
 }
 
+/// How many entries at the top of the ID stack [`roles_list`] reads for the
+/// role list's `pb-roles` ID: the `Div`'s own, the view's that can hold it,
+/// and the host's above them, with one to spare.
+const ROLES_DEPTH: usize = 4;
+
+thread_local! {
+   /// The window and ID stack index of the `pb-roles` entry whose first
+   /// container got the profile sections, held until a `Div` lays out
+   /// outside that entry, so its other containers get none.
+   static ROLES_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// [`ROLES_CLAIM`] for the `profile-badges` entry and the badge row.
+   static BADGES_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// Where `id` is within [`ROLES_DEPTH`] entries of the top of `stack`, for
+/// the first container laid out under that entry only: the others under it,
+/// siblings included, find it in `held` and get nothing, until a `Div` lays
+/// out outside it, as the next frame's outer ones do. One ID compare per `Div`
+/// on top of the search.
+fn claim(
+   held: &'static std::thread::LocalKey<Cell<Option<(usize, usize)>>>,
+   window: usize,
+   stack: &Stack<'_>,
+   id: &[u8],
+) -> Option<usize> {
+   let len = stack.len();
+   if let Some((claimed, at)) = held.try_with(Cell::get).ok()? {
+      if claimed == window && at < len && stack.name(at) == Some(id) {
+         return None;
+      }
+      let _ = held.try_with(|cell| cell.set(None));
+   }
+   let at = (len.saturating_sub(ROLES_DEPTH)..len)
+      .rev()
+      .find(|&index| stack.name(index) == Some(id))?;
+   let _ = held.try_with(|cell| cell.set(Some((window, at))));
+   Some(at)
+}
+
 /// Puts the plugins' profile sections last in `div` when it is the outermost
 /// container of a profile's role list: the first laid out under the
-/// `pb-roles` ID, its own ID or the one above it. Whether it is that
-/// container, so the ones inside it are not.
+/// `pb-roles` ID, within [`ROLES_DEPTH`] entries of the top of the ID stack.
+/// Whether it is that container, so the ones inside it are not.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
+   static LOGGED: Once = Once::new();
    let Some(found) = FOUND.get() else {
       return false;
    };
@@ -624,14 +787,52 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
       return false;
    };
    let len = stack.len();
-   let named = (len.saturating_sub(2)..len)
-      .any(|index| stack.name(index) == Some(crate::profile_section::ROLES_ID));
-   if !named {
+   // Nearest first: under the host, a view's entry and the list's own ID can
+   // come before the container, which the two nearest alone would miss.
+   let Some(at) = claim(&ROLES_CLAIM, window, &stack, crate::profile_section::ROLES_ID) else {
       return false;
-   }
+   };
+   LOGGED.call_once(|| {
+      log::info!("profile sections: role list found, {} ID(s) under pb-roles", len - 1 - at);
+   });
    if let Some(sections) = crate::profile_section::element() {
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
+   }
+   true
+}
+
+/// Puts the plugins' profile badge decorations last in `div`, right of its
+/// box, when it is the outermost container of a profile's badge row: the
+/// first laid out under the `profile-badges` ID, within [`ROLES_DEPTH`]
+/// entries of the top of the ID stack. Whether it is that container, so the
+/// ones inside it are not.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
+   static LOGGED: Once = Once::new();
+   let Some(found) = FOUND.get() else {
+      return false;
+   };
+   if div.is_null() {
+      return false;
+   }
+   // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s
+   // own ID when it has one.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return false;
+   };
+   let len = stack.len();
+   let Some(at) = claim(&BADGES_CLAIM, window, &stack, crate::badge_row::BADGES_ID) else {
+      return false;
+   };
+   LOGGED.call_once(|| {
+      log::info!("profile badge decorations: badge row found, {} ID(s) under profile-badges", len - 1 - at);
+   });
+   if let Some(row) = crate::badge_row::element() {
+      // SAFETY: the live `Div` being laid out, before it lays out its children.
+      unsafe { crate::views::fill(div, Vec::new(), vec![row], false) };
    }
    true
 }
@@ -1279,27 +1480,76 @@ mod tests {
       },
    };
 
-   #[test]
-   fn only_each_windows_first_top_level_view_is_its_root() {
-      let (root, tooltip) = (Some([1; 9]), Some([2; 9]));
-      let mut roots = Roots::new();
-      assert!(roots.accept(10, root));
-      assert!(!roots.accept(10, tooltip));
-      assert!(roots.accept(10, root));
-      // Another window learns its own.
-      assert!(roots.accept(20, tooltip));
-      assert!(!roots.accept(20, root));
-      // A reused address: the old root stops coming, the new one is learned.
-      for _ in 0..Roots::MISSES {
-         assert!(!roots.accept(10, tooltip));
+   /// A top-level `Div` of `names` (`None` for an unnamed ID), the first
+   /// entry carrying view `view`'s ID.
+   fn top_level(view: u8, names: &[Option<&'static str>], has_id: bool) -> TopLevel {
+      let mut bytes = stack(&[&[None], names].concat());
+      bytes[8] = view;
+      let stack = Stack::new(&bytes);
+      TopLevel {
+         key: root_key(&stack),
+         depth: stack.len(),
+         path: path_hash(&stack),
+         has_id,
       }
-      assert!(roots.accept(10, tooltip));
-      assert!(!roots.accept(10, root));
+   }
+
+   /// Lays out `filler`, not the root, as often as the root takes to be trusted.
+   fn warm(roots: &mut Roots, window: usize, filler: TopLevel) {
+      for _ in 0..Roots::WARM {
+         assert_eq!(roots.accept(window, filler), Verdict::Other);
+      }
+   }
+
+   #[test]
+   fn a_windows_root_is_its_shallowest_top_level_div_under_its_root_view() {
+      let row = top_level(1, &[Some("app"), None, Some("chat"), Some("chat-row-1")], true);
+      let other_row = top_level(1, &[Some("app"), None, Some("chat"), Some("chat-row-2")], true);
+      let root = top_level(1, &[Some("app")], true);
+      let sidebar = top_level(1, &[Some("app"), None], false);
+      // Deferred from an unnamed child of the root: the root's path, no own ID.
+      let menu = top_level(1, &[Some("app")], false);
+      let tooltip = top_level(2, &[], false);
+      let mut roots = Roots::new();
+      // A list row comes first, but is not trusted before the root shows.
+      assert_eq!(roots.accept(10, row), Verdict::Shallower);
+      for _ in 0..10 {
+         assert_eq!(roots.accept(10, row), Verdict::Other);
+      }
+      assert_eq!(roots.accept(10, root), Verdict::Shallower);
+      assert_eq!(roots.accept(10, root), Verdict::Other, "not trusted yet");
+      warm(&mut roots, 10, other_row);
+      assert_eq!(roots.accept(10, root), Verdict::Root);
+      for not_root in [row, other_row, sidebar, menu, tooltip] {
+         assert_eq!(roots.accept(10, not_root), Verdict::Other);
+      }
+      // A tooltip, though shallower, has another first ID.
+      assert_eq!(roots.accept(10, root), Verdict::Root);
+      // Another window learns its own.
+      assert_eq!(roots.accept(20, tooltip), Verdict::Shallower);
+      assert_eq!(roots.accept(20, root), Verdict::Other);
+      assert_eq!(roots.accept(10, root), Verdict::Root);
+      // A reused address: the old root stops coming, the new one is learned.
+      for _ in 1..Roots::MISSES {
+         assert_eq!(roots.accept(20, root), Verdict::Other);
+      }
+      assert_eq!(roots.accept(20, root), Verdict::Shallower);
+      warm(&mut roots, 20, row);
+      assert_eq!(roots.accept(20, root), Verdict::Root);
       // Past the bound the oldest window is forgotten and learned again.
       for window in 100..100 + Roots::WINDOWS {
-         assert!(roots.accept(window, root));
+         assert_eq!(roots.accept(window, root), Verdict::Shallower);
       }
-      assert!(roots.accept(10, root));
+      assert_eq!(roots.accept(10, root), Verdict::Shallower);
+   }
+
+   #[test]
+   fn a_path_hash_tells_names_and_views_apart() {
+      let hash = |view, names: &[Option<&'static str>]| top_level(view, names, false).path;
+      assert_eq!(hash(1, &[Some("app")]), hash(1, &[Some("app")]));
+      assert_ne!(hash(1, &[Some("app")]), hash(1, &[Some("ppa")]));
+      assert_ne!(hash(1, &[Some("app")]), hash(3, &[Some("app")]));
+      assert_ne!(hash(1, &[None]), hash(1, &[Some("app")]));
    }
 
    /// A block is as large as the allocator rounds its size to.

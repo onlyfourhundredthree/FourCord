@@ -1171,6 +1171,25 @@ pub mod buttons {
       }
    }
 
+   /// `cell` with `label` as its tooltip above it where Mana's `Clickable` was
+   /// found, else as it is. `prefix` and `id` name the tooltip's element, so
+   /// they should come from a small, fixed set.
+   pub fn with_tooltip(cell: RawDiv, id: u64, label: &str, prefix: &str) -> Option<RawAnyElement> {
+      match CLICKABLE.get() {
+         Some(found) => {
+            let button = Button {
+               id,
+               label: label.to_owned(),
+               tint: None,
+               background: None,
+               icon: None,
+            };
+            Some(tooltipped(cell, &button, found, prefix))
+         },
+         None => gpui::div_any(cell),
+      }
+   }
+
    /// `button` drawn bare, its press sent like the chat bar buttons', for
    /// plugin rows drawn elsewhere (`phoenix.ui.addProfileSection`).
    pub fn bare(button: &Button) -> Option<RawAnyElement> {

@@ -371,7 +371,8 @@ fn pieces_for(channel_id: u64) -> Option<Pieces> {
    {
       match item.side {
          Side::Leading => &mut pieces.leading,
-         Side::Start => &mut pieces.start,
+         // Only member decorations take `Inline`.
+         Side::Start | Side::Inline => &mut pieces.start,
          Side::End => &mut pieces.end,
       }
       .push(item.piece());

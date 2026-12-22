@@ -2682,6 +2682,14 @@ pub fn take_animation_drawn() -> bool {
    DREW_ANIMATED.replace(false)
 }
 
+/// `pieces` side by side as [`append_pieces`] draws them, their text at
+/// `font_px` (at 100% zoom), or `None` before the GPUI builders are found.
+pub fn pieces_row(pieces: &[Piece], font_px: f32) -> Option<RawDiv> {
+   let sym = SYMBOLS.get()?;
+   sym.str_into_any?;
+   Some(inline_row(&Builder::new(sym), pieces, font_px))
+}
+
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
 /// the child before them.

@@ -361,6 +361,7 @@ fn evaluate_accessories_in_ctx<'js>(
 
    let mut out = Vec::new();
    for acc in snapshot {
+      let _span = phoenix_runtime::perf::plugin(&acc.plugin, "addMessageAccessory", "");
       match acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx) {
          Ok(val) if val.is_promise() => {
             if let Some(promise) = val.as_object()
@@ -415,6 +416,7 @@ fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAcces
    let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
 
    for acc in snapshot {
+      let _span = phoenix_runtime::perf::plugin(&acc.plugin, "addMessageAccessory", "resolved");
       if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
          && !val.is_promise()
          && let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id))
@@ -459,6 +461,7 @@ fn evaluate_decorations_in_ctx<'js>(
 
    let mut out = Vec::new();
    for decoration in &snapshot {
+      let _span = phoenix_runtime::perf::plugin(&decoration.plugin, api_name(place), "");
       // Each render gets its own object, so one changing it can't reach the next.
       let Ok(arg) = Object::new(ctx.clone()) else {
          return out;
@@ -502,6 +505,7 @@ fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crat
 
    let mut rows = Vec::new();
    for tooltip in &snapshot {
+      let _span = phoenix_runtime::perf::plugin(&tooltip.plugin, "addServerTooltip", "");
       // Each render gets its own, so one changing it never misleads the next.
       let Ok(arg) = Object::new(ctx.clone()) else {
          break;
@@ -824,6 +828,131 @@ pub fn unload_profile_sections(registry: &Desktop<'_>, name: &str) {
    }
 }
 
+/// What one `addProfileBadgeDecoration` render returned: one item per entry of
+/// an array, or one, each with its `tooltip`.
+fn badge_items(
+   ctx: &Ctx<'_>,
+   decoration: &DesktopMember<'_>,
+   value: &Value<'_>,
+) -> Vec<crate::badge_row::Item> {
+   let may_load = &|uri: &str| web_image(ctx, &decoration.plugin, uri);
+   let parse = |item: &Value<'_>| {
+      let piece = parse_rendered(item, decoration.priority, may_load, None)?.piece();
+      let tooltip = item
+         .as_object()
+         .and_then(|item| item.get::<_, Option<String>>("tooltip").ok().flatten())
+         .filter(|tooltip| !tooltip.is_empty())
+         .map(|tooltip| tooltip.chars().take(120).collect());
+      Some(crate::badge_row::Item { piece, tooltip })
+   };
+   value.as_array().map_or_else(
+      || parse(value).into_iter().collect(),
+      |list| {
+         list
+            .iter::<Value<'_>>()
+            .filter_map(Result::ok)
+            .filter_map(|item| parse(&item))
+            .collect()
+      },
+   )
+}
+
+/// Asks every `addProfileBadgeDecoration` for `user`, keeping each answer.
+pub fn render_badge_decorations(engine: &Engine, user: u64) {
+   engine.with(|ctx| render_badge_decorations_in(&ctx, user));
+}
+
+fn render_badge_decorations_in(ctx: &Ctx<'_>, user: u64) {
+   let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+      return;
+   };
+   let snapshot = registry.badge_decorations.borrow().clone();
+   drop(registry);
+   let generation = crate::badge_row::generation();
+   for decoration in &snapshot {
+      let _span = phoenix_runtime::perf::plugin(&decoration.plugin, "addProfileBadgeDecoration", "");
+      let rendered = Object::new(ctx.clone())
+         .and_then(|arg| {
+            arg.set("userId", user.to_string())?;
+            decoration.render.call::<_, Value<'_>>((arg,))
+         })
+         .catch(ctx);
+      let items = match rendered {
+         Ok(value) => badge_items(ctx, decoration, &value),
+         Err(err) => {
+            log::error!("[{}] addProfileBadgeDecoration render: {err}", decoration.plugin);
+            Vec::new()
+         },
+      };
+      crate::badge_row::store(user, decoration.id, decoration.priority, items, generation);
+   }
+}
+
+/// `phoenix.ui.addProfileBadgeDecoration`: icons right of a profile's badges.
+fn add_badge_decoration<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+   let render = options.get::<_, Function<'js>>("render")?;
+   let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+   let count = {
+      let mut list = registry.badge_decorations.borrow_mut();
+      list.push(DesktopMember {
+         id,
+         plugin: plugin.to_owned(),
+         priority,
+         render,
+         side: Side::Start,
+      });
+      list.len()
+   };
+   drop(registry);
+   crate::badge_row::set_active_count(count);
+   crate::badge_row::clear(None);
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      let mut list = registry.badge_decorations.borrow_mut();
+      let before = list.len();
+      list.retain(|decoration| decoration.id != id);
+      if list.len() != before {
+         crate::badge_row::set_active_count(list.len());
+         crate::badge_row::clear(None);
+      }
+   })?;
+   remove.set(
+      "update",
+      Function::new(ctx.clone(), |user_id: Opt<Option<String>>| {
+         let user = user_id.0.flatten().and_then(|user| user.parse::<u64>().ok());
+         crate::badge_row::clear(user);
+      })?,
+   )?;
+   Ok(remove)
+}
+
+/// Drops the profile badge decorations `name` added, and redraws without them.
+pub fn unload_badge_decorations(registry: &Desktop<'_>, name: &str) {
+   let mut list = registry.badge_decorations.borrow_mut();
+   let before = list.len();
+   list.retain(|decoration| decoration.plugin != name);
+   if list.len() != before {
+      crate::badge_row::set_active_count(list.len());
+      crate::badge_row::clear(None);
+   }
+}
+
 /// `addMemberDecoration` and `addMessageHeaderDecoration`, which differ only
 /// in where they draw.
 fn add_decoration<'js>(
@@ -839,14 +968,17 @@ fn add_decoration<'js>(
    let side = match options.get::<_, Option<String>>("side")?.as_deref() {
       None | Some("start") => Side::Start,
       Some("leading") if place == Place::Channels => Side::Leading,
-      Some("end") if place == Place::Channels => Side::End,
+      Some("end") if matches!(place, Place::Channels | Place::Headers) => Side::End,
+      Some("inline") if place == Place::Members => Side::Inline,
       Some(other) => {
+         let sides = match place {
+            Place::Channels => "\"start\", \"leading\" or \"end\"",
+            Place::Headers => "\"start\" or \"end\"",
+            Place::Members => "\"start\" or \"inline\"",
+         };
          return Err(Exception::throw_type(
             ctx,
-            &format!(
-               "{}: side {other:?} is not \"start\", \"leading\" or \"end\"",
-               api_name(place)
-            ),
+            &format!("{}: side {other:?} is not {sides}", api_name(place)),
          ));
       },
    };
@@ -3415,6 +3547,16 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          add_profile_section(&ctx, &section_owner, &options)
       })?,
    )?;
+   // Placed by element ID, so absent where the layout hook was not found.
+   if crate::elements::found() {
+      let badge_owner = plugin.to_owned();
+      ui.set(
+         "addProfileBadgeDecoration",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+            add_badge_decoration(&ctx, &badge_owner, &options)
+         })?,
+      )?;
+   }
    for slot_fn in [
       "patchProps",
       "onNode",
@@ -3692,6 +3834,7 @@ pub fn intercept_text(ctx: &Ctx<'_>, channel_id: &str, text: String) -> Option<S
    let argument = send_context(ctx, channel_id).ok()?;
    let mut value = text;
    for (plugin, function) in interceptors {
+      let _span = phoenix_runtime::perf::plugin(&plugin, "messages.onSend", "");
       restart_budget(ctx);
       match function
          .call::<_, Value<'_>>((value.clone(), argument.clone()))

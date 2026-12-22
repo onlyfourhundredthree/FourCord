@@ -183,6 +183,12 @@ impl Found {
 }
 
 static FOUND: OnceLock<Found> = OnceLock::new();
+
+/// Whether the element layout hook was found, which plugin rows placed by
+/// element ID need.
+pub fn found() -> bool {
+   FOUND.get().is_some()
+}
 /// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
 /// Whether the debug shell is recording the IDs of the containers Discord
@@ -408,7 +414,8 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
             || inspecting()
             || previews()
             || crate::wallpaper::wanted()
-            || crate::profile_section::wanted(),
+            || crate::profile_section::wanted()
+            || crate::badge_row::wanted(),
       ),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
@@ -595,8 +602,13 @@ struct Flushed {
    /// What the last flush put in effect, which `off` may have taken since.
    showing:    Option<(Arc<Elements>, ThemeMode)>,
    generation: u64,
-   /// Whether the hooks went in for the debug shell.
+   /// Whether the layout hook went in for something other than rules: the
+   /// debug shell, previews, a background picture, profile sections.
    recording:  bool,
+   /// Whether the debug shell was recording or painting at the last flush.
+   /// Apart from `recording`, since another user of the layout hook keeps
+   /// that set while a recording starts.
+   inspecting: bool,
 }
 
 impl Flushed {
@@ -633,21 +645,26 @@ impl Flushed {
       };
       // Whatever else needs the layout hook: the debug shell, file preview
       // buttons, a theme's background picture, plugin profile sections.
-      let recording = inspecting()
+      let inspecting = inspecting();
+      let recording = inspecting
          || previews()
          || crate::wallpaper::wanted()
-         || crate::profile_section::wanted();
+         || crate::profile_section::wanted()
+         || crate::badge_row::wanted();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
+      // Discord lays out again only when something moves, and cached views
+      // not even then, so a recording that just started saw nothing and one
+      // that stopped kept painting until then: either redraws now, also when
+      // the layout hook was already in for something else.
+      let inspected = inspecting != self.inspecting;
+      self.inspecting = inspecting;
       if same {
-         // Discord lays out again only when something moves, so a recording
-         // that just started saw nothing and one that stopped kept painting
-         // until then: either redraws now.
          let toggled = recording != self.recording;
          if toggled {
             self.recording = recording;
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit || toggled;
+         return fonts || lit || toggled || inspected;
       }
       self.recording = recording;
       self.generation += 1;
@@ -973,6 +990,25 @@ mod tests {
       assert_eq!(super::recorded().elements.len(), super::MOST_SEEN);
       super::RECORDING.store(false, std::sync::atomic::Ordering::Release);
       clear();
+   }
+
+   #[test]
+   fn a_recording_redraws_when_it_starts_though_the_layout_hook_is_in_already() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset();
+      // Profile sections keep the layout hook in, as a background picture or
+      // file preview buttons do.
+      crate::profile_section::set_active_count(1);
+      assert!(flush(ThemeMode::Dark), "the hook goes in");
+      assert!(!flush(ThemeMode::Dark), "once");
+      super::record(true, false);
+      assert!(flush(ThemeMode::Dark), "a recording that starts redraws");
+      assert!(!flush(ThemeMode::Dark), "once");
+      super::record(false, true);
+      assert!(flush(ThemeMode::Dark), "one that stops too");
+      crate::profile_section::set_active_count(0);
+      flush(ThemeMode::Dark);
+      reset();
    }
 
    fn reset() {

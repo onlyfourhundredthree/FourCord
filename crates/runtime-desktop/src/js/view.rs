@@ -451,6 +451,7 @@ fn deliver(id: u64, event: PageEvent) {
 
 fn call<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str, handler: &Function<'js>, args: impl IntoArgs<'js>) {
    use rquickjs::CatchResultExt;
+   let _span = phoenix_runtime::perf::plugin(plugin, "openView", name);
    if let Err(err) = handler.call::<_, Value<'js>>(args).catch(ctx) {
       log::error!("[{plugin}] openView {name}: {err}");
    }

@@ -753,6 +753,7 @@ fn before_all(
    name: &str,
    data: &str,
 ) -> (Before, Option<Parsed>) {
+   let _span = crate::perf::detail("gateway before", name);
    let js = if runs_js(owners) {
       run_js(state, |engine| engine.before(id, name, data)).unwrap_or(Before::Keep)
    } else {
@@ -800,6 +801,7 @@ fn after_all(
    ok: bool,
    parsed: Option<Parsed>,
 ) {
+   let _span = crate::perf::detail("gateway after", name);
    if runs_js(owners) {
       run_js(state, |engine| engine.after(id, name, data, ok));
    }

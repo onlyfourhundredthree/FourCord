@@ -27,12 +27,16 @@ use crate::{
    },
    locate::{
       clears,
+      image,
       regs_of,
       rows,
    },
    one,
    only,
 };
+
+/// The integer arguments the row end detour forwards, all in registers.
+const ROW_END_ARGS: usize = 4;
 
 /// The app tag's element id template, loaded by every header row builder.
 const HEADER_APP_TAG: &[u8] = b"\x0fheader-app-tag-\xc0\x00";
@@ -146,6 +150,62 @@ pub fn message_header(ix: &Index<'_>) -> Found<MessageHeader> {
       child_node,
       svg: node_svg(ix, child_node)?,
    })
+}
+
+/// Per [`MessageHeader::sites`] entry, the call adding the rest of that header
+/// row after the name, or `None` where it is not found.
+///
+/// Right after the name's `child_node`, each row hands what it returned and a
+/// list of optional pieces on its stack to one call, and chains the next call
+/// on its result: on 2.0.101989 the name's tags and badges, and in the cozy
+/// row also the timestamp. Decorations added after that call end the row.
+pub fn header_ends(ix: &Index<'_>, header: &MessageHeader) -> Found<Vec<Option<usize>>> {
+   let isa = ix.isa;
+   let (Some(node), Some(list)) = (isa.arg(0), isa.arg(1)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let ends = header
+      .sites
+      .iter()
+      .map(|site| row_end(ix, site.site, header.child_node, node, list))
+      .collect::<Vec<_>>();
+   if ends.iter().all(Option::is_none) {
+      return Err("no header row adds pieces after the name".to_owned());
+   }
+   Ok(ends)
+}
+
+/// [`header_ends`] for the name call at `site`.
+fn row_end(ix: &Index<'_>, site: usize, child_node: usize, node: Reg, list: Reg) -> Option<usize> {
+   let isa = ix.isa;
+   let steps = ix.function(site)?.flat_steps();
+   let at = steps.iter().position(|step| step.at == site)?;
+   let next_call = |from: usize| (from + 1..steps.len()).find(|&index| flow::calls(&steps[index]));
+   let end = next_call(at)?;
+   let Op::Call(callee) = steps[end].op else {
+      return None;
+   };
+   if callee == child_node {
+      return None;
+   }
+   let regs = regs_of(ix, &steps);
+   let takes_row = carries(isa, &steps[at + 1..], end - at - 1, isa.ret(), node);
+   let takes_list = matches!(regs[end][usize::from(list)], Val::Stack(_));
+   // The row goes on from what it returned.
+   let returns_row = next_call(end)
+      .is_some_and(|after| carries(isa, &steps[end + 1..], after - end - 1, isa.ret(), node));
+   let hookable = !matches!(isa, Isa::X86_64 { .. }) || rows::hookable(ix, &steps[end]);
+   // The detour forwards four register arguments only: none on the stack, and
+   // none in the further argument registers System V and arm64 have (Win64
+   // has only four, so there the stack check covers it).
+   let in_registers = ix.func(callee).is_ok_and(|func| {
+      let steps = func.flat_steps();
+      crate::locate::stack_arity(ix, &func).is_none()
+         && (ROW_END_ARGS..8)
+            .filter_map(|index| isa.arg(index))
+            .all(|reg| !image::reads_before_writing(isa, Some(ix.image), &steps, reg))
+   });
+   (takes_row && takes_list && returns_row && hookable && in_registers).then_some(steps[end].at)
 }
 
 /// Whether `func` wraps its second argument as a node child: a zero tag and
@@ -734,6 +794,102 @@ pub fn name_color(ix: &Index<'_>, header: &MessageHeader) -> Found<NameColor> {
       return Err("no header name producer reads a color tag".into());
    }
    Ok(NameColor { producers })
+}
+
+/// Discord's node layout setters, which put a node's children in a column the
+/// way the message body builder does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NodeColumn {
+   /// `flex(node) -> node`, setting the node's `display` to flex.
+   pub flex:     usize,
+   /// `flex_col(node) -> node`, setting its `flex_direction` to column.
+   pub flex_col: usize,
+}
+
+/// Locates [`NodeColumn`] among the calls of the message body builder `body`,
+/// or of the calls it makes where it only wraps the builder.
+///
+/// Each setter is short: it takes the node's style from one call, stores `1`
+/// to one byte of it, the style's `display` or `flex_direction`
+/// (`StyleRefinement` offsets, as GPUI's own `div` builders store them), and
+/// returns the node.
+pub fn node_column(
+   ix: &Index<'_>,
+   body: usize,
+   display: usize,
+   flex_direction: usize,
+) -> Found<NodeColumn> {
+   let calls_of = |func: usize| {
+      ix.func(func).map_or_else(
+         |_| Vec::new(),
+         |func| {
+            func
+               .flat_steps()
+               .iter()
+               .filter_map(|step| {
+                  match step.op {
+                     Op::Call(target) => Some(target),
+                     _ => None,
+                  }
+               })
+               .collect::<Vec<_>>()
+         },
+      )
+   };
+   let setters = |calls: &[usize], offset: usize| {
+      let mut found = calls
+         .iter()
+         .copied()
+         .filter(|&call| sets_style_flag(ix, call, offset))
+         .collect::<Vec<_>>();
+      found.sort_unstable();
+      found.dedup();
+      found
+   };
+   let mut calls = calls_of(body);
+   // Linux calls the builder through a wrapper packing its arguments.
+   if setters(&calls, display).is_empty() {
+      calls = calls.iter().flat_map(|&call| calls_of(call)).collect();
+   }
+   Ok(NodeColumn {
+      flex:     only(setters(&calls, display), "node flex")?,
+      flex_col: only(setters(&calls, flex_direction), "node flex_col")?,
+   })
+}
+
+/// Whether `start` is a short setter storing `1` to the byte at `offset` of
+/// what its one call returned, and nothing else past that call.
+fn sets_style_flag(ix: &Index<'_>, start: usize, offset: usize) -> bool {
+   const SHORT: usize = 0x60;
+   let Some(func) = ix.func(start).ok().filter(|func| func.size() <= SHORT) else {
+      return false;
+   };
+   let steps = func.steps();
+   let calls = steps
+      .iter()
+      .filter(|step| matches!(step.op, Op::Call(_)))
+      .count();
+   let Some(call) = steps.iter().position(|step| matches!(step.op, Op::Call(_))) else {
+      return false;
+   };
+   if calls != 1 {
+      return false;
+   }
+   let regs = regs_of(ix, &steps);
+   let ret = ix.isa.ret();
+   let mut stores = steps[call + 1..]
+      .iter()
+      .zip(&regs[call + 1..])
+      .filter(|(step, _)| matches!(step.op, Op::Store { .. }));
+   let Some((step, before)) = stores.next() else {
+      return false;
+   };
+   let Ok(offset) = isize::try_from(offset) else {
+      return false;
+   };
+   stores.next().is_none()
+      && matches!(step.op, Op::Store { value, base, offset: at, size: 1 }
+         if base == ret && at == offset && flow::imm_of(value, before) == Some(1))
 }
 
 /// The functions holding the header name calls.

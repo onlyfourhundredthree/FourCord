@@ -191,6 +191,8 @@ pub fn restart() -> Result<(), String> {
    let launcher = phoenix_ui_desktop::launcher().ok_or("the 4Cord launcher is not installed")?;
    spawn_after_exit(&launcher, std::process::id())
       .map_err(|err| format!("{}: {err}", launcher.display()))?;
+   // Exiting skips the writer thread, so plugin storage it holds goes now.
+   phoenix_runtime::flush_storage();
    std::process::exit(0);
 }
 

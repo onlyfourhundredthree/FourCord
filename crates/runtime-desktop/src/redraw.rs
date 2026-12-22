@@ -10,6 +10,12 @@ use std::{
       MutexGuard,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicBool,
+         AtomicU64,
+         Ordering,
+      },
+      mpsc,
    },
    time::{
       Duration,
@@ -31,6 +37,49 @@ const MAX_PENDING: usize = 256;
 /// A view not drawn for this long before the latest draw of any view is
 /// taken as off screen: notifying only it would redraw nothing.
 const STALE: Duration = Duration::from_secs(1);
+/// No view drawn for this long: the UI is idle, and an idle GPUI window
+/// draws no frame for a notify alone, so one is forced.
+const IDLE: Duration = Duration::from_millis(250);
+/// How long a notified view gets to draw before a frame is forced, and the
+/// forced frame before the watch gives up.
+const CHECK: Duration = Duration::from_millis(120);
+/// The least gap between two info lines of one [`Diag`].
+const DIAG_GAP_MS: u64 = 1000;
+
+/// A diagnostic of normal operation, logged at info level the first time, then
+/// at most once per [`DIAG_GAP_MS`], so it shows live without flooding the log.
+/// Real failures (such as the watch giving up) log a warning of their own.
+pub struct Diag {
+   logged: AtomicBool,
+   last:   AtomicU64,
+}
+
+impl Diag {
+   pub const fn new() -> Self {
+      Self {
+         logged: AtomicBool::new(false),
+         last:   AtomicU64::new(0),
+      }
+   }
+
+   pub fn log(&self, args: std::fmt::Arguments<'_>) {
+      if !self.logged.swap(true, Ordering::AcqRel) {
+         log::info!("{args}");
+         return;
+      }
+      let now = crate::gpui::now_ms().max(1);
+      let last = self.last.load(Ordering::Relaxed);
+      if now.saturating_sub(last) >= DIAG_GAP_MS
+         && self
+            .last
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+      {
+         log::info!("{args}");
+      }
+   }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct EntityId {
@@ -70,6 +119,39 @@ struct Queue {
    pending:       HashSet<EntityId>,
    tasks:         Vec<Task>,
    wake_pending:  bool,
+   /// Notified views expected to draw, not yet seen drawing.
+   kick:          Option<Kick>,
+}
+
+/// [`Target::Overlays`] views notified at `at`, one of which a frame should
+/// draw by `due`. Only overlays (plugin notices and modals) are watched: they
+/// must show now, while any other view that skips a frame is off screen or
+/// cached, and forcing a full-window frame for it would only stutter.
+struct Kick {
+   at:     Instant,
+   due:    Instant,
+   ids:    HashSet<EntityId>,
+   forced: bool,
+}
+
+/// A watched view drew `after` its notify.
+#[derive(Debug, PartialEq, Eq)]
+struct Redrawn {
+   after:  Duration,
+   forced: bool,
+}
+
+/// What the watch does about the outstanding [`Kick`].
+#[derive(Debug, PartialEq, Eq)]
+enum Check {
+   /// Nothing outstanding: a watched view drew.
+   Done,
+   /// Not due yet: look again after this.
+   Wait(Duration),
+   /// Nothing drew since the notify this long ago: force a frame.
+   Force { waited: Duration },
+   /// Even the forced frame drew none of the views: stop, no second force.
+   GaveUp { waited: Duration },
 }
 
 enum Enqueue {
@@ -86,7 +168,8 @@ impl Queue {
 
    /// Records `entity` drawn for `key` at `now`, moving a known entry to the
    /// back and evicting the oldest of the same kind when that kind is full.
-   fn register_at(&mut self, key: Target, entity: EntityId, now: Instant) {
+   /// Some when this draw is the one a watched notify was waiting for.
+   fn register_at(&mut self, key: Target, entity: EntityId, now: Instant) -> Option<Redrawn> {
       if let Some(at) = self
          .registrations
          .iter()
@@ -108,6 +191,74 @@ impl Queue {
       }
       self.registrations.push(Registration { target: key, id: entity, drawn: now });
       self.last_draw = Some(self.last_draw.map_or(now, |last| last.max(now)));
+      if !self
+         .kick
+         .as_ref()
+         .is_some_and(|kick| now >= kick.at && kick.ids.contains(&entity))
+      {
+         return None;
+      }
+      let kick = self.kick.take()?;
+      Some(Redrawn { after: now.duration_since(kick.at), forced: kick.forced })
+   }
+
+   /// Whether no view drew within [`IDLE`] of `now`.
+   fn idle(&self, now: Instant) -> bool {
+      self
+         .last_draw
+         .is_none_or(|last| now.saturating_duration_since(last) > IDLE)
+   }
+
+   /// Whether any of `ids` draws for [`Target::Overlays`].
+   fn has_overlays(&self, ids: &HashSet<EntityId>) -> bool {
+      self
+         .registrations
+         .iter()
+         .any(|entry| entry.target == Target::Overlays && ids.contains(&entry.id))
+   }
+
+   /// Watches for one of the [`Target::Overlays`] views among `ids`, notified
+   /// at `now`, to draw; other ids are dropped (see [`Kick`]). `forced` when a
+   /// frame is being forced for them already. True for a new watch, which
+   /// the caller hands to [`watch`]; a pending one just takes the ids on.
+   fn expect(&mut self, mut ids: HashSet<EntityId>, now: Instant, forced: bool) -> bool {
+      ids.retain(|id| {
+         self
+            .registrations
+            .iter()
+            .any(|entry| entry.target == Target::Overlays && entry.id == *id)
+      });
+      if ids.is_empty() {
+         return false;
+      }
+      if let Some(kick) = &mut self.kick {
+         kick.ids.extend(ids);
+         if forced && !kick.forced {
+            kick.forced = true;
+            kick.due = now + CHECK;
+         }
+         return false;
+      }
+      self.kick = Some(Kick { at: now, due: now + CHECK, ids, forced });
+      true
+   }
+
+   fn check(&mut self, now: Instant) -> Check {
+      let Some(kick) = &mut self.kick else {
+         return Check::Done;
+      };
+      if now < kick.due {
+         return Check::Wait(kick.due - now);
+      }
+      let waited = now.saturating_duration_since(kick.at);
+      if kick.forced {
+         self.kick = None;
+         Check::GaveUp { waited }
+      } else {
+         kick.forced = true;
+         kick.due = now + CHECK;
+         Check::Force { waited }
+      }
    }
 
    /// The ids in `batch` drawn within [`STALE`] of the latest draw. GPUI only
@@ -347,8 +498,78 @@ pub fn ui_app() -> Option<*mut c_void> {
 }
 
 pub fn register(target: Target, entity: EntityId) {
-   if APP.get().is_some() {
-      queue().register_at(target, entity, Instant::now());
+   static DRAWN: Diag = Diag::new();
+   if APP.get().is_some()
+      && let Some(redrawn) = queue().register_at(target, entity, Instant::now())
+   {
+      DRAWN.log(format_args!(
+         "redraw: overlays frame drawn {}ms after the notify{}",
+         redrawn.after.as_millis(),
+         if redrawn.forced { " (forced)" } else { "" }
+      ));
+   }
+}
+
+/// Forces a full-window frame (an expensive re-render of every Discord
+/// window), counted as the `redraw forced frame` perf row.
+pub fn force_frame() {
+   let _span = phoenix_runtime::perf_span!("redraw forced frame");
+   crate::accessories::invalidate_discord_windows();
+}
+
+/// Forces a frame when a watched overlays notify drew nothing within
+/// [`CHECK`], on one thread shared by every watch: GPUI marks a notified
+/// window dirty, but an idle one may wait for input before it draws. Forces
+/// at most once per watch.
+fn watch() {
+   static FORCED: Diag = Diag::new();
+   static GAVE_UP: AtomicBool = AtomicBool::new(false);
+   static WORKER: OnceLock<Option<mpsc::Sender<()>>> = OnceLock::new();
+   let worker = WORKER.get_or_init(|| {
+      let (tx, rx) = mpsc::channel::<()>();
+      std::thread::Builder::new()
+         .name("fourcord-redraw-watch".to_owned())
+         .spawn(move || {
+            while rx.recv().is_ok() {
+               let mut wait = CHECK;
+               loop {
+                  std::thread::sleep(wait);
+                  let check = queue().check(Instant::now());
+                  match check {
+                     Check::Done => break,
+                     Check::Wait(left) => wait = left,
+                     Check::Force { waited } => {
+                        FORCED.log(format_args!(
+                           "redraw: overlays not drawn {}ms after a notify, wake requested via \
+                            a forced frame",
+                           waited.as_millis()
+                        ));
+                        force_frame();
+                        wait = CHECK;
+                     },
+                     Check::GaveUp { waited } => {
+                        let millis = waited.as_millis();
+                        if GAVE_UP.swap(true, Ordering::Relaxed) {
+                           log::debug!(
+                              "redraw: a forced frame still drew no overlays view {millis}ms on"
+                           );
+                        } else {
+                           log::warn!(
+                              "redraw: a forced frame still drew no overlays view {millis}ms on; \
+                               not forcing again (logged once)"
+                           );
+                        }
+                        break;
+                     },
+                  }
+               }
+            }
+         })
+         .ok()
+         .map(|_| tx)
+   });
+   if worker.as_ref().is_none_or(|tx| tx.send(()).is_err()) {
+      force_frame();
    }
 }
 
@@ -368,7 +589,7 @@ fn invalidate_with(enqueue: impl FnOnce(&mut Queue) -> Enqueue) -> bool {
 
 pub fn invalidate_or_fallback(targets: &[Target]) {
    if !invalidate(targets) {
-      crate::accessories::invalidate_discord_windows();
+      force_frame();
    }
 }
 
@@ -579,21 +800,56 @@ fn drain() {
                }
             });
          }
-         let (batch, drawn) = {
+         let (batch, drawn, overlays) = {
             let mut queue = queue();
             let batch = mem::take(&mut queue.pending);
             let drawn = queue.drawn(&batch);
+            let overlays = queue.has_overlays(&batch);
             drop(queue);
-            (batch, drawn)
+            (batch, drawn, overlays)
          };
          let redraws = !batch.is_empty();
+         let count = batch.len();
          let (dead, notified) = app.notify(batch);
          drop(app);
+         let now = Instant::now();
          let mut queue = queue();
          queue.prune(&dead);
+         let reached = reached_drawn(notified, &drawn, &dead);
+         // A notify alone draws nothing on an idle window, however recently
+         // the view drew in its last frame. Overlays (notices, modals) must
+         // show now: force a frame on an idle UI, and watch for a draw
+         // otherwise. Any other view is left to the notify: it skips frames
+         // when off screen or cached, and forcing full-window frames for it
+         // only stutters. `!reached` keeps the fallback that predates the
+         // watch, for every kind: no notified view drew within STALE, so GPUI
+         // draws nothing for the notify at all (e.g. a cached view, which our
+         // render capture never sees) and only a full frame updates it.
+         let idle = overlays && queue.idle(now);
+         let watched = redraws
+            && reached
+            && overlays
+            && queue.expect(drawn.difference(&dead).copied().collect(), now, idle);
          let post_failed = queue.complete() && !post(wake, &mut queue);
          drop(queue);
-         post_failed || redraws && !reached_drawn(notified, &drawn, &dead)
+         if redraws && overlays {
+            static NOTIFIED: Diag = Diag::new();
+            NOTIFIED.log(format_args!(
+               "redraw: notified {count} view(s) incl. overlays, {} dead; wake requested via {}",
+               dead.len(),
+               if !reached {
+                  "a forced frame (no recently drawn view reached)"
+               } else if idle {
+                  "notify + a forced frame (idle UI)"
+               } else {
+                  "notify, watched for a frame"
+               }
+            ));
+         }
+         if watched {
+            watch();
+         }
+         post_failed || redraws && (!reached || idle)
       },
       Borrow::Busy => {
          if wake.retry() {
@@ -608,7 +864,7 @@ fn drain() {
       },
    };
    if fallback {
-      crate::accessories::invalidate_discord_windows();
+      force_frame();
    }
 }
 
@@ -1141,6 +1397,90 @@ mod tests {
       queue.register_at(Target::Overlays, entity(1), start);
       // Nothing drew since, however long ago: the last frame still shows it.
       assert_eq!(queue.drawn(&HashSet::from([entity(1)])), HashSet::from([entity(1)]));
+      // But a notify alone draws no frame on an idle window: it is forced.
+      assert!(queue.idle(start + IDLE * 2));
+      assert!(!queue.idle(start + IDLE / 2));
+      assert!(Queue::default().idle(start));
+   }
+
+   #[test]
+   fn watched_notify_forces_a_frame_then_gives_up() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      let workspace = entity(1);
+      queue.register_at(Target::Overlays, workspace, start);
+      queue.register_at(Target::Overlays, entity(2), start);
+      assert!(!queue.expect(HashSet::new(), start, false));
+      assert!(queue.expect(HashSet::from([workspace]), start, false));
+      // A second notify joins the watch already running.
+      assert!(!queue.expect(HashSet::from([entity(2)]), start, false));
+      assert_eq!(queue.check(start), Check::Wait(CHECK));
+      assert_eq!(queue.check(start + CHECK), Check::Force { waited: CHECK });
+      assert_eq!(queue.check(start + CHECK), Check::Wait(CHECK));
+      assert_eq!(queue.check(start + CHECK * 2), Check::GaveUp { waited: CHECK * 2 });
+      // Given up: no second force, nothing outstanding.
+      assert_eq!(queue.check(start + CHECK * 3), Check::Done);
+   }
+
+   #[test]
+   fn non_overlay_notify_never_forces() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      let views = [
+         Target::Messages,
+         Target::Members,
+         Target::Dms,
+         Target::Channels,
+         Target::ServerRail,
+         Target::ServerTooltip(1),
+         Target::View(1),
+         Target::Settings,
+      ];
+      let ids = (0..).map(entity).take(views.len()).collect::<HashSet<_>>();
+      for (target, idx) in views.into_iter().zip(0..) {
+         queue.register_at(target, entity(idx), start);
+      }
+      assert!(!queue.has_overlays(&ids));
+      // Never watched, forced or not, so the watch never forces a frame.
+      assert!(!queue.expect(ids.clone(), start, false));
+      assert!(!queue.expect(ids, start, true));
+      assert!(queue.kick.is_none());
+      assert_eq!(queue.check(start + CHECK * 4), Check::Done);
+
+      // A mixed batch watches only its overlays view.
+      let workspace = entity(100);
+      queue.register_at(Target::Overlays, workspace, start);
+      assert!(queue.expect(HashSet::from([entity(0), workspace]), start, false));
+      assert_eq!(queue.kick.as_ref().map(|kick| kick.ids.clone()), Some(HashSet::from([workspace])));
+      assert_eq!(queue.register_at(Target::Messages, entity(0), start + CHECK / 2), None);
+   }
+
+   #[test]
+   fn a_watched_view_drawing_ends_the_watch() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      let workspace = entity(1);
+      queue.register_at(Target::Overlays, workspace, start);
+      assert!(queue.expect(HashSet::from([workspace]), start, true));
+      // Other views drawing are no proof the notified one did.
+      assert_eq!(queue.register_at(Target::Messages, entity(2), start + CHECK / 4), None);
+      assert_eq!(
+         queue.register_at(Target::Overlays, workspace, start + CHECK / 2),
+         Some(Redrawn { after: CHECK / 2, forced: true })
+      );
+      assert_eq!(queue.check(start + CHECK), Check::Done);
+      assert_eq!(queue.register_at(Target::Overlays, workspace, start + CHECK), None);
+   }
+
+   #[test]
+   fn forcing_joins_an_unforced_watch() {
+      let mut queue = Queue::default();
+      let start = Instant::now();
+      queue.register_at(Target::Overlays, entity(3), start);
+      assert!(queue.expect(HashSet::from([entity(3)]), start, false));
+      assert!(!queue.expect(HashSet::from([entity(3)]), start + CHECK / 2, true));
+      assert_eq!(queue.check(start + CHECK), Check::Wait(CHECK / 2));
+      assert_eq!(queue.check(start + CHECK * 3 / 2), Check::GaveUp { waited: CHECK * 3 / 2 });
    }
 
    #[test]

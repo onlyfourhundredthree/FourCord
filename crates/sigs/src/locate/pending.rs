@@ -35,7 +35,9 @@ pub struct PendingDelete {
    /// when it recorded nothing, which every caller handles.
    pub record: usize,
    /// `fn(store, channel: u64, message: u64)`, which takes a confirmed
-   /// delete's message out of the store. The startup replay calls it too.
+   /// delete's message out of the store. The startup replay calls it too
+   /// until Windows 2.0.101966, which replays through a function taking the
+   /// whole action instead.
    pub remove: usize,
    /// A copy of `remove` only the startup replay calls (macOS x86-64
    /// 2.0.101557), with `remove`'s signature.
@@ -124,7 +126,13 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
       removes = confirmed_removes(ix, &replay, &replayed, &messages, &steps);
    }
    if removes.is_empty() {
-      removes = recorded_removes(ix, &record, &replay, &replayed, &messages, &steps);
+      let applied = recorded_removes(ix, &record, &replay, &replayed, &messages, &steps);
+      removes = applied
+         .iter()
+         .flat_map(|&applied| confirm_removes(ix, &record, &replay, &messages, applied))
+         .collect();
+      removes.sort_unstable();
+      removes.dedup();
    }
    let [remove] = removes[..] else {
       return Err(format!(
@@ -175,9 +183,11 @@ fn confirmed_removes(
    removes
 }
 
-/// 2.0.101917's removal: `record` calls it itself, and the flows that edit
-/// or delete call it as they call the replay's other message operations, so
-/// it is the one of those `record` calls.
+/// The function that applies a whole pending action (from 2.0.101917):
+/// `record` calls it itself, and the flows that edit or delete call it as they
+/// call the replay's other message operations, so it is the one of those
+/// `record` calls. It takes `(store, *action)`, not the ids, so it is only the
+/// way to [`confirm_removes`].
 fn recorded_removes(
    ix: &Index<'_>,
    record: &Func<'_>,
@@ -198,6 +208,60 @@ fn recorded_removes(
                && callers
                   .iter()
                   .all(|caller| caller.start == replay.start || steps.contains(&caller.start))
+         })
+      })
+      .collect::<Vec<_>>();
+   removes.sort_unstable();
+   removes.dedup();
+   removes
+}
+
+/// The `(store, channel, message)` removal next to `applied`, the function
+/// applying a whole action (Windows 2.0.101966 to 2.0.102086): the delete
+/// flows call it once the server confirms, whatever `record` returned, and
+/// `applied`'s other callers (the failed-request paths) call it too. Neither
+/// `record` nor the replay does, and the edit removal has one flow calling it.
+fn confirm_removes(
+   ix: &Index<'_>,
+   record: &Func<'_>,
+   replay: &Func<'_>,
+   messages: &[usize],
+   applied: usize,
+) -> Vec<usize> {
+   let Ok(applied) = ix.func(applied) else {
+      return Vec::new();
+   };
+   let flows = record
+      .flat_callers()
+      .iter()
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   let fallbacks = applied
+      .callers()
+      .iter()
+      .map(|func| func.start)
+      .filter(|&start| start != record.start && start != replay.start)
+      .collect::<Vec<_>>();
+   let recorded = record.calls();
+   let replayed = replay.calls();
+   let mut removes = fallbacks
+      .iter()
+      .filter_map(|&start| ix.func(start).ok())
+      .flat_map(|func| func.calls())
+      .filter(|callee| {
+         *callee != applied.start
+            && messages.contains(callee)
+            && !recorded.contains(callee)
+            && !replayed.contains(callee)
+      })
+      .filter(|&callee| {
+         ix.func(callee).is_ok_and(|func| {
+            let callers = func.callers();
+            callers
+               .iter()
+               .filter(|caller| flows.contains(&caller.start))
+               .count()
+               >= 2
          })
       })
       .collect::<Vec<_>>();

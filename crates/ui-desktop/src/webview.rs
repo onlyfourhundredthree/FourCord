@@ -14,10 +14,13 @@
 use std::{
    ffi::c_void,
    ptr,
-   sync::atomic::{
-      AtomicBool,
-      AtomicPtr,
-      Ordering,
+   sync::{
+      OnceLock,
+      atomic::{
+         AtomicBool,
+         AtomicPtr,
+         Ordering,
+      },
    },
    thread,
    time::Duration,
@@ -27,6 +30,8 @@ const WM_NULL: u32 = 0x0000;
 const WM_ACTIVATE: u32 = 0x0006;
 const WM_TIMER: u32 = 0x0113;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_ENDSESSION: u32 = 0x0016;
 const WA_INACTIVE: usize = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
@@ -60,6 +65,22 @@ static TASKBAR_FIX_WANTED: AtomicBool = AtomicBool::new(false);
 /// Whether [`taskbar_subclass`] is on [`MAIN_HWND`]. Only Discord's window
 /// thread changes it.
 static TASKBAR_SUBCLASSED: AtomicBool = AtomicBool::new(false);
+/// Set when `SetWindowSubclass` failed, so it is not retried on every message.
+static SUBCLASS_GAVE_UP: AtomicBool = AtomicBool::new(false);
+/// Called when Discord's window closes or the session ends.
+static ON_SHUTDOWN: OnceLock<fn()> = OnceLock::new();
+
+/// Registers what to run on the window's close, destroy and session end.
+pub fn set_on_shutdown(f: fn()) {
+   let _ = ON_SHUTDOWN.set(f);
+}
+
+/// Runs the shutdown callback; a panic must not unwind into the window procedure.
+fn run_shutdown() {
+   if let Some(f) = ON_SHUTDOWN.get() {
+      let _ = std::panic::catch_unwind(f);
+   }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -136,7 +157,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
 pub fn fix_taskbar_restore(on: bool) {
    TASKBAR_FIX_WANTED.store(on, Ordering::Release);
    let hwnd = MAIN_HWND.load(Ordering::Acquire);
-   if !hwnd.is_null() && on != TASKBAR_SUBCLASSED.load(Ordering::Acquire) {
+   if !hwnd.is_null() && !TASKBAR_SUBCLASSED.load(Ordering::Acquire) {
       // SAFETY: posting to a window handle is valid from any thread, and a
       // stale handle only makes the call fail.
       unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
@@ -147,7 +168,10 @@ pub fn fix_taskbar_restore(on: bool) {
 /// wanted and takes it off otherwise. Runs from [`key_hook`], so on the
 /// window's own thread, which `SetWindowSubclass` requires.
 fn sync_taskbar_subclass() {
-   let wanted = TASKBAR_FIX_WANTED.load(Ordering::Acquire);
+   // Always on once the window exists: the subclass also catches the window's
+   // close and session end to flush plugin storage, and its taskbar handling
+   // is gated by `TASKBAR_FIX_WANTED` itself.
+   let wanted = !SUBCLASS_GAVE_UP.load(Ordering::Acquire);
    if wanted == TASKBAR_SUBCLASSED.load(Ordering::Acquire) {
       return;
    }
@@ -168,9 +192,9 @@ fn sync_taskbar_subclass() {
             TASKBAR_SUBCLASSED.store(true, Ordering::Release);
             log::info!("taskbar fix: subclassed Discord's main window");
          } else {
-            // Not retried on every message: the fix stays off until toggled.
-            TASKBAR_FIX_WANTED.store(false, Ordering::Release);
-            log::warn!("taskbar fix: SetWindowSubclass failed, the fix stays off");
+            // Not retried on every message.
+            SUBCLASS_GAVE_UP.store(true, Ordering::Release);
+            log::warn!("taskbar fix: SetWindowSubclass failed, the fix and the shutdown flush stay off");
          }
       } else {
          // A pending restore timer would otherwise reach Discord's own
@@ -219,7 +243,14 @@ unsafe extern "system" fn taskbar_subclass(
          }
          return 0;
       },
+      // Session end or window destroy: the process may die right after.
+      // `WM_CLOSE` is left alone: Discord answers it by hiding to the tray,
+      // and a real close still destroys the window (`WM_NCDESTROY` below), so
+      // flushing there would only risk stalling the UI on a write under way.
+      WM_ENDSESSION if wparam != 0 => run_shutdown(),
+      WM_QUERYENDSESSION => run_shutdown(),
       WM_NCDESTROY => {
+         run_shutdown();
          // SAFETY: on the window's own thread, as `RemoveWindowSubclass` needs;
          // the window is going, so its subclass (and any pending restore timer)
          // must go first.

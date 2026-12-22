@@ -817,6 +817,10 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("Mevcut {} korundu, Güncelle tekrar sorar", "Kept the current {}, Update asks again"),
    ("Discord yeniden başlatılsın mı?", "Restart Discord?"),
    (
+      "Discord doğrulama istedi: eklentilerin Discord isteklerine 30 dakika ara verildi",
+      "Discord asked for verification: plugins' Discord requests are paused for 30 minutes",
+   ),
+   (
       "{} üzerindeki değişiklikleriniz Discord yeniden başladığında uygulanır.",
       "Your changes to {} apply when Discord restarts.",
    ),
@@ -868,12 +872,12 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "{} is no longer an official 4Cord plugin, removed",
    ),
    (
-      "Silinen ve düzenlenen mesajları geçici olarak kaydeder.",
-      "Temporarily logs deleted and edited messages.",
+      "Silinen ve düzenlenen mesajları kaydeder; hepsi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.",
+      "Logs deleted and edited messages; view them all in the plugin's settings or from the button in the inbox.",
    ),
    (
-      "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir.",
-      "Notifies you when a friend, group chat, or server removes you.",
+      "Arkadaşlıktan çıkarıldığında, sunucudan atıldığında veya gruptan çıkarıldığında bildirir; geçmişi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.",
+      "Notifies you when a friend, group chat, or server removes you; view the history in the plugin's settings or from the button in the inbox.",
    ),
    (
       "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
@@ -884,8 +888,8 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Always keeps the role list in profile popouts fully expanded.",
    ),
    (
-      "Mesajın karakter sayısını sınırla karşılaştırır: gönderirken sınırı aşan mesajı uyarıyla durdurur, /charcount ile metni önceden sayar.",
-      "Compares a message's character count against the limit: blocks over-limit messages on send with a notice, and /charcount counts a text in advance.",
+      "Mesaj kutusunun sağ altına canlı karakter sayacı ekler: yazdıkça sayı/sınır görünür, sınıra yaklaştıkça renk değişir, metin seçiliyken seçilen/sayı/sınır gösterilir.",
+      "Adds a live character counter to the bottom right of the message box: count/limit shows as you type, its color changes as you near the limit, and selected/count/limit shows while text is selected.",
    ),
    (
       "Metin dosyası eklerinin mesaj menüsüne, dosyanın içeriğini panoya kopyalayan bir satır ekler.",
@@ -900,8 +904,8 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Loads images in chat at a higher resolution, optionally fetching the original file.",
    ),
    (
-      "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. /spotifyactivity ile Spotify etkinliği de değiştirilir.",
-      "Adds a button next to the mic and deafen buttons to toggle game activity. Use /spotifyactivity to toggle Spotify activity.",
+      "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.",
+      "Adds a button next to the mic and deafen buttons to toggle game activity. Right-click it to toggle sharing your Spotify activity.",
    ),
    (
       "Ses kanalındayken görev çubuğu veya Alt+Tab ile geçince Discord'un küçültülmüş kalıp uyarı sesi çıkarmasını engeller (Discord hatası için geçici düzeltme).",
@@ -912,8 +916,8 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
       "Adds a Spotify player above your account panel: cover, track, progress bar, play/pause, previous/next, shuffle and repeat. Uses the Spotify account linked to Discord; Spotify Premium required.",
    ),
    (
-      "Profilde üyenin sunucudaki izinlerini ve bu izinleri hangi rollerin verdiğini gösterir.",
-      "Shows a member's server permissions and which roles grant them.",
+      "Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca \"İzinleri Görüntüle\" seçeneği ekler.",
+      "Shows a member's server permissions and which roles grant them under the roles in the profile popout, and adds \"View Permissions\" to the right-click menu on people.",
    ),
    (
       "Yanıtladığı mesaj yüklü olmadığında \"Orijinal mesaj silindi\" yazmak yerine mesajı Discord'dan çekip gösterir.",

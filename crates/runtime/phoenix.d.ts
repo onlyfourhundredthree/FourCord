@@ -953,7 +953,9 @@ declare namespace Phoenix {
     error(...args: unknown[]): void;
   }
 
-  /// Per-plugin JSON storage, written to disk on every change.
+  /// Per-plugin JSON storage. `get` sees a change at once; the file is written shortly after, off
+  /// the calling thread, coalescing a burst into one write (and on unload). `set` throws, keeping
+  /// the old value, when the storage would not serialize to JSON.
   interface Storage {
     get<T = unknown>(key: string): T | undefined;
     set(key: string, value: unknown): void;
@@ -1098,6 +1100,10 @@ declare namespace Phoenix {
     onAccountSwitch(handler: (userId: string) => void): void;
     /// The signed-in account in front, or null before Phoenix has one.
     currentUserId(): string | null;
+    /// Whether one of Discord's windows is the one in front, so a poller can stand down while
+    /// the user is elsewhere. Null where the platform can't tell (desktop Linux and macOS, mobile);
+    /// absent on runtimes from before it.
+    isForeground?(): boolean | null;
     /// Where the user is, like Discord's `SelectedChannelStore` and `CHANNEL_SELECT`.
     readonly navigation: Navigation;
     /// The interface language FourCord shows, for plugins that show text in both.
@@ -1114,6 +1120,9 @@ declare namespace Phoenix {
     readonly bridge: Bridge;
     /// The plugin's own native library. Present with `native` once the user accepted it.
     readonly native?: Native;
+    /// Developer tools. Only on the console's own `phoenix` (DevTools console, debug shell
+    /// `POST /eval`), never on a plugin's.
+    readonly debug?: Debug;
     /// `.theme.css` and `.theme.json` themes, on Desktop Phoenix and on phones.
     readonly themes?: Themes;
     /// Spotify behaviors to turn off, on Desktop Phoenix.
@@ -1238,6 +1247,42 @@ declare namespace Phoenix {
     call(library: number, name: string, arg?: string): string | undefined;
   }
 
+  interface Debug {
+    readonly perf: Perf;
+  }
+
+  /// A low-overhead profiler of where native code spends time on plugins and hooks. Off by
+  /// default (then each measured point costs one atomic load). Rows: `js entry <file>:<line>`
+  /// (every native call into plugin JS, by Rust call site), `[plugin] <callback> [detail]` (one
+  /// plugin's render/hook/event callback or storage write), `gateway before|after <EVENT>`,
+  /// `js promise jobs`, `layout enter` (FourCord's per-`Div` layout hook), `file write <name>`,
+  /// `file write behind <name>` (a storage write on the writer thread).
+  /// Times are inclusive: a nested row also counts in the row around it. The debug shell has
+  /// the same as `GET /perf[?limit=]` and `POST /perf/{start,stop,reset}`.
+  interface Perf {
+    /// Clears every row and starts measuring.
+    start(): void;
+    /// Stops measuring; the rows stay for `report`/`table`.
+    stop(): void;
+    /// Clears every row, the frame count and the elapsed time.
+    reset(): void;
+    /// Whether it is measuring.
+    running(): boolean;
+    /// Up to `limit` rows (all when left out), most total time first.
+    report(limit?: number): PerfRow[];
+    /// The first `limit` rows (20 when left out) as a text table, with the elapsed time and the
+    /// frames drawn (renderer draws, every window).
+    table(limit?: number): string;
+  }
+
+  interface PerfRow {
+    name: string;
+    calls: number;
+    totalMs: number;
+    meanUs: number;
+    maxMs: number;
+  }
+
   interface Bridge {
     /// Invokes a native Phoenix host module method by its `hh.jb` numeric IDs (see
     /// `docs/phoenix-356207.md`). Keys in `args` may be numeric `hh.jb` field IDs as strings
@@ -1333,6 +1378,15 @@ declare namespace Phoenix {
     ): Remover;
     /// The signed-in user from the app's cache, or null before the first login has synced.
     me(): Promise<CurrentUser | null>;
+    /// Sends a request on the app's own client and session. Desktop holds every plugin's requests
+    /// to a shared budget so they look like a normal client's: 5 at once and one more every 2 s
+    /// across all plugins, 3 at once and one more every 4 s per plugin, at most 6 profile
+    /// (`/users/{id}/profile`) and member (`/guilds/{id}/members…`) lookups and 10 message
+    /// fetches (`GET /channels/{id}/messages…`) a minute. A request over budget waits; one that
+    /// would wait over 10 s, or finds 16 already waiting, rejects unsent with an error carrying
+    /// `budget: true` and `retryAfter` (ms). Any 429 Discord answers pauses every plugin's
+    /// requests for its `retry_after`, and a captcha or verification answer pauses them for
+    /// 30 minutes, so don't retry 429s or budget rejections yourself.
     request(path: string, init?: FetchInit): Promise<FetchResponse>;
     get(path: string, init?: FetchInit): Promise<FetchResponse>;
     delete(path: string, init?: FetchInit): Promise<FetchResponse>;
@@ -1514,8 +1568,12 @@ declare namespace Phoenix {
         /// Under a message's content, on Desktop Phoenix: a wash (32-bit ARGB, its alpha how
         /// strong) behind the whole message row, avatar and header included.
         background?: number;
-        /// Under a message's content, on Desktop Phoenix: draws this `text` over the message's row
-        /// instead of under it.
+        /// Under a message's content, on Desktop Phoenix: draws this `text` inside the message,
+        /// after its header and before its content, instead of under it, one line per line of
+        /// `text`. There it is plain text in `color`: `markup` shows as phones show it (mentions
+        /// as names, custom emojis as `:name:`, timestamps as local dates and times, no markdown
+        /// markers). Builds where the body cannot be reached draw it over the row instead, or
+        /// first under the content of a row with a header.
         above?: boolean;
         /// Under a message's content, on Desktop Phoenix: folds the message's row into this one
         /// line until it is pressed, which shows the row. `collapseOpen` is the line drawn over the
@@ -1526,6 +1584,10 @@ declare namespace Phoenix {
     | null
     | undefined
     | false;
+
+  /// One item `addProfileBadgeDecoration` draws: `Rendered` with a `tooltip` (at most 120
+  /// characters) shown above it on hover.
+  type ProfileBadgeDecoration = Rendered | ({ tooltip?: string } & Exclude<Rendered, string | null | undefined | false>);
 
   /// Undoes a registration. `update` draws it again, asking the plugin anew; for a message
   /// accessory, `update(messageId)` redraws only that message, and for a profile tab or a member
@@ -1846,6 +1908,11 @@ declare namespace Phoenix {
     /// `update(userId)`.
     addMemberDecoration?(options: {
       priority?: number;
+      /// `"start"` (the default) draws after the name's box, which member rows with an activity
+      /// or status line push toward the row's right end; `"inline"` draws inside that box, right
+      /// after the name. Desktop Phoenix on Windows and x86-64 Linux only, where the member name
+      /// builder is hooked; elsewhere, and in the DM list, `"inline"` draws like `"start"`.
+      side?: "start" | "inline";
       render(ctx: { userId: string }): Rendered;
     }): Remover;
     /// Text or icons before a channel's name in the channel list, drawn on Desktop Phoenix on
@@ -1865,10 +1932,28 @@ declare namespace Phoenix {
     /// author and the result is kept until `update(userId)`.
     addMessageHeaderDecoration?(options: {
       priority?: number;
+      /// `"start"` (the default) draws right after the author's name; `"end"` after the header
+      /// row's last piece: the timestamp in cozy mode, the name's tags and badges in compact mode,
+      /// where the timestamp comes before the name. Desktop Phoenix on Windows and x86-64 Linux
+      /// only; elsewhere, and on builds where the row's end is not found, `"end"` draws like
+      /// `"start"`.
+      side?: "start" | "end";
       render(ctx: { userId: string }): Rendered;
     }): Remover;
-    /// Gives `userId` these badges on their profile (the popout and the full profile), in front
-    /// of Discord's own and FourCord's, replacing what this plugin set for them before; `null`
+    /// Icons on a user's profile (the popout and the full profile), right of Discord's badge box on
+    /// its line, outside it, each with its `tooltip`. `render` returns one item or a list: drawn
+    /// like a member decoration's (its `icons`, else its `text`), at most 16 per user across
+    /// plugins. It runs once per user, off Discord's UI thread (no promises), and what it returns
+    /// is kept until `update()` (every user) or `update(userId)`; return nothing to draw nothing.
+    /// The row takes no room in the profile, so a badge box at the card's right edge can push it
+    /// out of view. Desktop Phoenix only, and absent where the element layout hook is not found,
+    /// where `setProfileBadges` is the fallback.
+    addProfileBadgeDecoration?(options: {
+      priority?: number;
+      render(ctx: { userId: string }): ProfileBadgeDecoration | ProfileBadgeDecoration[];
+    }): Remover;
+    /// Gives `userId` these badges on their profile (the popout and the full profile), after
+    /// Discord's own and FourCord's, replacing what this plugin set for them before; `null`
     /// or an empty list takes them away. Like Vencord's badge API, `description` is the tooltip.
     /// A badge's picture is an `https` address (from a host the plugin may load images from, as
     /// `notify`'s `image`) or SVG painted by the runtime: `svg` is a `viewBox` and `<path d>`

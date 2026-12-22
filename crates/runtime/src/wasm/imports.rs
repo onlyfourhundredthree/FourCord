@@ -1379,18 +1379,21 @@ async fn api(
    if !path.starts_with('/') {
       return Err(discord::RequestError::BadPath);
    }
+   let owner = plugin.name.clone();
    let sent = off_thread(plugin, move || {
-      let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
       let headers = body
          .is_some()
          .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
          .into_iter()
          .collect();
-      platform
-         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+      // A request the budget refuses reads as a network failure: the WIT
+      // interface has no case for it.
+      crate::discord::send_for(&owner, method, &path, headers, body.map_or_default(String::into_bytes))
          .map_err(|err| {
             match err {
-               crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
+               crate::discord::DiscordError::NoSession | crate::discord::DiscordError::NotStarted => {
+                  discord::RequestError::NoSessionYet
+               },
                crate::discord::DiscordError::Path { .. } => discord::RequestError::BadPath,
                _ => discord::RequestError::Network,
             }

@@ -10,7 +10,9 @@ use std::{
    sync::{
       Arc,
       LazyLock,
+      Mutex,
       OnceLock,
+      PoisonError,
       RwLock,
       atomic::{
          AtomicBool,
@@ -142,17 +144,22 @@ pub struct RenderedAccessory {
    pub row:        crate::row_style::RowStyle,
 }
 
-/// Where a channel decoration draws in its row.
+/// Where a channel, member or message header decoration draws in its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
-   /// Before the channel's name, the default.
+   /// Before the channel's name, or after the member's or author's, the
+   /// default.
    #[default]
    Start,
-   /// At the row's left edge, before the channel's type icon, from
+   /// At the channel row's left edge, before the channel's type icon, from
    /// `side: "leading"`.
    Leading,
-   /// At the row's right end, from `side: "end"`.
+   /// At the channel row's right end, or after the header row's last piece,
+   /// from `side: "end"`.
    End,
+   /// Inside the member row's name box, right after the name, from
+   /// `side: "inline"`.
+   Inline,
 }
 
 impl RenderedAccessory {
@@ -242,17 +249,61 @@ enum CacheEntry {
    /// re-render never draws the row bare for a frame.
    Pending(Vec<RenderedAccessory>),
    /// What JS plugins drew, shown while the worker asks wasm decorators.
-   Partial(Vec<RenderedAccessory>),
-   Ready(Vec<RenderedAccessory>),
+   Partial(Vec<RenderedAccessory>, Above),
+   Ready(Vec<RenderedAccessory>, Above),
 }
 
 impl CacheEntry {
    fn shown(&self) -> &[RenderedAccessory] {
       match self {
-         Self::Pending(items) | Self::Partial(items) | Self::Ready(items) => items,
+         Self::Pending(items) | Self::Partial(items, _) | Self::Ready(items, _) => items,
       }
    }
 }
+
+/// The lines the body draws above a message, as [`above_lines`] works them out:
+/// built when the entry is published, so a frame only copies them out.
+type AboveLines = Arc<[(crate::headers::SmolStr, Option<u32>)]>;
+
+/// A settled entry's [`AboveLines`], and the second they were built at when
+/// markup went into them, whose relative timestamps then need them rebuilt
+/// once the second passes. Worked out from the items, so it never makes two
+/// entries differ.
+#[derive(Default)]
+struct Above(Mutex<Option<(Option<i64>, AboveLines)>>);
+
+impl Above {
+   fn of(items: &[RenderedAccessory]) -> Self {
+      let built = items.iter().any(is_above).then(|| {
+         let now = crate::markup::now();
+         (timed(items).then_some(now), plain_lines(items, now))
+      });
+      Self(Mutex::new(built))
+   }
+
+   /// The lines for `items`, the ones built before while they still hold.
+   fn lines(&self, items: &[RenderedAccessory]) -> AboveLines {
+      let now = crate::markup::now();
+      let mut built = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+      match &*built {
+         Some((None, lines)) => Arc::clone(lines),
+         Some((Some(at), lines)) if *at == now => Arc::clone(lines),
+         _ => {
+            let lines = plain_lines(items, now);
+            *built = Some((timed(items).then_some(now), Arc::clone(&lines)));
+            lines
+         },
+      }
+   }
+}
+
+impl PartialEq for Above {
+   fn eq(&self, _: &Self) -> bool {
+      true
+   }
+}
+
+impl Eq for Above {}
 
 static ORIG_RENDER_ROW: OnceLock<RenderRowFn> = OnceLock::new();
 static RENDER_ARGS: OnceLock<phoenix_sigs::locate::gpui::RenderArgs> = OnceLock::new();
@@ -378,7 +429,8 @@ fn publish(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> boo
 
 fn settled(mut items: Vec<RenderedAccessory>, wasm_after: bool) -> CacheEntry {
    items.sort_by_key(|a| a.priority);
-   if wasm_after { CacheEntry::Partial(items) } else { CacheEntry::Ready(items) }
+   let above = Above::of(&items);
+   if wasm_after { CacheEntry::Partial(items, above) } else { CacheEntry::Ready(items, above) }
 }
 
 pub fn set_rendered(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) {
@@ -410,8 +462,8 @@ pub fn add_resolved(
    let wasm_after = pending && wasm_active();
    let changed = CACHE.write().is_ok_and(|mut map| {
       let (mut items, partial) = match map.get(message_id) {
-         Some(CacheEntry::Ready(items)) => (items.clone(), false),
-         Some(CacheEntry::Partial(items)) => (items.clone(), true),
+         Some(CacheEntry::Ready(items, _)) => (items.clone(), false),
+         Some(CacheEntry::Partial(items, _)) => (items.clone(), true),
          Some(CacheEntry::Pending(_)) => (sync, wasm_after),
          None => return false,
       };
@@ -434,7 +486,7 @@ fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bo
    CACHE.write().is_ok_and(|mut map| {
       let items = match map.get(message_id) {
          Some(CacheEntry::Pending(_)) => items,
-         Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
+         Some(CacheEntry::Partial(js, _)) => js.iter().cloned().chain(items).collect(),
          _ => return false,
       };
       let previous = map.replace_at(message_id, revision, settled(items, false));
@@ -457,8 +509,8 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                   let Some((revision, partial)) = CACHE.read().ok().and_then(|map| {
                      let partial = match map.get(mid)? {
                         CacheEntry::Pending(_) => false,
-                        CacheEntry::Partial(_) => true,
-                        CacheEntry::Ready(_) => return None,
+                        CacheEntry::Partial(..) => true,
+                        CacheEntry::Ready(..) => return None,
                      };
                      Some((map.revision(mid)?, partial))
                   }) else {
@@ -559,7 +611,7 @@ const INLINE_BUDGET: Duration = Duration::from_millis(2);
 /// What `message-header` decorators drew for `message_id`, for its header.
 pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
    match CACHE.read().ok().as_deref().and_then(|map| map.get(message_id)) {
-      Some(CacheEntry::Ready(items) | CacheEntry::Partial(items)) => {
+      Some(CacheEntry::Ready(items, _) | CacheEntry::Partial(items, _)) => {
          items.iter().filter(|item| item.header).cloned().collect()
       },
       _ => Vec::new(),
@@ -754,23 +806,49 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Ou
    body_tint_outcome(install_body_tint(image, ix, render_row))
 }
 
-/// The row render is hooked: degraded when the body tint is not.
-fn body_tint_outcome(tint: Result<(), String>) -> Outcome {
-   tint.map_or_else(
-      |why| Outcome::Degraded(format!("no body tint: {why}")),
-      |()| Outcome::Installed,
-   )
+/// The row render is hooked: degraded when the body tint is not. `above` lines
+/// that cannot go inside the body ([`install_body_tint`]'s second result) stay
+/// under header rows, as they always did, so that is no degradation.
+fn body_tint_outcome(tint: Result<Result<(), String>, String>) -> Outcome {
+   match tint {
+      Ok(Ok(())) => Outcome::Installed,
+      Ok(Err(why)) => {
+         log::info!("desktop accessories: above lines stay under header rows: {why}");
+         Outcome::Installed
+      },
+      Err(why) => Outcome::Degraded(format!("no body tint: {why}")),
+   }
+}
+
+/// Discord's column setters, set once the body builder is hooked and they are
+/// found: `above` lines then go inside the body, before its content.
+static BODY_COLUMN: OnceLock<crate::headers::Column> = OnceLock::new();
+
+/// [`crate::located::BODY_COLUMN`] typed, read before the body builder it
+/// scans is hooked.
+#[cfg(x86_desktop)]
+fn body_column(ix: &crate::located::LazyIndex<'_>) -> Result<crate::headers::Column, String> {
+   let found = crate::located::BODY_COLUMN.get(ix)?;
+   // SAFETY: both were decoded as `fn(node) -> node` setters the body builder
+   // calls with a node handle.
+   Ok(unsafe {
+      crate::headers::Column {
+         flex:     std::mem::transmute::<usize, crate::headers::NodeStyleFn>(found.flex),
+         flex_col: std::mem::transmute::<usize, crate::headers::NodeStyleFn>(found.flex_col),
+      }
+   })
 }
 
 /// Hooks Discord's inner message body builder (`build_message_body`, called
 /// once per row from `MessageRow::render`) so message tints also recolor the
 /// rendered message body text natively via `config.row_colors` (`0xRRGGBBAA`).
-/// Why it did not, when it did not.
+/// Why it did not, when it did not; inside that, why `above` lines do not go
+/// inside the body ([`above_body`]).
 fn install_body_tint(
    image: &Image<'static>,
    ix: &crate::located::LazyIndex<'_>,
    render_row: usize,
-) -> Result<(), String> {
+) -> Result<Result<(), String>, String> {
    let body = match crate::located::get("message::message_body", || {
       message::message_body(ix, render_row)
    }) {
@@ -800,7 +878,7 @@ fn install_body_tint(
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
       return if arm64::install_body_tint(image, body_fn) {
-         Ok(())
+         Ok(Err("not supported on arm64".to_owned()))
       } else {
          Err("the message body builder is not hooked".to_owned())
       };
@@ -808,6 +886,11 @@ fn install_body_tint(
       return Err("not supported on this platform".to_owned());
    }
 
+   // Scans the builder, so before it is hooked.
+   #[cfg(x86_desktop)]
+   let column = body_column(ix);
+   #[cfg(not(x86_desktop))]
+   let column = Err::<crate::headers::Column, _>("not supported on this platform".to_owned());
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `build_body_detour` forwards all of `build_message_body`'s arguments:
    // the builder reads at most `BUILD_BODY_STACK_ARGS` stack words, checked
@@ -827,7 +910,14 @@ fn install_body_tint(
       "desktop accessories: hooked message body tint @ {body_fn:#x} (msg_id +{msg_id_off:#x}, \
        row_colors +{colors_off:#x})"
    );
-   Ok(())
+   Ok(column
+      .map(|column| {
+         let _ = BODY_COLUMN.set(column);
+         log::info!("desktop accessories: above lines go inside message bodies");
+      })
+      .inspect_err(|why| {
+         log::warn!("desktop accessories: {why}, above lines stay under header rows");
+      }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -851,11 +941,115 @@ unsafe extern "C" fn build_body_detour(
    // SAFETY: these are the body builder's own arguments, forwarded verbatim,
    // its eighth (`&mut App`) included; words past the ones the caller passed
    // are mapped stack of the caller's frame, which the builder never reads.
-   unsafe {
+   let body = unsafe {
       tinting_body(msg, config, || {
          orig(msg, config, a2, a3, s0, s1, s2, s3, s4, s5, s6, s7)
       })
+   };
+   // SAFETY: `msg` is the builder's live message and `body` the node handle
+   // it returned, on the render thread that built it.
+   unsafe { above_body(msg, body) }
+}
+
+std::thread_local! {
+   /// What the body builder did with the row rendering on this thread's
+   /// `above` lines: `(message, drew any)`. `None` where it did not build
+   /// that row's body, so the row wrapper draws them.
+   static BODY_ABOVE: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether `item` is an `above` line, read the same way by the body and the
+/// row wrapper so they agree on what the body drew.
+const fn is_above(item: &RenderedAccessory) -> bool {
+   item.row.above && !item.header && !item.text.is_empty()
+}
+
+/// `message_id`'s cached `above` lines as plain text, one per line of text,
+/// in their colors, or `None` when it has none. Markup shows as phones show
+/// it ([`phoenix_runtime::markup::plain`]). A settled entry keeps them built
+/// ([`Above`]); only a pending one builds them again.
+fn above_lines(message_id: u64) -> Option<AboveLines> {
+   let cache = CACHE.read().ok()?;
+   let entry = cache.get(message_id)?;
+   let items = entry.shown();
+   if !items.iter().any(is_above) {
+      return None;
    }
+   let lines = match entry {
+      CacheEntry::Pending(_) => plain_lines(items, crate::markup::now()),
+      CacheEntry::Partial(_, above) | CacheEntry::Ready(_, above) => above.lines(items),
+   };
+   drop(cache);
+   Some(lines)
+}
+
+/// Whether markup goes into `items`' `above` lines, so they date relative
+/// timestamps by the clock.
+fn timed(items: &[RenderedAccessory]) -> bool {
+   items.iter().any(|item| is_above(item) && item.markup.is_some())
+}
+
+/// `items`' `above` lines as plain text at `now`, one per line of text, in
+/// their colors, as the body hands them to Discord.
+fn plain_lines(items: &[RenderedAccessory], now: i64) -> AboveLines {
+   let clock = crate::markup::clock();
+   let mut lines = Vec::new();
+   for item in items.iter().filter(|item| is_above(item)) {
+      let text = item.markup.as_ref().map_or_else(
+         || item.text.clone(),
+         |prepared| {
+            phoenix_runtime::markup::plain(&prepared.markup, &prepared.names, &clock, now)
+         },
+      );
+      lines.extend(
+         text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| (crate::headers::SmolStr::line(line), item.color)),
+      );
+   }
+   lines.into()
+}
+
+/// `body` with the `above` lines of the row rendering it drawn first, before
+/// its content, where the column setters were found
+/// ([`BODY_COLUMN`]). Only the body of the row `MessageRow::render` is
+/// drawing takes them; replies and other views keep theirs bare.
+///
+/// # Safety
+///
+/// `msg` is the body builder's live message and `body` the node handle it
+/// returned, on the render thread.
+unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
+   let Some(column) = BODY_COLUMN.get().copied() else {
+      return body;
+   };
+   if !active() || msg.is_null() || body.is_null() {
+      return body;
+   }
+   let msg_off = BODY_MSG_ID_OFFSET.load(Ordering::Relaxed);
+   // SAFETY: `msg` is Discord's live `&MessageViewData` and `msg_off` was
+   // decoded from `build_message_body`'s own `message_id` read.
+   let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
+   if message_id == 0 || message_id != current_rendering_message_id() {
+      return body;
+   }
+   let Ok(lines) = std::panic::catch_unwind(|| above_lines(message_id)) else {
+      return body;
+   };
+   let lines = match lines {
+      Some(lines) if !lines.is_empty() => lines,
+      // Lines of only blanks count as drawn, as nothing.
+      other => {
+         BODY_ABOVE.with(|slot| slot.set(Some((message_id, other.is_some()))));
+         return body;
+      },
+   };
+   // SAFETY: forwarded from the caller; `column` was located on this build.
+   unsafe { crate::headers::column_above(body, &lines, column) }.map_or(body, |node| {
+      BODY_ABOVE.with(|slot| slot.set(Some((message_id, true))));
+      node
+   })
 }
 
 /// Runs `build` with the body text colors plugins asked for the message
@@ -954,22 +1148,28 @@ unsafe extern "C" fn render_row_detour(
       }
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
+   let prev_body = BODY_ABOVE.with(|slot| slot.replace(None));
    // SAFETY: forwards all arguments verbatim to the original
    // `MessageRow::render`.
    let out = unsafe {
       orig(sret, row, a2, a3, s0, s1, s2, s3, s4, s5, s6, #[cfg(not(windows))] f0)
    };
    RENDERING.with(|slot| slot.set(prev));
+   let body = BODY_ABOVE
+      .with(|slot| slot.replace(prev_body))
+      .filter(|&(id, _)| id == message_id)
+      .map(|(_, drew)| drew);
 
    if !sret.is_null() {
-      decorate(sret, message_id, render);
+      decorate(sret, message_id, render, body);
    }
    out
 }
 
 /// Wraps the row `sret` rendered for `message_id` with the accessories
-/// plugins returned for it.
-fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
+/// plugins returned for it. `body` is whether its body drew the `above`
+/// lines it had cached ([`above_body`]), `None` where it took none.
+fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext, body: Option<bool>) {
    if message_id == 0 || !WRAPS_ROWS.load(Ordering::Acquire) {
       return;
    }
@@ -992,7 +1192,18 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    let (above, lines): (Vec<_>, Vec<_>) = rest
       .into_iter()
       .filter(|item| !item.text.is_empty())
-      .partition(|item| item.row.above);
+      .partition(is_above);
+   // The body drew its lines before its content; ones it had not seen yet
+   // arrived during this render and go there on the next.
+   let above = match body {
+      Some(drew) => {
+         if !drew && !above.is_empty() {
+            render.redraw_tint();
+         }
+         Vec::new()
+      },
+      None => above,
+   };
    let line = |item: RenderedAccessory| {
       gpui::Line {
          text:   item.text,

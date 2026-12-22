@@ -44,6 +44,8 @@ use crate::{
    },
 };
 
+pub mod budget;
+
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -81,6 +83,12 @@ pub enum DiscordError {
    NoWindow,
    #[error("{path}: Discord did not send it")]
    NotSent { path: &'static str },
+   #[error("{path}: not sent, {reason}; try again in {} s", .retry_after.as_secs().max(1))]
+   Budget {
+      path:        String,
+      reason:      &'static str,
+      retry_after: Duration,
+   },
 }
 
 /// Rust-side filter for `phoenix.discord.onRequest` and `onResponse` so
@@ -895,6 +903,22 @@ pub fn send(
    crate::platform()
       .ok_or(DiscordError::NotStarted)?
       .discord(method, path, headers, body)
+}
+
+/// [`send`] for `plugin`, within the plugin request [`budget`]: it may wait
+/// for the budget or be refused unsent, and its answer can pause the rest.
+pub fn send_for(
+   plugin: &str,
+   method: &str,
+   path: &str,
+   headers: Vec<(String, String)>,
+   body: Vec<u8>,
+) -> Result<Response, DiscordError> {
+   let class = budget::admit(plugin, method, path)?;
+   let response = send(method, path, headers, body)?;
+   budget::observe(response.status, &response.body);
+   budget::answered(plugin, class, response.status);
+   Ok(response)
 }
 
 /// Opens Phoenix's `OAuth2` authorize flow for `request` and returns the

@@ -7,6 +7,11 @@
 //! store when the server confirms it. Both run the `MESSAGE_DELETE` hooks
 //! first here and do nothing when one drops it. A refused delete then changes
 //! nothing, since nothing was taken off.
+//!
+//! The removal must be the `(store, channel, message)` one: from Windows
+//! 2.0.101966 the delete flow calls it after the server confirms even when the
+//! record recorded nothing, and the action-taking function next to it never
+//! sees a dropped delete's ids.
 
 use std::{
    ffi::c_void,

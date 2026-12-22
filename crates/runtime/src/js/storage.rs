@@ -2,9 +2,17 @@
 //! read-only SQL over Phoenix's cache.
 
 use std::{
+   collections::BTreeMap,
    fs,
    io::ErrorKind,
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
+   sync::{
+      Mutex,
+      PoisonError,
+   },
 };
 
 use rquickjs::{
@@ -30,9 +38,34 @@ use crate::{
    store,
 };
 
-/// A JSON object per plugin, loaded once and rewritten on every change.
+/// Each plugin's storage file, for [`flush`].
+static FILES: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+
+/// Writes `plugin`'s queued storage now, on the caller.
+pub fn flush(plugin: &str) {
+   let path = FILES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(plugin)
+      .cloned();
+   if let Some(path) = path {
+      atomic_file::flush(&path);
+   }
+}
+
+/// A JSON object per plugin, loaded once. Each change is serialized at once,
+/// so a value JSON can't hold throws, and written behind the caller.
 pub fn storage<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
-   let path = state().storage_path(plugin);
+   storage_at(ctx, plugin, state().storage_path(plugin))
+}
+
+fn storage_at<'js>(ctx: &Ctx<'js>, plugin: &str, path: PathBuf) -> rquickjs::Result<Object<'js>> {
+   // A write the last copy of the plugin queued lands before this reads.
+   atomic_file::flush(&path);
+   FILES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(plugin.to_owned(), path.clone());
    let text = match fs::read_to_string(&path) {
       Ok(text) => text,
       Err(err) if err.kind() == ErrorKind::NotFound => "{}".to_owned(),
@@ -50,12 +83,13 @@ pub fn storage<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js
          read.get::<_, Value<'js>>(key)
       })?,
    )?;
-   let (write, file) = (store.clone(), path.clone());
+   let (write, file, owner) = (store.clone(), path.clone(), plugin.to_owned());
    storage.set(
       "set",
       Function::new(
          ctx.clone(),
          move |ctx: Ctx<'js>, key: String, value: Value<'js>| {
+            let _span = crate::perf::plugin(&owner, "storage.set", "");
             let previous = write.get::<_, Value<'js>>(key.as_str())?;
             let existed = write.contains_key(key.as_str())?;
             write.set(key.as_str(), value)?;
@@ -71,10 +105,11 @@ pub fn storage<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js
          },
       )?,
    )?;
-   let (write, file) = (store.clone(), path);
+   let (write, file, owner) = (store.clone(), path, plugin.to_owned());
    storage.set(
       "delete",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String| {
+         let _span = crate::perf::plugin(&owner, "storage.delete", "");
          if !write.contains_key(key.as_str())? {
             return Ok(());
          }
@@ -96,13 +131,15 @@ pub fn storage<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js
    Ok(storage)
 }
 
+/// Serializes `store` here, where its values live, and queues the file write
+/// for the writer thread.
 fn persist<'js>(ctx: &Ctx<'js>, store: &Object<'js>, path: &Path) -> rquickjs::Result<()> {
    let json = ctx
       .json_stringify(store.clone())?
       .ok_or_else(|| Exception::throw_type(ctx, "storage must serialize to JSON"))?
       .to_string()?;
-   atomic_file::write_if_changed(path, json.as_bytes())
-      .map_err(|err| throw(ctx, &io_error(path)(err)))
+   atomic_file::write_behind(path, json.into_bytes());
+   Ok(())
 }
 
 /// `phoenix.stores`, read-only SQL over Phoenix's cache, and `message(channelId,
@@ -128,8 +165,15 @@ pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obje
                .collect::<rquickjs::Result<Vec<String>>>()?;
             let files = state().files_dir();
             in_background(&ctx, &owner, move || {
-               Settlement::Rows(
-                  store::database(&files).and_then(|db| store::query(&db, &sql, &args)),
+               // Serialized here, so settling on the engine only parses.
+               Settlement::Json(
+                  store::database(&files)
+                     .and_then(|db| store::query(&db, &sql, &args))
+                     .and_then(|rows| {
+                        serde_json::to_string(&rows)
+                           .map(Some)
+                           .map_err(|err| store::StoreError::Backend(Box::new(err)))
+                     }),
                )
             })
          },
@@ -210,6 +254,54 @@ mod tests {
             .unwrap();
          check.call::<_, ()>((stores,)).catch(&ctx).unwrap();
       });
+   }
+
+   #[test]
+   fn storage_reads_its_own_writes_before_the_disk_has_them() {
+      let _serial = atomic_file::tests::serial();
+      let path = atomic_file::tests::temp("storage-read");
+      let engine = Engine::new(&phoenix_sigs::registry::GatewayRegistry::default())
+         .expect("engine initializes");
+      engine.with(|ctx| {
+         let storage = storage_at(&ctx, "storage-read", path.clone()).unwrap();
+         let check = ctx
+            .eval::<Function<'_>, _>(
+               r#"(storage) => {
+                  for (let n = 0; n < 50; n++) storage.set("n", n);
+                  storage.set("gone", 1);
+                  storage.delete("gone");
+                  if (storage.get("n") !== 49) throw new Error("read " + storage.get("n"));
+                  if (storage.get("gone") !== undefined) throw new Error("deleted key read back");
+                  if (storage.keys().join() !== "n") throw new Error("keys " + storage.keys());
+                  let threw = false;
+                  try { storage.set("big", 1n); } catch { threw = true; }
+                  if (!threw || storage.get("big") !== undefined) throw new Error("bigint kept");
+               }"#,
+            )
+            .unwrap();
+         check.call::<_, ()>((storage,)).catch(&ctx).unwrap();
+      });
+      flush("storage-read");
+      assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"n":49}"#);
+      assert!(atomic_file::tests::writes(&path) <= 2, "the burst coalesced");
+   }
+
+   #[test]
+   fn unloading_a_plugin_writes_its_storage_at_once() {
+      let _serial = atomic_file::tests::serial();
+      let path = atomic_file::tests::temp("storage-unload");
+      let engine = Engine::new(&phoenix_sigs::registry::GatewayRegistry::default())
+         .expect("engine initializes");
+      engine.with(|ctx| {
+         let storage = storage_at(&ctx, "storage-unload", path.clone()).unwrap();
+         let set = ctx
+            .eval::<Function<'_>, _>(r#"(storage) => { storage.set("a", 1); storage.set("a", 2); }"#)
+            .unwrap();
+         set.call::<_, ()>((storage,)).catch(&ctx).unwrap();
+      });
+      engine.unload("storage-unload");
+      assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"a":2}"#);
+      assert_eq!(atomic_file::tests::writes(&path), 1);
    }
 
    #[test]
