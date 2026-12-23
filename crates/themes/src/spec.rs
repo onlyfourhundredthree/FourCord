@@ -286,6 +286,29 @@ mod tests {
       params::Picked,
    };
 
+   /// Quick CSS whose `:root {` is never closed, as a theme's header pasted
+   /// half: its block runs to the end, and neither it nor the theme under it
+   /// loses a variable or the picture.
+   #[test]
+   fn an_unclosed_quick_css_block_keeps_the_theme_and_its_own_variables() {
+      let theme = ThemeSpec::parse_css(
+         ":root {\n  --background-image: url(\"resmim.jpg\");\n  --bg-1: #140f1fb3;\n  --bg-3: \
+          #221a3a99;\n}",
+      );
+      let quick = ThemeSpec::parse_css(
+         "/**\n * @name x\n **/\n:root {\n  /* a comment */\n  --background-image: url(\"b.png\");\n  \
+          --text-1: #ffffff;",
+      );
+      assert_eq!(quick.background_image(ThemeMode::Dark).as_deref(), Some("b.png"));
+      let merged = theme.merge(&quick);
+      assert_eq!(merged.background_image(ThemeMode::Dark).as_deref(), Some("b.png"));
+      let vars = merged.vars(ThemeMode::Dark);
+      assert_eq!(vars.get("--bg-1").map(String::as_str), Some("#140f1fb3"));
+      assert_eq!(vars.get("--text-1").map(String::as_str), Some("#ffffff"));
+      let tokens = merged.resolve(ThemeMode::Dark).tokens;
+      assert_eq!(tokens.get(LOWEST_BACKGROUND).map(|color| color.a), Some(0xB3));
+   }
+
    #[test]
    fn a_background_image_is_a_picture_inside_the_themes_folder() {
       let image = |css: &str| ThemeSpec::parse_css(css).background_image(ThemeMode::Dark);

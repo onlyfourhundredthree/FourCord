@@ -589,7 +589,6 @@ mod tests {
       assert!(allowed("always-expand-roles"));
       assert!(allowed("character-counter"));
       assert!(allowed("disable-call-idle"));
-      assert!(allowed("fix-images-quality"));
       assert!(allowed("game-activity-toggle"));
       assert!(allowed("taskbar-click-fix"));
       assert!(!allowed("call-timer"));

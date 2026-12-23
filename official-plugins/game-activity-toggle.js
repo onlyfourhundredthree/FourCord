@@ -1,5 +1,5 @@
 // @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
-// @version 1.2.1
+// @version 1.2.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -368,11 +368,12 @@ phoenix.onAccountSwitch(() => {
 
 mountButton();
 
-// The first request waits for the app to make one of its own, so try again for a while.
+// The first request waits for the app to make one of its own, so try again for a while,
+// further apart each time (5 s, 10 s, … 80 s); a press or an account switch retries later.
 (async () => {
-  for (let attempt = 0; attempt < 8 && !unloaded; attempt++) {
+  for (let attempt = 0; attempt < 5 && !unloaded; attempt++) {
     if (await refresh()) return;
-    await phoenix.sleep(5000);
+    await phoenix.sleep(5000 * 2 ** attempt);
   }
 })();
 

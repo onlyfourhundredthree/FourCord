@@ -15,7 +15,9 @@ use std::{
    ffi::c_void,
    ptr,
    sync::{
+      Mutex,
       OnceLock,
+      PoisonError,
       atomic::{
          AtomicBool,
          AtomicPtr,
@@ -23,7 +25,10 @@ use std::{
       },
    },
    thread,
-   time::Duration,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 const WM_NULL: u32 = 0x0000;
@@ -42,6 +47,12 @@ const TASKBAR_SUBCLASS_ID: usize = 0x4643_5442;
 const TASKBAR_RESTORE_DELAY_MS: u32 = 80;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const VK_ESCAPE: usize = 0x1B;
+/// The DPI at which GPUI's logical pixels are the window's own.
+const BASE_DPI: f32 = 96.0;
 const WH_GETMESSAGE: i32 = 3;
 const HC_ACTION: i32 = 0;
 /// The message is leaving the queue, so each key press is seen once.
@@ -67,6 +78,16 @@ static TASKBAR_FIX_WANTED: AtomicBool = AtomicBool::new(false);
 static TASKBAR_SUBCLASSED: AtomicBool = AtomicBool::new(false);
 /// Set when `SetWindowSubclass` failed, so it is not retried on every message.
 static SUBCLASS_GAVE_UP: AtomicBool = AtomicBool::new(false);
+/// Whether the next left click in [`MAIN_HWND`], or Esc, is a pick's.
+static PICKING: AtomicBool = AtomicBool::new(false);
+/// When the armed pick was armed; it is called off after [`PICK_TIMEOUT`].
+static PICK_ARMED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long a pick stays armed without a click or Esc.
+const PICK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The window whose button press a pick took, so its release is taken too:
+/// GPUI never sees half a click. Null when no release is owed; the next
+/// press anywhere clears it, so it never takes a later real release.
+static PICK_RELEASE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 /// Called when Discord's window closes or the session ends.
 static ON_SHUTDOWN: OnceLock<fn()> = OnceLock::new();
 
@@ -109,6 +130,7 @@ unsafe extern "system" {
    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
    fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
    fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+   fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
    fn GetKeyState(vk: i32) -> i16;
    fn SetWindowsHookExW(id: i32, proc: HookProc, module: *mut c_void, thread: u32) -> *mut c_void;
    fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
@@ -143,7 +165,9 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
       // SAFETY: for `WH_GETMESSAGE`, `lparam` is the `MSG` being retrieved,
       // which the hook may rewrite before the thread dispatches it.
       let msg = unsafe { &mut *(lparam as *mut Msg) };
-      if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && take_key(msg.wparam, msg.lparam) {
+      if take_pick(msg)
+         || (matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && take_key(msg.wparam, msg.lparam))
+      {
          // Taken: Discord gets nothing to dispatch.
          msg.message = WM_NULL;
       }
@@ -265,6 +289,69 @@ unsafe extern "system" fn taskbar_subclass(
    }
    // SAFETY: hands the message to the next subclass or the window procedure.
    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Arms or disarms a pick, as [`crate::pick_click`] says.
+pub fn pick_click(on: bool) {
+   *PICK_ARMED_AT.lock().unwrap_or_else(PoisonError::into_inner) = on.then(Instant::now);
+   PICKING.store(on, Ordering::Release);
+}
+
+/// Whether an armed pick is still armed: one armed over [`PICK_TIMEOUT`] ago
+/// is disarmed and its handler told it was called off.
+fn pick_armed() -> bool {
+   if !PICKING.load(Ordering::Acquire) {
+      return false;
+   }
+   let expired = PICK_ARMED_AT
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .is_some_and(|at| at.elapsed() >= PICK_TIMEOUT);
+   if expired && PICKING.swap(false, Ordering::AcqRel) {
+      crate::picked(None);
+   }
+   !expired
+}
+
+/// Whether `msg` is an armed pick's: a left press in Discord's main window,
+/// which goes to the pick handler at its place in GPUI's logical pixels, its
+/// release in the same window, or Esc, which calls the pick off. Either
+/// disarms it.
+fn take_pick(msg: &Msg) -> bool {
+   if matches!(msg.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+      // A new press owes no earlier pick's release.
+      PICK_RELEASE.store(ptr::null_mut(), Ordering::Release);
+   }
+   match msg.message {
+      WM_LBUTTONUP => {
+         !msg.hwnd.is_null()
+            && PICK_RELEASE
+               .compare_exchange(msg.hwnd, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire)
+               .is_ok()
+      },
+      WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
+         if msg.hwnd == MAIN_HWND.load(Ordering::Acquire)
+            && pick_armed()
+            && PICKING.swap(false, Ordering::AcqRel) =>
+      {
+         PICK_RELEASE.store(msg.hwnd, Ordering::Release);
+         // The low and high words of `lparam` are the signed client
+         // coordinates, in the window's physical pixels.
+         #[expect(clippy::cast_possible_truncation, reason = "GET_X_LPARAM/GET_Y_LPARAM take the low words")]
+         let (x, y) = (f32::from(msg.lparam as i16), f32::from((msg.lparam >> 16) as i16));
+         // SAFETY: `msg.hwnd` is Discord's live main window, on its own thread.
+         let dpi = unsafe { GetDpiForWindow(msg.hwnd) };
+         #[expect(clippy::cast_precision_loss, reason = "a DPI is far below f32's exact range")]
+         let scale = if dpi == 0 { 1.0 } else { dpi as f32 / BASE_DPI };
+         crate::picked(Some([x / scale, y / scale]));
+         true
+      },
+      WM_KEYDOWN if msg.wparam == VK_ESCAPE && pick_armed() && PICKING.swap(false, Ordering::AcqRel) => {
+         crate::picked(None);
+         true
+      },
+      _ => false,
+   }
 }
 
 /// Whether a key press is FourCord's: `Ctrl+Shift+X`, a plugin's shortcut, or F1

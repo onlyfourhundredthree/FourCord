@@ -264,7 +264,7 @@
   .node .times { color: var(--faint); font-size: 12px; flex: none; }
   .node .copy { margin-left: auto; flex: none; opacity: 0; padding: 3px 10px; }
   .node:hover .copy, .node .copy:focus-visible { opacity: 1; }
-  #el-record[aria-pressed="true"] { color: var(--red); border-color: #ff7b7b66; }
+  #el-record[aria-pressed="true"], #el-pick[aria-pressed="true"] { color: var(--red); border-color: #ff7b7b66; }
   .empty { color: var(--faint); padding: 28px 14px; margin: 0; text-align: center; }
 
   #detail {
@@ -434,6 +434,7 @@
     <button id="el-expand" class="ghost" title="Tüm dalları aç veya kapat">Tümünü genişlet</button>
     <button id="el-unlight" class="ghost hidden" title="Seçili öğeyi boyamayı durdur">Vurguyu temizle</button>
     <button id="el-reset" class="ghost" title="Kaydedilenleri unut">Sıfırla</button>
+    <button id="el-pick" aria-pressed="false" title="Discord'da bir yere tıklayın: altındaki en küçük öğe seçilir ve kırmızıya boyanır. Esc iptal eder.">Tıkla ve seç</button>
     <button id="el-record" aria-pressed="false" title="Discord'un yerleştirdiği kapsayıcıların kimliklerini kaydet">Kaydet</button>
   </div>
 </header>
@@ -1328,6 +1329,10 @@ function renderElements() {
   record.setAttribute('aria-pressed', String(recorded.recording));
   record.textContent = recorded.recording ? 'Durdur' : 'Kaydet';
   record.disabled = !recorded.supported;
+  const pick = $('el-pick');
+  pick.setAttribute('aria-pressed', String(Boolean(recorded.picking)));
+  pick.textContent = recorded.picking ? 'Discord\'da tıklayın… (Esc)' : 'Tıkla ve seç';
+  pick.disabled = !recorded.supported;
   $('el-unlight').classList.toggle('hidden', !recorded.lit);
   $('el-count').textContent = recorded.elements.length ? recorded.elements.length + ' yol' : '';
   const rows = [];
@@ -1419,16 +1424,56 @@ async function elements(path, body) {
     if (text === lastElements) return;
     lastElements = text;
     recorded = JSON.parse(text);
+    const picked = lastPicks !== null && recorded.picks !== lastPicks;
+    lastPicks = recorded.picks ?? 0;
+    if (picked) revealPick();
     if (pressing && !body) pendingRender = true;
     else renderElements();
+    if (picked && recorded.picked) {
+      requestAnimationFrame(() => document.querySelector('#el-tree .node.lit')?.scrollIntoView({ block: 'center' }));
+    }
   } catch (err) {
     note('Öğeler: ' + err.message);
+  } finally {
+    // A pick lands whenever Discord is clicked, so it's polled for quicker
+    // than the rest.
+    clearTimeout(pickTimer);
+    if (recorded.picking && tab === 'elements') pickTimer = setTimeout(() => elements(), 300);
   }
+}
+
+// Picks: the next click in Discord selects the smallest element under it,
+// which is lit there; the tree opens down to it.
+let lastPicks = null;
+let pickTimer = 0;
+
+function revealPick() {
+  const path = recorded.picked;
+  if (!path) {
+    note('Tıklanan yerde boyanmış bir öğe bulunamadı.');
+    return;
+  }
+  for (let depth = 1; depth < path.length; depth++) {
+    const key = path.slice(0, depth).join(KEY);
+    shut.delete(key);
+    open.add(key);
+  }
+  $('el-filter').value = '';
+  note('Seçildi: ' + selector(path));
 }
 
 function light(path) {
   return elements('/themes/elements/light', { path });
 }
+
+function pickElement(on) {
+  return elements('/themes/elements/pick', { pick: on });
+}
+
+$('el-pick').onclick = () => pickElement(!recorded.picking);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && recorded.picking) pickElement(false);
+});
 
 $('el-record').onclick = () => elements(null, { record: !recorded.recording });
 $('el-reset').onclick = () => elements(null, { record: recorded.recording, reset: true });
@@ -1621,7 +1666,7 @@ setInterval(() => {
   poll();
   if (tab === 'network') pollNet();
   if (tab === 'events') pollEvents();
-  if (tab === 'elements' && recorded.recording) elements();
+  if (tab === 'elements' && (recorded.recording || recorded.picking)) elements();
 }, 1500);
 prompt.focus();
 </script>

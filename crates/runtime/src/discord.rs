@@ -403,6 +403,33 @@ fn authorization(headers: &[(String, String)]) -> Option<&str> {
       .map(|(_, value)| value.as_str())
 }
 
+/// The user id a Discord user token signs in as.
+///
+/// A token's first `.`-separated part is that id's digits in base64. `None`
+/// for any other credential, such as an `OAuth2` bearer, so it never stands
+/// for an account it doesn't name.
+#[must_use]
+pub fn credential_user(credential: &str) -> Option<u64> {
+   use base64::{
+      Engine,
+      engine::general_purpose::STANDARD_NO_PAD,
+   };
+   let (first, _) = credential.split_once('.')?;
+   let id = STANDARD_NO_PAD
+      .decode(first.trim_end_matches('='))
+      .ok()?;
+   let id = std::str::from_utf8(&id).ok()?;
+   if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+      return None;
+   }
+   id.parse().ok()
+}
+
+/// The last four digits of the account a credential signs in as, for logs.
+fn account_hint(credential: &str) -> String {
+   credential_user(credential).map_or_else(|| "unknown".to_owned(), |id| format!("…{:04}", id % 10_000))
+}
+
 /// Sessions kept, the least recently used dropped first. A credential only
 /// changes on sign-in, so this is many sign-ins per launch.
 const MAX_SESSIONS: usize = 16;
@@ -453,6 +480,13 @@ impl Sessions {
 
    fn latest(&self) -> Option<&Session> {
       self.list.last()
+   }
+
+   fn knows(&self, credential: &str) -> bool {
+      self
+         .list
+         .iter()
+         .any(|session| session.authorization() == Some(credential))
    }
 
    /// The session `account` sends with.
@@ -524,10 +558,26 @@ fn record_session(url: &str, headers: &[(String, String)]) {
       .cloned()
       .collect::<Vec<_>>();
    let mut sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-   let first = sessions.latest().is_none();
-   if sessions.record(base, headers) && first {
-      log::info!("discord: API session found at {base}");
+   // Once per credential, which is once per account sign-in.
+   let new = authorization(&headers)
+      .filter(|credential| !sessions.knows(credential))
+      .map(account_hint);
+   let recorded = sessions.record(base, headers);
+   let kept = sessions.list.len();
+   drop(sessions);
+   if recorded && let Some(account) = new {
+      log::info!("discord: API session found for account {account} at {base} ({kept} kept)");
    }
+}
+
+/// How many accounts' sessions Discord's requests have left, for diagnostics.
+#[must_use]
+pub fn session_count() -> usize {
+   SESSIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .list
+      .len()
 }
 
 /// Whether one of Discord's own API requests has carried a session yet.
@@ -1037,6 +1087,47 @@ mod tests {
       }
       assert_eq!(sessions.list.len(), MAX_SESSIONS);
       assert_eq!(sessions.list[0].authorization(), Some("a-1"));
+   }
+
+   #[test]
+   fn a_user_token_names_its_account() {
+      // `base64("123456789012345678")`, then made-up parts.
+      assert_eq!(
+         credential_user("MTIzNDU2Nzg5MDEyMzQ1Njc4.GaBcDe.x-y_z"),
+         Some(123_456_789_012_345_678)
+      );
+      assert_eq!(
+         credential_user("MTIzNDU2Nzg5MDEyMzQ1Njc4==.GaBcDe.xyz"),
+         Some(123_456_789_012_345_678)
+      );
+      assert_eq!(credential_user("Bearer abc"), None);
+      assert_eq!(credential_user("a-1"), None);
+      // `base64("hello")` is no user id.
+      assert_eq!(credential_user("aGVsbG8.x.y"), None);
+   }
+
+   /// The live failure on 101989: the credentials read from the front
+   /// account's client matched none of the sessions Discord's requests had
+   /// left, so every plugin request had no session. The token's own user id
+   /// still finds the front account's session, and only that one.
+   #[test]
+   fn the_front_account_is_found_by_its_token_when_no_client_credential_matches() {
+      let front = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GaBcDe.one";
+      let other = "ODc2NTQzMjEwOTg3NjU0MzIx.GaBcDe.two";
+      let sessions = sessions(&[front, other]);
+      let sessions = sessions.lock().unwrap();
+      let held: Vec<Vec<u8>> = Vec::new();
+      let by_memory = |credential: &str| held.iter().any(|own| own == credential.as_bytes());
+      assert!(sessions.of(Account::Holding(&by_memory)).is_none());
+      let holds = |credential: &str| {
+         by_memory(credential) || credential_user(credential) == Some(123_456_789_012_345_678)
+      };
+      assert_eq!(credential(sessions.of(Account::Holding(&holds))), Some(front));
+      // The latest session is the other account's, so a known front account
+      // must never fall back to it, even with no client credentials read.
+      assert_eq!(credential(sessions.of(Account::Latest)), Some(other));
+      let nobody = |credential: &str| credential_user(credential) == Some(111_111_111_111_111_111);
+      assert!(sessions.of(Account::Holding(&nobody)).is_none());
    }
 
    #[test]

@@ -157,8 +157,9 @@ pub enum Side {
    /// At the channel row's right end, or after the header row's last piece,
    /// from `side: "end"`.
    End,
-   /// Inside the member row's name box, right after the name, from
-   /// `side: "inline"`.
+   /// From `side: "inline"`, meant for right after the member's name inside
+   /// its box. Member rows draw it like [`Side::Start`] for now: the node the
+   /// name builder returns stacks what is appended to it under the name.
    Inline,
 }
 

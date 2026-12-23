@@ -45,9 +45,11 @@ use phoenix_runtime::{
       RequestAction,
       api_path,
       budget,
+      credential_user,
       log_response_headers,
       observe_request,
       run_response_hooks,
+      session_count,
       session_request,
       take_response,
       track_response,
@@ -1720,6 +1722,9 @@ fn front_session(
    path: &str,
    headers: Vec<(String, String)>,
 ) -> Result<(String, Vec<(String, String)>), DiscordError> {
+   /// Each said once: no session for the front account, or the latest used.
+   static NONE_TOLD: Once = Once::new();
+   static LATEST_TOLD: Once = Once::new();
    // Discord's own record of the account switched to last, the one plugins
    // are told is in front, so a request never goes out as another account
    // than the last switch named.
@@ -1731,27 +1736,42 @@ fn front_session(
       .as_deref()
       .filter(|_| clients::kept())
       .map(clients::credentials_of);
+   // A user token also names its own account, which still finds the front
+   // account's session on a build whose client keeps its credential where
+   // `clients` reads none (101989: it read none, and every plugin request had
+   // no session for hours). Either way, never another account's.
+   let front_id = front.as_deref().and_then(|id| id.parse::<u64>().ok());
    let holds = |credential: &str| {
       held
          .iter()
          .flatten()
          .any(|own| own.as_slice() == credential.as_bytes())
+         || front_id.is_some_and(|id| credential_user(credential) == Some(id))
    };
-   let account = if held.is_some() {
-      Account::Holding(&holds)
-   } else {
-      static TOLD: Once = Once::new();
-      TOLD.call_once(|| {
-         let why = if front.is_some() {
-            "Client::new is not hooked"
-         } else {
-            "Discord names no account in front"
-         };
-         log::warn!("discord desktop: {why}, so plugin requests use the latest session");
-      });
-      Account::Latest
-   };
-   session_request(account, path, headers)
+   // A known front account only ever sends with its own session, even when
+   // `Client::new` is not hooked: the latest session may be another account's.
+   if front.is_some() {
+      let found = session_request(Account::Holding(&holds), path, headers);
+      if matches!(found, Err(DiscordError::NoSession)) {
+         NONE_TOLD.call_once(|| {
+            log::warn!(
+               "discord desktop: no session for the account in front ({} credential(s) read from \
+                its clients, client hooked: {}, {} session(s) kept)",
+               held.as_ref().map_or(0, Vec::len),
+               clients::kept(),
+               session_count(),
+            );
+         });
+      }
+      return found;
+   }
+   LATEST_TOLD.call_once(|| {
+      log::warn!(
+         "discord desktop: Discord names no account in front, so plugin requests use the latest \
+          session"
+      );
+   });
+   session_request(Account::Latest, path, headers)
 }
 
 /// Sends `method path` as the account in front, through Discord's API transport.

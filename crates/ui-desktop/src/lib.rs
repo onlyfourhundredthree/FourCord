@@ -327,6 +327,37 @@ fn take_shortcut(shortcut: Shortcut) -> bool {
       .is_some_and(|handler| handler(shortcut))
 }
 
+/// Where a pick's click landed in Discord's main window, in GPUI's logical
+/// pixels from its client area's corner, or none when Esc called it off.
+pub type PickHandler = fn(Option<[f32; 2]>);
+
+static PICK_HANDLER: OnceLock<PickHandler> = OnceLock::new();
+
+/// Sends the outcome of each pick [`pick_click`] arms to `handler`, on
+/// Discord's UI thread, so it must not wait. Only the first handler set counts.
+pub fn set_pick_handler(handler: PickHandler) {
+   let _ = PICK_HANDLER.set(handler);
+}
+
+/// Arms or disarms a pick. Windows only; elsewhere it does nothing.
+///
+/// While armed, the next left click in Discord's main window, or Esc, goes to
+/// the [`set_pick_handler`] handler instead of Discord, and disarms it.
+pub fn pick_click(on: bool) {
+   #[cfg(windows)]
+   webview::pick_click(on);
+   #[cfg(not(windows))]
+   let _ = on;
+}
+
+#[cfg(windows)]
+fn picked(at: Option<[f32; 2]>) {
+   if let Some(handler) = PICK_HANDLER.get() {
+      // A panic must not unwind into Discord's message loop.
+      let _ = std::panic::catch_unwind(|| handler(at));
+   }
+}
+
 static TAKE_F1: AtomicBool = AtomicBool::new(false);
 
 /// Has the platform key hooks drop F1 before Discord sees it while `on`.

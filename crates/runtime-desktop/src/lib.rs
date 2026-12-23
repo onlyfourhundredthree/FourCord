@@ -2101,8 +2101,21 @@ fn elements_route(method: &str, path: &str, body: &[u8]) -> Option<remote::Reply
       ("GET", "/themes/elements") => Some(remote::ok_json(&elements::recorded())),
       ("POST", "/themes/elements") => Some(record_elements(body)),
       ("POST", "/themes/elements/light") => Some(light_elements(body)),
+      ("POST", "/themes/elements/pick") => Some(pick_element(body)),
       _ => None,
    }
+}
+
+/// Arms or disarms picking the container under the next click in Discord.
+fn pick_element(body: &[u8]) -> remote::Reply {
+   #[derive(serde::Deserialize)]
+   struct PickBody {
+      pick: bool,
+   }
+   let Ok(body) = serde_json::from_slice::<PickBody>(body) else {
+      return remote::err("400 Bad Request", "expected JSON body {\"pick\": true}");
+   };
+   remote::ok_json(&elements::pick(body.pick))
 }
 
 /// Starts or stops recording the IDs of the containers Discord lays out.

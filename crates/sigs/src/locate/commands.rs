@@ -16,6 +16,7 @@ use crate::{
       Reg,
       Step,
       Value,
+      op::LogicOp,
    },
 };
 
@@ -1176,7 +1177,7 @@ fn resolver_action_at(ix: &Index<'_>, resolver: &Func<'_>) -> Found<isize> {
          .iter()
          .any(|&(at, _, offset, value)| offset == 0 && value == OK_TAG && at.abs_diff(step) <= NEAR)
    };
-   let at = dedup(
+   let mut at = dedup(
       stored
          .iter()
          .filter(|&&(step, _, offset, value)| {
@@ -1185,6 +1186,9 @@ fn resolver_action_at(ix: &Index<'_>, resolver: &Func<'_>) -> Found<isize> {
          .map(|&(_, _, offset, _)| offset)
          .collect(),
    );
+   if at.is_empty() {
+      at = outlined_pickers_at(ix, resolver);
+   }
    match at[..] {
       [offset] => Ok(offset),
       _ => {
@@ -1193,6 +1197,60 @@ fn resolver_action_at(ix: &Index<'_>, resolver: &Func<'_>) -> Found<isize> {
          ))
       },
    }
+}
+
+/// Where the pickers' tag sits in the result a callee of `resolver` alone
+/// builds. 2.0.102086 shares one builder between `/gif` and `/sticker`,
+/// `(out, sticker: bool, &query)`, which stores [`OK_TAG`] and then
+/// `sticker | PICKERS` a word in, and copies its result out.
+fn outlined_pickers_at(ix: &Index<'_>, resolver: &Func<'_>) -> Vec<isize> {
+   let mut found = Vec::new();
+   for callee in dedup(resolver.calls()) {
+      if ix.call_sites(callee).len() != 1 {
+         continue;
+      }
+      let Ok(func) = ix.func(callee) else {
+         continue;
+      };
+      let Ok(slot) = Callee::of(ix, &func).slot(ix) else {
+         continue;
+      };
+      let steps = func.flat_steps();
+      let outs = moved_from(&steps, slot);
+      let wrapped = stored_words(ix, &steps)
+         .iter()
+         .any(|&(_, base, offset, value)| offset == 0 && value == OK_TAG && outs.contains(&base));
+      // A bit per register that holds `x | PICKERS`.
+      let mut tagged = 0_u32;
+      for step in &steps {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base,
+               offset,
+               size: 8,
+            } if tagged & 1 << reg != 0
+               && outs.contains(&base)
+               && (offset == 0 || offset == 8 && wrapped) =>
+            {
+               found.push(offset);
+            },
+            Op::Logic {
+               op: LogicOp::Or,
+               dst,
+               src: Value::Imm(PICKERS),
+               size: 8,
+               ..
+            } => {
+               tagged |= 1 << dst;
+               continue;
+            },
+            _ => {},
+         }
+         tagged &= !step.writes;
+      }
+   }
+   dedup(found)
 }
 
 /// `slot` and every register `steps` copy it to.

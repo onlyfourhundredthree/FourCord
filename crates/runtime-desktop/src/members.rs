@@ -689,8 +689,7 @@ static ORIG_ADDS: [OnceLock<AddNameFn>; ADDS] = [const { OnceLock::new() }; ADDS
 #[cfg(x86_desktop)]
 std::thread_local! {
    /// What the member decorations drew for the user the member name builder
-   /// last took on this thread, less the `side: "inline"` ones it drew inside
-   /// the name, until the row adds that name.
+   /// last took on this thread, until the row adds that name.
    static BUILT_FOR: std::cell::RefCell<Option<Vec<RenderedAccessory>>> =
       const { std::cell::RefCell::new(None) };
 }
@@ -847,8 +846,7 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
 }
 
 /// Looks up what the member decorations drew for the user the member name
-/// builder takes: the `side: "inline"` ones go inside the name it returns,
-/// right after the name, and the rest wait for [`add_name_detour`]. Arguments
+/// builder takes, for [`add_name_detour`] to append after the name. Arguments
 /// past the builder's own are the caller's stack, read and passed back
 /// untouched.
 #[cfg(x86_desktop)]
@@ -874,20 +872,12 @@ unsafe extern "C" fn builder_detour(
    } else {
       None
    };
-   let Some(drawn) = drawn else {
-      BUILT_FOR.set(None);
-      return name;
-   };
-   let (inline, rest) = drawn
-      .into_iter()
-      .partition::<Vec<_>, _>(|item| item.side == Side::Inline);
-   BUILT_FOR.set(Some(rest));
-   if inline.is_empty() || name.is_null() {
-      return name;
-   }
-   // The name builder hands back a node the row then moves into its parts, so
-   // the decorations follow the name inside the name's own box.
-   crate::headers::append_to_node(name, inline, ICON_SIZE)
+   // Every side, `"inline"` included, goes after the row's add. The node the
+   // builder returns is not a row: children appended to it stacked under the
+   // name, so rows grew past their height and their name and status lines
+   // overlapped or were clipped away (2.0.101989).
+   BUILT_FOR.set(drawn);
+   name
 }
 
 unsafe extern "C" fn name_child_detour(

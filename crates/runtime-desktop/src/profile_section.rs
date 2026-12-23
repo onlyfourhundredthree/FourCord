@@ -1,11 +1,11 @@
 //! Sections plugins add under a profile's role list
 //! (`phoenix.ui.addProfileSection`).
 //!
-//! The element layout hook ([`crate::elements`]) puts them last in the first
-//! container Discord lays out under the `pb-roles` ID: the role list of the
-//! profile popout a server member opens with, and of the full profile. That ID
-//! is a `NamedInteger` on the role list's host, which can sit a view and the
-//! list's own ID above the container. A profile outside a server has no role
+//! The element layout hook ([`crate::elements`]) puts them right after the
+//! role list's host among its parent's children: the first container Discord
+//! lays out under the `Hosted<…roles::RolesMsg>` ID ([`is_roles_host`]), on
+//! the profile popout of a server member or bot and on the full profile. A
+//! profile outside a server has no role
 //! list, so they show only in servers. Whose profile it is comes from the
 //! profile Discord fetched last, and the server from that fetch's `guild_id`,
 //! else the server open now. Plugins render on a worker thread and
@@ -36,9 +36,17 @@ use crate::gpui::{
    RawDiv,
 };
 
-/// The ID Discord gives the role list's host on the profile popout and the
-/// full profile (`discord_desktop_profile_view`'s `Hosted<RolesMsg>`).
-pub const ROLES_ID: &[u8] = b"pb-roles";
+/// Whether `name` is the ID Discord gives the role list's host on the profile
+/// popout and the full profile, users' and bots' (under `profile-bot-roles`)
+/// alike, as `DevTools` shows it:
+/// `discord_desktop_profile_view::nav::profile::pronouns::Hosted<discord_desktop_profile_view::roles::RolesMsg>`.
+/// Taken by its `Hosted<…::roles::RolesMsg>` part, so a moved module still
+/// matches; the `pb-roles` name is not on the stack there.
+pub fn is_roles_host(name: &[u8]) -> bool {
+   const HOSTED: &[u8] = b"Hosted<";
+   const ROLES: &[u8] = b"::roles::RolesMsg>";
+   name.ends_with(ROLES) && name.windows(HOSTED.len()).any(|part| part == HOSTED)
+}
 
 /// Whose profile, and in which server (0 for none).
 pub type Key = (u64, u64);
@@ -311,6 +319,23 @@ mod tests {
          title: format!("s{id}"),
          chips: Vec::new(),
          action: None,
+      }
+   }
+
+   #[test]
+   fn the_role_list_host_is_known_by_its_hosted_roles_id() {
+      let host = b"discord_desktop_profile_view::nav::profile::pronouns::Hosted<discord_desktop_profile_view::roles::RolesMsg>";
+      assert!(is_roles_host(host));
+      assert!(is_roles_host(b"moved::Hosted<x::roles::RolesMsg>"));
+      for other in [
+         &b"discord_desktop_profile_view::nav::profile::pronouns::Hosted<()>"[..],
+         b"profile-bot-roles",
+         b"pb-roles",
+         b"el",
+         b"x::roles::RolesMsg>",
+         b"Hosted<x::roles::RolesMsgs>",
+      ] {
+         assert!(!is_roles_host(other), "{}", String::from_utf8_lossy(other));
       }
    }
 

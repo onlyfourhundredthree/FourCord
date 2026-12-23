@@ -451,3 +451,27 @@ pub unsafe fn fill(
    // `[view.., before.., after..]` to `[before.., view.., after..]`.
    items()[..existing + lead].rotate_right(lead);
 }
+
+/// Puts `element` at `at` among `root`'s children, those from `at` on after
+/// it. Whether it went in: not past the end, nor when the list can't grow.
+///
+/// # Safety
+///
+/// `root` is a live `Div` no one else touches during the call, whose
+/// children no one holds a reference to.
+pub unsafe fn insert(root: *mut u8, at: usize, mut element: RawAnyElement) -> bool {
+   let Some(layout) = gpui::layout() else {
+      return false;
+   };
+   // SAFETY: the caller's guarantee, at the decoded children offset.
+   let children = unsafe { root.add(layout.div.children) };
+   // SAFETY: `children` is the `SmallVec` of the caller's `Div`.
+   let items = || unsafe { items(children) };
+   let existing = items().len();
+   if at > existing || !gpui::push_child(children.cast(), &mut element) {
+      return false;
+   }
+   // `[.., at.., element]` to `[.., element, at..]`.
+   items()[at..].rotate_right(1);
+   true
+}

@@ -24,6 +24,11 @@ use std::{
       Mutex,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         AtomicU64,
+         Ordering,
+      },
    },
    thread,
    time::{
@@ -73,10 +78,20 @@ pub fn set(file: Option<String>) -> bool {
       return false;
    }
    if let Some(next) = &next {
+      SHOWN.fetch_add(1, Ordering::Relaxed);
       log::info!("wallpaper: {}", next.file);
    }
    *showing = next;
    true
+}
+
+/// Bumped each time a picture starts showing, a theme turned off and on
+/// again included.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// Which picture shown this is, as [`SHOWN`] counts them: 0 before the first.
+pub fn shown() -> u64 {
+   SHOWN.load(Ordering::Relaxed)
 }
 
 /// The address of the picture showing, or `None` without one.
@@ -179,6 +194,9 @@ fn content_type(file: &str) -> &'static str {
 }
 
 fn answer(mut stream: TcpStream) {
+   // Whether Discord's image loader asks for the picture at all, a few times
+   // a run.
+   static ANSWERED: AtomicU32 = AtomicU32::new(0);
    let _ = stream.set_read_timeout(Some(READ_WAIT));
    let mut head = Vec::new();
    let mut chunk = [0_u8; 1024];
@@ -202,6 +220,15 @@ fn answer(mut stream: TcpStream) {
          let small = std::fs::metadata(&path).ok()?.len() <= MOST_BYTES;
          small.then(|| std::fs::read(&path).ok()).flatten().map(|bytes| (file, bytes))
       });
+   if ANSWERED.fetch_add(1, Ordering::Relaxed) < 6 {
+      match &picture {
+         Some((file, bytes)) => log::info!("wallpaper: served {file}, {} bytes", bytes.len()),
+         None => log::info!(
+            "wallpaper: refused {:?}, not the picture showing or unreadable",
+            String::from_utf8_lossy(head.split(|&b| b == b'\r').next().unwrap_or_default())
+         ),
+      }
+   }
    let _ = match picture {
       Some((file, bytes)) => {
          let header = format!(

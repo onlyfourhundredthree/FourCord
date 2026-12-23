@@ -85,8 +85,11 @@ macro_rules! hook {
 mod layout;
 mod paint;
 mod path;
+mod pick;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod win64;
+
+pub use pick::pick;
 
 use std::{
    cell::RefCell,
@@ -240,6 +243,12 @@ pub struct Recorded {
    pub recording: bool,
    /// The ID path painted over, if any.
    pub lit:       Option<Vec<String>>,
+   /// Whether the next click in Discord picks a container.
+   pub picking:   bool,
+   /// How many picks have landed, so a new one is told apart.
+   pub picks:     u64,
+   /// What the last pick landed on, if anything.
+   pub picked:    Option<Vec<String>>,
    /// The ID of each container laid out with one, most often first.
    pub elements:  Vec<SeenId>,
 }
@@ -291,10 +300,14 @@ pub fn recorded() -> Recorded {
       })
       .collect::<Vec<_>>();
    elements.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+   let (picks, picked) = pick::picks();
    Recorded {
       supported: FOUND.get().is_some() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
       recording: RECORDING.load(Ordering::Acquire),
       lit: LIT.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+      picking: pick::picking(),
+      picks,
+      picked,
       elements,
    }
 }
@@ -423,7 +436,8 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       (glyph, ending(Target::Text)),
       (picture, ending(Target::Image)),
       (svg, ending(Target::Icon)),
-      (quad, ending(Target::Box)),
+      // A pick reads the bounds of what is painted.
+      (quad, ending(Target::Box) || pick::picking()),
    ]
 }
 
@@ -609,6 +623,9 @@ struct Flushed {
    /// Apart from `recording`, since another user of the layout hook keeps
    /// that set while a recording starts.
    inspecting: bool,
+   /// Whether a pick was armed at the last flush, which puts the quad paint
+   /// hook in.
+   picking:    bool,
 }
 
 impl Flushed {
@@ -658,13 +675,20 @@ impl Flushed {
       // the layout hook was already in for something else.
       let inspected = inspecting != self.inspecting;
       self.inspecting = inspecting;
+      // A pick that was just armed sees bounds only once everything paints
+      // again, cached views too.
+      let picking = pick::picking();
+      let armed = picking != self.picking;
+      self.picking = picking;
       if same {
          let toggled = recording != self.recording;
          if toggled {
             self.recording = recording;
+         }
+         if toggled || armed {
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit || toggled || inspected;
+         return fonts || lit || toggled || inspected || armed;
       }
       self.recording = recording;
       self.generation += 1;
@@ -681,7 +705,7 @@ impl Flushed {
       // Cloned, since a hook that does not go in takes it.
       let now = sheet(|_| true);
       sync(now.as_deref().map(Deref::deref));
-      repaint
+      repaint || armed
    }
 
    /// Makes Discord's families stand for those the faces of `elements` name: a

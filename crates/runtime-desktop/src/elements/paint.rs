@@ -87,6 +87,15 @@ struct Memo {
 /// # Safety
 /// `call` is Discord's, of the paint function `KIND`.
 unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
+   if KIND == QUAD
+      && super::pick::picking()
+      && let Some(found) = FOUND.get()
+   {
+      let (window, quad) = (call.x[0], call.x[found.paints.subject[QUAD]]);
+      // SAFETY: `paint_quad`'s window and `&PaintQuad`, of the shape
+      // `paints` read, before any rule swaps it for a copy.
+      guard("reading painted bounds", || unsafe { super::pick::quad(window, quad) });
+   }
    // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
    guard("painting", || unsafe { repaint(KIND, &mut call.x) });
    // SAFETY: the caller's call, its subject at most swapped for a copy.

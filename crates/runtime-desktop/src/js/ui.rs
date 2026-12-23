@@ -884,7 +884,14 @@ fn render_badge_decorations_in(ctx: &Ctx<'_>, user: u64) {
             Vec::new()
          },
       };
-      crate::badge_row::store(user, decoration.id, decoration.priority, items, generation);
+      crate::badge_row::store(
+         user,
+         decoration.id,
+         decoration.priority,
+         decoration.side == Side::Inline,
+         items,
+         generation,
+      );
    }
 }
 
@@ -898,6 +905,12 @@ fn add_badge_decoration<'js>(
 
    let render = options.get::<_, Function<'js>>("render")?;
    let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   // `fullProfile: "name"` is kept as `Side::Inline`: by the display name on
+   // the full profile, by the badges elsewhere.
+   let side = match options.get::<_, Option<String>>("fullProfile")?.as_deref() {
+      Some("name") => Side::Inline,
+      _ => Side::Start,
+   };
    if granted(ctx, plugin).is_none() {
       return noop_handle(ctx);
    }
@@ -912,7 +925,7 @@ fn add_badge_decoration<'js>(
          plugin: plugin.to_owned(),
          priority,
          render,
-         side: Side::Start,
+         side,
       });
       list.len()
    };

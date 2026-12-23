@@ -20,8 +20,8 @@
     "name": "Platform Göstergeleri",
     "description": "Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.",
     "tags": ["Sosyal", "Görünüm"],
-    "version": "1.5.0",
-    "sha256": "290ed4b1d03b6c51b83c6bd1b6482435778dbc3dc6aef3fe288786c827fb2cf6"
+    "version": "1.5.1",
+    "sha256": "a64eafbda58a20def454b99b24b1da7247a0abd011a81d49930245c6551ee53d"
   },
   {
     "id": "always-expand-roles",
@@ -48,20 +48,12 @@
     "sha256": "abe1e42c3ce712bf3e3da55d054967c430cb4a8cd0c9440c9b7f665c831c8452"
   },
   {
-    "id": "fix-images-quality",
-    "name": "Görsel Kalitesini Düzelt",
-    "description": "Görselleri sohbette daha yüksek çözünürlükte yükler; isteğe bağlı olarak orijinal dosyayı getirir.",
-    "tags": ["Medya", "Görünüm"],
-    "version": "1.1.0",
-    "sha256": "e626652622673917dea4b7eeb3c23b7911e696bc8c5b6e10379b3d2ea459e416"
-  },
-  {
     "id": "game-activity-toggle",
     "name": "Oyun Etkinliği Düğmesi",
     "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.2.1",
-    "sha256": "69c931c711b6abdc0768099283b7ff071f23c442a1bbaee616dd652950a1dbe4"
+    "version": "1.2.2",
+    "sha256": "83ff151429bdacaded9c24b35300412b634a6f95e3c4be4165226d1823ea2c6f"
   },
   {
     "id": "keep-current-channel",

@@ -21,9 +21,15 @@ use std::{
    sync::{
       Once,
       atomic::{
+         AtomicBool,
          AtomicU32,
+         AtomicU64,
          Ordering,
       },
+   },
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -276,6 +282,8 @@ struct Leave {
    roles:  bool,
    /// Set [`IN_BADGES`], having found the badge row's container.
    badges: bool,
+   /// Pushed onto [`AROUND`], for the profile sections' place.
+   around: bool,
 }
 
 thread_local! {
@@ -316,6 +324,12 @@ fn root_key(stack: &Stack<'_>) -> RootKey {
 /// another at the same depth (a sibling view, a list row) without keeping
 /// the stack.
 fn path_hash(stack: &Stack<'_>) -> u64 {
+   path_hash_to(stack, stack.len())
+}
+
+/// [`path_hash`] of `stack`'s first `end` entries, the path a `Div` around
+/// the one laying out had.
+fn path_hash_to(stack: &Stack<'_>, end: usize) -> u64 {
    fn eat(hash: &mut u64, bytes: &[u8]) {
       for &byte in bytes {
          *hash ^= u64::from(byte);
@@ -323,7 +337,7 @@ fn path_hash(stack: &Stack<'_>) -> u64 {
       }
    }
    let mut hash = 0xCBF2_9CE4_8422_2325;
-   for index in 0..stack.len() {
+   for index in 0..end.min(stack.len()) {
       if let Some(name) = stack.name(index) {
          eat(&mut hash, &[0xFE]);
          eat(&mut hash, name);
@@ -448,7 +462,17 @@ impl Roots {
 
 impl Drop for Leave {
    fn drop(&mut self) {
-      let Self { depth, adding, nested, roles, badges } = *self;
+      let Self { depth, adding, nested, roles, badges, around } = *self;
+      if around {
+         let _ = AROUND.try_with(|stack| {
+            let top = stack.try_borrow_mut().ok().and_then(|mut stack| stack.pop());
+            // The sections went in where no role list followed: that parent
+            // is another profile's now.
+            if top.is_some_and(|top| top.inserted && !top.hosted) {
+               let _ = ROLES_SLOT.try_with(|slot| slot.set(None));
+            }
+         });
+      }
       if nested {
          let _ = NESTED.try_with(|cell| cell.set(cell.get().saturating_sub(1)));
       }
@@ -504,6 +528,9 @@ unsafe fn enter(call: &Call) -> Leave {
       if outer == 0 {
          // SAFETY: Discord's live window and the `Div` it is laying out.
          guard("putting in the background picture", || unsafe { wallpaper(window, div) });
+      } else {
+         // SAFETY: as above.
+         guard("clearing the window's frames", || unsafe { unveil(window, div) });
       }
    }
    if previewing {
@@ -517,12 +544,21 @@ unsafe fn enter(call: &Call) -> Leave {
          let _ = IN_ROLES.try_with(|cell| cell.set(true));
       }
    }
+   if sectioning {
+      // After `roles_list`, which reads this `Div`'s parent off the top.
+      // SAFETY: Discord's live window and the `Div` it is laying out.
+      guard("placing profile sections", || leave.around = unsafe { roles_parent(window, div) });
+   }
    if badging && !IN_BADGES.try_with(Cell::get).unwrap_or(true) {
       // SAFETY: Discord's live window and the `Div` it is laying out.
       guard("adding profile badge decorations", || leave.badges = unsafe { badge_row(window, div) });
       if leave.badges {
          let _ = IN_BADGES.try_with(|cell| cell.set(true));
       }
+   }
+   if badging {
+      // SAFETY: Discord's live window and the `Div` it is laying out.
+      guard("adding profile name decorations", || unsafe { profile_name(window, div) });
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
@@ -582,17 +618,22 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
 /// Puts the theme's background picture first in `div`, a window's outermost
 /// container, laid over all of it and under everything else in it. Many
 /// `Div`s lay out with none around them (list rows, cached views, deferred
-/// elements, tooltips); [`Roots`] learns which is the window's root, the
-/// shallowest under the root view's ID, and only its `Div` gets one.
+/// elements, tooltips). The window's root is Discord's `Div` with the `root`
+/// ID under `page-language` ([`is_window_root`]), every frame; only on a
+/// build without those names does [`Roots`] learn it, the shallowest under
+/// the root view's ID.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn wallpaper(window: usize, div: *mut u8) {
-   // Each says once, at `warn` so the log keeps it, which way this went.
+   /// Set once a window's root was known by its names: from then on, only
+   /// such a root gets the picture, and nothing is learned.
+   static NAMED: AtomicBool = AtomicBool::new(false);
+   // Each says once which way this went, in the log `wallpaper` keeps.
    macro_rules! once {
       ($($arg:tt)+) => {{
          static ONCE: Once = Once::new();
-         ONCE.call_once(|| log::warn!($($arg)+));
+         ONCE.call_once(|| log::info!(target: WALLPAPER_LOG, $($arg)+));
       }};
    }
    once!("wallpaper: layout hook reached");
@@ -614,25 +655,36 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
       !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
    };
-   let top = TopLevel {
-      key: root_key(&stack),
-      depth: stack.len(),
-      path: path_hash(&stack),
-      has_id,
+   let named = is_window_root(&stack, has_id);
+   let verdict = if named {
+      if !NAMED.swap(true, Ordering::Relaxed) {
+         log::info!(target: WALLPAPER_LOG, "wallpaper: window root found by name ({})", describe(&stack));
+      }
+      Verdict::Root
+   } else if NAMED.load(Ordering::Relaxed) {
+      return;
+   } else {
+      let top = TopLevel {
+         key: root_key(&stack),
+         depth: stack.len(),
+         path: path_hash(&stack),
+         has_id,
+      };
+      ROOTS
+         .try_with(|roots| roots.try_borrow_mut().map(|mut roots| roots.accept(window, top)))
+         .ok()
+         .and_then(Result::ok)
+         .unwrap_or(Verdict::Other)
    };
-   let verdict = ROOTS
-      .try_with(|roots| roots.try_borrow_mut().map(|mut roots| roots.accept(window, top)))
-      .ok()
-      .and_then(Result::ok)
-      .unwrap_or(Verdict::Other);
    match verdict {
       Verdict::Root => {},
       Verdict::Shallower => {
          // A handful at most per window, as the depth only drops.
          static LEARNED: AtomicU32 = AtomicU32::new(0);
          if LEARNED.fetch_add(1, Ordering::Relaxed) < 24 {
-            log::warn!(
-               "wallpaper: window root so far: depth {}, own ID {has_id}, path {}",
+            log::info!(
+               target: WALLPAPER_LOG,
+               "wallpaper: no root by name, window root so far: depth {}, own ID {has_id}, path {}",
                stack.len(),
                describe(&stack)
             );
@@ -671,15 +723,132 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       picture
    });
    if let Some(picture) = picture {
-      once!(
-         "wallpaper: picture put in the window root (depth {}, own ID {has_id}, path {}) from {url}",
-         stack.len(),
-         describe(&stack)
-      );
+      put_once(&stack, named, &url);
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, vec![picture], Vec::new(), false) };
    }
 }
+
+/// Logs the picture going into the window root `stack` is, once per picture
+/// shown, a theme turned off and on again included.
+fn put_once(stack: &Stack<'_>, named: bool, url: &str) {
+   static PUT: AtomicU64 = AtomicU64::new(0);
+   let shown = crate::wallpaper::shown();
+   if PUT.swap(shown, Ordering::Relaxed) != shown {
+      log::info!(
+         target: WALLPAPER_LOG,
+         "wallpaper: picture put in the window root (depth {}, by name {named}, path {}) from {url}",
+         stack.len(),
+         describe(stack)
+      );
+   }
+}
+
+/// The log target the background picture's lines go under, which the loader
+/// keeps in `fourcord.log`.
+const WALLPAPER_LOG: &str = "phoenix_runtime_desktop::wallpaper";
+
+/// The names on the ID stack of a window's root `Div`, Discord's, which
+/// carries the last as its own ID.
+const WINDOW_ROOT: [&[u8]; 2] = [b"page-language", b"root"];
+
+/// The names, outermost first, of the window-wide frames the picture lies
+/// under: the root's and those inside it a theme cannot reach by its colors.
+const FRAMES_UNDER: [&[u8]; 4] = [b"page-language", b"root", b"workspace", b"app-body"];
+
+/// The deepest ID stack [`unveil`] reads: `app-body` is 8 entries deep, its
+/// unnamed children's views one or two more.
+const FRAME_DEPTH: usize = 10;
+
+/// Whether `stack` is a window root `Div`'s: exactly [`WINDOW_ROOT`]'s
+/// names, the last its own ID, unnamed views' IDs between them.
+fn is_window_root(stack: &Stack<'_>, has_id: bool) -> bool {
+   let len = stack.len();
+   has_id
+      && len <= FRAME_DEPTH
+      && len.checked_sub(1).and_then(|last| stack.name(last)) == Some(WINDOW_ROOT[1])
+      && stack.names(0).eq(WINDOW_ROOT.iter().copied())
+}
+
+/// Clears the opaque background of `div` when it is one of the window-wide
+/// frames over the picture, `workspace` or `app-body`, or a `Div` without
+/// a name of its own laid out among them or in the root's views around
+/// them, the root itself left as it is: their colors are not the theme's
+/// surfaces, and would hide the picture whatever those let through. One a
+/// theme's own rule paints is painted after this, as it wants.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn unveil(window: usize, div: *mut u8) {
+   let Some(found) = FOUND.get() else {
+      return;
+   };
+   if div.is_null() {
+      return;
+   }
+   // SAFETY: the caller's live window.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   if stack.len() > FRAME_DEPTH {
+      return;
+   }
+   let mut count = 0;
+   for name in stack.names(0) {
+      if FRAMES_UNDER.get(count) != Some(&name) {
+         return;
+      }
+      count += 1;
+   }
+   if count < WINDOW_ROOT.len() {
+      return;
+   }
+   // SAFETY: as `paint_over` reads them, the `Div`'s `Interactivity`, its ID
+   // and its base style box.
+   let (has_id, boxed) = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      if interactivity.is_null() {
+         return;
+      }
+      let has_id = *interactivity.add(found.layout.element_id) != NO_ID;
+      let boxed = interactivity.add(found.styles.style).cast::<*mut u8>().read_unaligned();
+      (has_id, Boxed::open(boxed, found))
+   };
+   // The root's own paints under the picture.
+   if is_window_root(&stack, has_id) {
+      return;
+   }
+   let Some(boxed) = boxed else {
+      return;
+   };
+   let Some(color) = boxed.under.filter(|color| color[3] >= OPAQUE) else {
+      return;
+   };
+   thread_local! {
+      /// The paths [`unveil`] logged, so each shows once.
+      static CLEARED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+   }
+   let path = path_hash(&stack);
+   let fresh = CLEARED
+      .try_with(|seen| {
+         let mut seen = seen.try_borrow_mut().ok()?;
+         (seen.len() < 16 && !seen.contains(&path)).then(|| seen.push(path))
+      })
+      .ok()
+      .flatten()
+      .is_some();
+   if fresh {
+      log::info!(
+         target: WALLPAPER_LOG,
+         "wallpaper: cleared an opaque frame over the picture (hsla {color:?}, own ID {has_id}, path {})",
+         describe(&stack)
+      );
+   }
+   boxed.style.solid_background([0.0; 4]);
+}
+
+/// The alpha from which a frame's background hides the picture.
+const OPAQUE: f32 = 0.99;
 
 /// Puts the plugins' file preview buttons into `div` when it is the button
 /// row of a text attachment's preview (`chat-row-<id>.….ktext-<n>.1`).
@@ -728,17 +897,58 @@ unsafe fn preview_row(window: usize, div: *mut u8) {
 }
 
 /// How many entries at the top of the ID stack [`roles_list`] reads for the
-/// role list's `pb-roles` ID: the `Div`'s own, the view's that can hold it,
-/// and the host's above them, with one to spare.
+/// role list's host ID: the `Div`'s own, the view's that can hold it, and
+/// the host's above them, with one to spare.
 const ROLES_DEPTH: usize = 4;
 
+/// The log target of the profile sections' lines, which the loader keeps in
+/// `fourcord.log`.
+const SECTIONS_LOG: &str = "phoenix_runtime_desktop::profile_section";
+
+/// How long a role list's place is kept from another one laid out since:
+/// two profiles showing at once lay out in one frame, well within it.
+const ROLES_HELD: Duration = Duration::from_millis(500);
+
+/// A `Div` laying out around the one entering, while profile sections are
+/// wanted.
+#[derive(Clone, Copy)]
+struct Around {
+   div:      usize,
+   /// The ID stack's length as its layout began.
+   len:      usize,
+   /// Whether the sections went in among its children.
+   inserted: bool,
+   /// Whether a role list's host laid out right inside it.
+   hosted:   bool,
+}
+
+/// Where the profile sections go: right after the role list's host among
+/// its parent's children, the parent known by its window, ID stack length
+/// and path as its layout begins, and by its children's count.
+#[derive(Clone, Copy)]
+struct RolesPlace {
+   window: usize,
+   len:    usize,
+   path:   u64,
+   /// The parent's children before the sections went in.
+   count:  usize,
+   /// The host's place among them.
+   index:  usize,
+   /// When the host was last seen there.
+   seen:   Instant,
+}
+
 thread_local! {
-   /// The window and ID stack index of the `pb-roles` entry whose first
-   /// container got the profile sections, held until a `Div` lays out
-   /// outside that entry, so its other containers get none.
+   /// The window and ID stack index of the role list host's entry whose first
+   /// container was found, held until a `Div` lays out outside that entry,
+   /// so its other containers are not taken for it.
    static ROLES_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
    /// [`ROLES_CLAIM`] for the `profile-badges` entry and the badge row.
    static BADGES_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// The `Div`s laying out around the one entering, outermost first.
+   static AROUND: RefCell<Vec<Around>> = const { RefCell::new(Vec::new()) };
+   /// Where the profile sections go, as the last frame found it.
+   static ROLES_SLOT: Cell<Option<RolesPlace>> = const { Cell::new(None) };
 }
 
 /// Where `id` is within [`ROLES_DEPTH`] entries of the top of `stack`, for
@@ -752,29 +962,44 @@ fn claim(
    stack: &Stack<'_>,
    id: &[u8],
 ) -> Option<usize> {
+   claim_by(held, window, stack, |name| name == id)
+}
+
+/// [`claim`] of the entry whose name `wanted` takes.
+fn claim_by(
+   held: &'static std::thread::LocalKey<Cell<Option<(usize, usize)>>>,
+   window: usize,
+   stack: &Stack<'_>,
+   wanted: impl Fn(&[u8]) -> bool,
+) -> Option<usize> {
    let len = stack.len();
    if let Some((claimed, at)) = held.try_with(Cell::get).ok()? {
-      if claimed == window && at < len && stack.name(at) == Some(id) {
+      if claimed == window && at < len && stack.name(at).is_some_and(&wanted) {
          return None;
       }
       let _ = held.try_with(|cell| cell.set(None));
    }
    let at = (len.saturating_sub(ROLES_DEPTH)..len)
       .rev()
-      .find(|&index| stack.name(index) == Some(id))?;
+      .find(|&index| stack.name(index).is_some_and(&wanted))?;
    let _ = held.try_with(|cell| cell.set(Some((window, at))));
    Some(at)
 }
 
-/// Puts the plugins' profile sections last in `div` when it is the outermost
-/// container of a profile's role list: the first laid out under the
-/// `pb-roles` ID, within [`ROLES_DEPTH`] entries of the top of the ID stack.
-/// Whether it is that container, so the ones inside it are not.
+/// Finds the role list's host on a profile: `div` is the first container laid
+/// out under Discord's `Hosted<…roles::RolesMsg>` ID
+/// ([`crate::profile_section::is_roles_host`]), within [`ROLES_DEPTH`]
+/// entries of the top of the ID stack, bots' under `profile-bot-roles` and
+/// users' alike. Notes its place among the children of the `Div` around it,
+/// where [`roles_parent`] puts the sections next frame, right after it.
+/// Where that place can't be told (the host a component rendered), the
+/// sections go last inside the host. Whether it is the host, so the
+/// containers inside it are not.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
-   static LOGGED: Once = Once::new();
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
    let Some(found) = FOUND.get() else {
       return false;
    };
@@ -787,19 +1012,127 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
       return false;
    };
    let len = stack.len();
-   // Nearest first: under the host, a view's entry and the list's own ID can
-   // come before the container, which the two nearest alone would miss.
-   let Some(at) = claim(&ROLES_CLAIM, window, &stack, crate::profile_section::ROLES_ID) else {
+   let Some(at) = claim_by(&ROLES_CLAIM, window, &stack, crate::profile_section::is_roles_host) else {
       return false;
    };
-   LOGGED.call_once(|| {
-      log::info!("profile sections: role list found, {} ID(s) under pb-roles", len - 1 - at);
+   let parent = AROUND
+      .try_with(|around| {
+         let mut around = around.try_borrow_mut().ok()?;
+         let parent = around.last_mut()?;
+         parent.hosted = true;
+         Some(*parent)
+      })
+      .ok()
+      .flatten();
+   let place = parent.and_then(|parent| {
+      // SAFETY: the `Div` around this one, whose layout is under way and
+      // which reads its children without changing them.
+      let children = unsafe { crate::views::children(parent.div as *mut u8) }?;
+      let index = crate::views::holding(children, div)?;
+      let count = children.len() - usize::from(parent.inserted);
+      (index < count && parent.len <= len).then(|| RolesPlace {
+         window,
+         len: parent.len,
+         path: path_hash_to(&stack, parent.len),
+         count,
+         index,
+         seen: Instant::now(),
+      })
    });
-   if let Some(sections) = crate::profile_section::element() {
-      // SAFETY: the live `Div` being laid out, before it lays out its children.
-      unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
+   let logged = LOGGED.load(Ordering::Relaxed) < 4;
+   let mut said = None;
+   if let Some(place) = place {
+      let kept = ROLES_SLOT
+         .try_with(|slot| {
+            let other = slot.get().filter(|old| {
+               (old.window, old.len, old.path) != (place.window, place.len, place.path)
+                  && old.seen.elapsed() < ROLES_HELD
+            });
+            if other.is_none() {
+               slot.set(Some(place));
+            }
+            other.is_none()
+         })
+         .unwrap_or(false);
+      if logged && !parent.is_some_and(|parent| parent.inserted) {
+         said = Some(if kept {
+            format!(
+               "after child {} of {} of its parent (ID stack {})",
+               place.index + 1,
+               place.count,
+               place.len
+            )
+         } else {
+            "nowhere, another profile's role list has them".to_owned()
+         });
+      }
+   } else {
+      if let Some(sections) = crate::profile_section::element() {
+         // SAFETY: the live `Div` being laid out, before it lays out its
+         // children.
+         unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
+      }
+      if logged {
+         said = Some(format!("last inside it, its parent's children unknown (parent seen: {})", parent.is_some()));
+      }
+   }
+   if let Some(said) = said {
+      LOGGED.fetch_add(1, Ordering::Relaxed);
+      log::info!(
+         target: SECTIONS_LOG,
+         "profile sections: role list host found {} ID(s) under {}; sections go {said}",
+         len - 1 - at,
+         describe(&stack)
+      );
    }
    true
+}
+
+/// Puts the profile sections right after the role list's host when `div` is
+/// the parent [`roles_list`] noted last frame, before it lays out its
+/// children, and notes it as laying out around the ones that follow. Whether
+/// it was noted, for [`Leave`] to take it off.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn roles_parent(window: usize, div: *mut u8) -> bool {
+   let Some(found) = FOUND.get() else {
+      return false;
+   };
+   if div.is_null() {
+      return false;
+   }
+   // SAFETY: the caller's live window.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return false;
+   };
+   let len = stack.len();
+   let slot = ROLES_SLOT.try_with(Cell::get).ok().flatten();
+   let inserted = slot.is_some_and(|slot| {
+      // SAFETY: the live `Div` being laid out, which has not read its
+      // children yet; the slice is dropped before they change.
+      let count = || unsafe { crate::views::children(div) }.map(<[RawAnyElement]>::len);
+      // No time limit here: an idle profile redraws rarely, and expiring
+      // its place would drop the sections on the next lone frame. The
+      // window, depth, child count and path hash keep it specific.
+      slot.window == window
+         && slot.len == len
+         && count() == Some(slot.count)
+         && path_hash(&stack) == slot.path
+         && crate::profile_section::element().is_some_and(|sections| {
+            // SAFETY: the live `Div` being laid out, before it lays out its
+            // children, nothing else touching them.
+            unsafe { crate::views::insert(div, slot.index + 1, sections) }
+         })
+   });
+   AROUND
+      .try_with(|around| {
+         around.try_borrow_mut().is_ok_and(|mut around| {
+            around.push(Around { div: div.addr(), len, inserted, hosted: false });
+            true
+         })
+      })
+      .unwrap_or(false)
 }
 
 /// Puts the plugins' profile badge decorations last in `div`, right of its
@@ -830,11 +1163,73 @@ unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
    LOGGED.call_once(|| {
       log::info!("profile badge decorations: badge row found, {} ID(s) under profile-badges", len - 1 - at);
    });
-   if let Some(row) = crate::badge_row::element() {
+   let spot = crate::badge_row::Spot::Badges { full_profile: full_profile(&stack) };
+   if let Some(row) = crate::badge_row::element(spot) {
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, Vec::new(), vec![row], false) };
    }
    true
+}
+
+thread_local! {
+   /// [`ROLES_CLAIM`] for the full profile's display name row.
+   static NAME_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// Whether `stack` is inside the full profile, whose IDs start `fp-` or
+/// `full-profile` (2.0.101989); the popout's start `profile-card` or
+/// `user-popout`. Walks the whole stack, so only for a claimed container.
+fn full_profile(stack: &Stack<'_>) -> bool {
+   stack
+      .names(0)
+      .any(|name| name.starts_with(b"fp-") || name.starts_with(b"full-profile"))
+}
+
+/// Puts the plugins' `fullProfile: "name"` badge decorations last in `div`
+/// when it is the outermost container of the full profile's display name row:
+/// the first laid out under [`crate::badge_row::NAME_ROW_ID`], within
+/// [`ROLES_DEPTH`] entries of the top of the ID stack, under a full profile
+/// ID. Elsewhere those decorations stay by the badges.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn profile_name(window: usize, div: *mut u8) {
+   static LOGGED: Once = Once::new();
+   static OUTSIDE: Once = Once::new();
+   let Some(found) = FOUND.get() else {
+      return;
+   };
+   if div.is_null() {
+      return;
+   }
+   // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s
+   // own ID when it has one.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   if claim(&NAME_CLAIM, window, &stack, crate::badge_row::NAME_ROW_ID).is_none() {
+      return;
+   }
+   let path = || {
+      stack
+         .names(0)
+         .map(String::from_utf8_lossy)
+         .collect::<Vec<_>>()
+         .join(" > ")
+   };
+   if !full_profile(&stack) {
+      OUTSIDE.call_once(|| {
+         log::info!("profile badge decorations: display name row outside a full profile: {}", path());
+      });
+      return;
+   }
+   LOGGED.call_once(|| {
+      log::info!("profile badge decorations: full profile display name row found: {}", path());
+   });
+   if let Some(row) = crate::badge_row::element(crate::badge_row::Spot::Name) {
+      // SAFETY: the live `Div` being laid out, before it lays out its children.
+      unsafe { crate::views::fill(div, Vec::new(), vec![row], false) };
+   }
 }
 
 /// Counts the ID path of `div`, if it has an ID, for the debug shell, and
@@ -1541,6 +1936,25 @@ mod tests {
          assert_eq!(roots.accept(window, root), Verdict::Shallower);
       }
       assert_eq!(roots.accept(10, root), Verdict::Shallower);
+   }
+
+   #[test]
+   fn the_window_root_is_known_by_its_names() {
+      let root = |names: &[Option<&'static str>], has_id| {
+         let bytes = stack(names);
+         is_window_root(&Stack::new(&bytes), has_id)
+      };
+      let path = [None, Some("page-language"), Some("root")];
+      assert!(root(&path, true));
+      assert!(!root(&path, false), "an unnamed child of the root");
+      assert!(!root(&[None, Some("page-language"), Some("root"), None], true));
+      assert!(!root(&[None, Some("page-language"), Some("root"), Some("workspace")], true));
+      assert!(!root(&[None, Some("root")], true));
+      // A parent's path is the prefix of its children's.
+      let bytes = stack(&[None, Some("a"), Some("b"), Some("c")]);
+      let prefix = stack(&[None, Some("a"), Some("b")]);
+      assert_eq!(path_hash_to(&Stack::new(&bytes), 3), path_hash(&Stack::new(&prefix)));
+      assert_ne!(path_hash_to(&Stack::new(&bytes), 2), path_hash(&Stack::new(&prefix)));
    }
 
    #[test]

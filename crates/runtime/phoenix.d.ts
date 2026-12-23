@@ -1909,9 +1909,9 @@ declare namespace Phoenix {
     addMemberDecoration?(options: {
       priority?: number;
       /// `"start"` (the default) draws after the name's box, which member rows with an activity
-      /// or status line push toward the row's right end; `"inline"` draws inside that box, right
-      /// after the name. Desktop Phoenix on Windows and x86-64 Linux only, where the member name
-      /// builder is hooked; elsewhere, and in the DM list, `"inline"` draws like `"start"`.
+      /// or status line push toward the row's right end. `"inline"` is meant for right after the
+      /// name inside that box; it currently draws like `"start"` everywhere (drawing inside the
+      /// name broke member rows), so plugins may keep asking for it.
       side?: "start" | "inline";
       render(ctx: { userId: string }): Rendered;
     }): Remover;
@@ -1950,6 +1950,11 @@ declare namespace Phoenix {
     /// where `setProfileBadges` is the fallback.
     addProfileBadgeDecoration?(options: {
       priority?: number;
+      /// Where the full profile draws it: `"badges"` (the default) right of the badge box, or
+      /// `"name"` right after the big display name, on its line. The popout always draws it by
+      /// the badges, as does a full profile whose name row is not found. Absent on runtimes from
+      /// before it, which ignore it.
+      fullProfile?: "badges" | "name";
       render(ctx: { userId: string }): ProfileBadgeDecoration | ProfileBadgeDecoration[];
     }): Remover;
     /// Gives `userId` these badges on their profile (the popout and the full profile), after
