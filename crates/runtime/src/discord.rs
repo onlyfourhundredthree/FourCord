@@ -578,6 +578,8 @@ fn record_session(url: &str, headers: &[(String, String)]) {
    drop(sessions);
    if recorded && let Some(account) = new {
       log::info!("discord: API session found for account {account} at {base} ({kept} kept)");
+      // Only wakes a worker: the request goes on at once.
+      crate::seen::note_session();
    }
 }
 
@@ -645,6 +647,20 @@ pub fn session_accounts() -> Vec<String> {
       .iter()
       .filter_map(Session::authorization)
       .map(account_hint)
+      .collect()
+}
+
+/// The user ids of the accounts Discord's requests signed in as this run,
+/// oldest session first. Ids only: credentials never leave this module.
+#[must_use]
+pub fn session_users() -> Vec<u64> {
+   SESSIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .list
+      .iter()
+      .filter_map(Session::authorization)
+      .filter_map(credential_user)
       .collect()
 }
 

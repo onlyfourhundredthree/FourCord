@@ -14,6 +14,7 @@ pub mod params;
 mod read;
 pub mod spec;
 pub mod store;
+pub mod surfaces;
 
 pub use color::{
    Color,
@@ -43,4 +44,8 @@ pub use store::{
    read_contained_theme,
    save_config,
    valid_theme_file,
+};
+pub use surfaces::{
+   Opacity,
+   Wallpaper,
 };

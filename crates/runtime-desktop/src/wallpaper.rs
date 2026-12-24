@@ -7,7 +7,8 @@
 //! address carries the file's time, so a changed picture is fetched anew.
 //! The layout hook puts it first, under everything else, in each window's
 //! outermost container ([`crate::elements`]); the theme's surface colors,
-//! translucent where it wants the picture to show, do the rest.
+//! translucent where it wants the picture to show, do the rest, with
+//! `--background-dim`'s black laid over the picture.
 
 use std::{
    io::{
@@ -22,6 +23,7 @@ use std::{
    path::PathBuf,
    sync::{
       Mutex,
+      Once,
       OnceLock,
       PoisonError,
       atomic::{
@@ -34,6 +36,16 @@ use std::{
    time::{
       Duration,
       UNIX_EPOCH,
+   },
+};
+
+use phoenix_themes::{
+   Color,
+   Hsla,
+   Wallpaper,
+   surfaces::{
+      Fit,
+      Position,
    },
 };
 
@@ -51,10 +63,184 @@ const MOST_BYTES: u64 = 32 * 1024 * 1024;
 const MOST_HEAD: usize = 8 * 1024;
 const READ_WAIT: Duration = Duration::from_secs(2);
 
-/// Shows `file` (a path in the themes folder) behind the window, or nothing.
-/// Whether that changed what shows, so the window lays out again. On the UI
-/// thread at the theme flush.
-pub fn set(file: Option<String>) -> bool {
+/// Shows `wallpaper`'s picture (a path in the themes folder or an address)
+/// behind the window as it says, or nothing. Whether that changed what
+/// shows, so the window lays out again. On the UI thread at the theme flush.
+pub fn set(wallpaper: Option<Wallpaper>) -> bool {
+   let drawn = wallpaper.as_ref().map_or(Look::NONE, Look::of);
+   let restyled = LOOK.swap(drawn.pack(), Ordering::Relaxed) != drawn.pack();
+   if let Some(wallpaper) = &wallpaper {
+      Look::say_unsupported(wallpaper);
+   }
+   let moved = show(wallpaper.map(|wallpaper| wallpaper.image));
+   if (restyled || moved) && drawn != Look::NONE {
+      log::info!("wallpaper: drawn with dim {:.2}", drawn.dim());
+   }
+   moved || restyled
+}
+
+/// How the picture showing is drawn, packed in [`LOOK`] so the layout hook
+/// reads it without a lock: the `--background-dim` alpha in 1/1000ths and
+/// the `--background-fit`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+   dim: u16,
+   fit: Fit,
+}
+
+impl Look {
+   const NONE: Self = Self {
+      dim: 0,
+      fit: Fit::Cover,
+   };
+
+   fn of(wallpaper: &Wallpaper) -> Self {
+      // `dim` is kept to `0.0..=1.0` by the themes crate.
+      #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+      let dim = (wallpaper.dim.clamp(0.0, 1.0) * 1000.0).round() as u16;
+      Self {
+         dim,
+         fit: wallpaper.fit,
+      }
+   }
+
+   const fn pack(self) -> u32 {
+      let fit = match self.fit {
+         Fit::Cover => 0,
+         Fit::Contain => 1,
+         Fit::Center => 2,
+         Fit::Stretch => 3,
+      };
+      self.dim as u32 | fit << 16
+   }
+
+   const fn unpack(packed: u32) -> Self {
+      Self {
+         dim: (packed & 0xFFFF) as u16,
+         fit: match (packed >> 16) & 0b11 {
+            1 => Fit::Contain,
+            2 => Fit::Center,
+            3 => Fit::Stretch,
+            _ => Fit::Cover,
+         },
+      }
+   }
+
+   /// The alpha of the black laid over the picture, 0 for none.
+   pub fn dim(self) -> f32 {
+      f32::from(self.dim) / 1000.0
+   }
+
+   /// `--background-fit`.
+   pub const fn fit(self) -> Fit {
+      self.fit
+   }
+
+   /// GPUI's `ObjectFit` for [`Self::fit`]. `center` has no exact match:
+   /// `ObjectFit::None` keeps its own size at the top left, `ScaleDown`
+   /// keeps it centred and only shrinks a picture larger than the window.
+   pub const fn object_fit(self) -> crate::gpui::ObjectFit {
+      use crate::gpui::ObjectFit;
+      match self.fit {
+         Fit::Cover => ObjectFit::Cover,
+         Fit::Contain => ObjectFit::Contain,
+         Fit::Stretch => ObjectFit::Fill,
+         Fit::Center => ObjectFit::ScaleDown,
+      }
+   }
+
+   /// Logs once each setting this build draws no differently: GPUI's `Img`
+   /// here exposes no blur or position. The fit is logged by the layout
+   /// hook, which knows whether `Img`'s `object_fit` was located.
+   fn say_unsupported(wallpaper: &Wallpaper) {
+      static BLUR: Once = Once::new();
+      static POSITION: Once = Once::new();
+      if wallpaper.blur > 0.0 {
+         BLUR.call_once(|| log::info!("wallpaper: blur is not supported on this build"));
+      }
+      if wallpaper.position != Position::Center {
+         POSITION.call_once(|| {
+            log::info!(
+               "wallpaper: position {:?} is not supported on this build, the picture is centred",
+               wallpaper.position
+            );
+         });
+      }
+   }
+}
+
+/// The [`Look`] of the picture showing, packed.
+static LOOK: AtomicU32 = AtomicU32::new(0);
+
+/// How the picture showing is drawn.
+pub fn look() -> Look {
+   Look::unpack(LOOK.load(Ordering::Relaxed))
+}
+
+/// The most opaque surface colors [`keep`] holds.
+const MOST_KEPT: usize = 16;
+
+/// The opaque surface colors the theme showing made opaque on purpose, as
+/// `0xRRGGBBAA`, in two tables: [`KEPT_AT`] says which one is read and how
+/// many of its colors are set. Read lock-free by the layout hook, which
+/// leaves frames painted with one in place.
+static KEPT: [[AtomicU32; MOST_KEPT]; 2] = [const { [const { AtomicU32::new(0) }; MOST_KEPT] }; 2];
+/// The [`KEPT`] table read (bit 8) and its colors set (the low byte): one
+/// swap puts a whole new set in, so the layout never reads a half-written or
+/// empty one between two flushes (a frame of unveiled surfaces).
+static KEPT_AT: AtomicU32 = AtomicU32::new(0);
+/// Held by [`keep`] while it writes the table not read, so two flushes never
+/// write the same one.
+static KEEPING: Mutex<()> = Mutex::new(());
+
+/// [`KEPT_AT`]'s table and length.
+const fn kept_at(at: u32) -> (usize, usize) {
+   (((at >> 8) & 1) as usize, (at & 0xFF) as usize)
+}
+
+/// Keeps `colors` (at most [`MOST_KEPT`]) as the theme's own opaque surfaces.
+/// At every theme flush: only a set other than the one kept is written, into
+/// the table not read, then swapped in.
+pub fn keep(colors: &[Color]) {
+   let colors = &colors[..colors.len().min(MOST_KEPT)];
+   let _writing = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+   let (read, len) = kept_at(KEPT_AT.load(Ordering::Acquire));
+   if len == colors.len()
+      && KEPT[read]
+         .iter()
+         .zip(colors)
+         .all(|(slot, color)| slot.load(Ordering::Relaxed) == color.to_rgba_u32())
+   {
+      return;
+   }
+   let next = read ^ 1;
+   for (slot, color) in KEPT[next].iter().zip(colors) {
+      slot.store(color.to_rgba_u32(), Ordering::Relaxed);
+   }
+   // `next` is 0 or 1 and the length at most `MOST_KEPT`.
+   #[expect(clippy::cast_possible_truncation)]
+   KEPT_AT.store(((next as u32) << 8) | colors.len() as u32, Ordering::Release);
+}
+
+/// Whether `hsla`, a frame's solid color, is one [`keep`] holds, give or
+/// take the rounding between GPUI's `Hsla` and the table's bytes.
+pub fn keeps(hsla: [f32; 4]) -> bool {
+   let (read, len) = kept_at(KEPT_AT.load(Ordering::Acquire));
+   if len == 0 {
+      return false;
+   }
+   let [h, s, l, a] = hsla;
+   let color = Color::from_hsla(Hsla { h, s, l, a });
+   KEPT[read][..len.min(MOST_KEPT)].iter().any(|slot| {
+      let kept = Color::from_rgba_u32(slot.load(Ordering::Relaxed));
+      [kept.r.abs_diff(color.r), kept.g.abs_diff(color.g), kept.b.abs_diff(color.b)]
+         .iter()
+         .all(|&diff| diff <= 2)
+   })
+}
+
+/// Shows `file` behind the window, or nothing: whether that changed.
+fn show(file: Option<String>) -> bool {
    let next = file.and_then(|file| {
       // An address on the web goes to Discord's image loader as it is.
       if file.starts_with("https://") {
@@ -250,6 +436,72 @@ fn answer(mut stream: TcpStream) {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   /// A frame's GPUI color matches a kept surface whatever rounding the
+   /// trip through `Hsla` adds; others, and none after a clear, don't.
+   #[test]
+   fn kept_surfaces_match_their_frames_colors() {
+      // Theme flushes in other tests `keep` too.
+      let _lock = crate::mana_theme::tests::TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      let kept = Color::rgb(0x1E, 0x1F, 0x22);
+      let hsla = |color: Color| {
+         let hsla = color.to_hsla();
+         [hsla.h, hsla.s, hsla.l, hsla.a]
+      };
+      keep(&[kept]);
+      assert!(keeps(hsla(kept)));
+      assert!(keeps(hsla(Color::rgb(0x1F, 0x20, 0x22))));
+      assert!(!keeps(hsla(Color::rgb(0x40, 0x1F, 0x22))));
+      // The same set again writes nothing and swaps nothing.
+      let at = KEPT_AT.load(Ordering::Acquire);
+      keep(&[kept]);
+      assert_eq!(KEPT_AT.load(Ordering::Acquire), at);
+      // Another set goes into the other table.
+      let other = Color::rgb(0x40, 0x1F, 0x22);
+      keep(&[other]);
+      assert_ne!(kept_at(KEPT_AT.load(Ordering::Acquire)).0, kept_at(at).0);
+      assert!(keeps(hsla(other)) && !keeps(hsla(kept)));
+      keep(&[]);
+      assert!(!keeps(hsla(kept)));
+   }
+
+   #[test]
+   fn the_look_packs_the_dim() {
+      let wallpaper = Wallpaper {
+         image:    "a.png".to_owned(),
+         dim:      0.35,
+         fit:      Fit::Cover,
+         position: Position::Center,
+         blur:     0.0,
+      };
+      let look = Look::unpack(Look::of(&wallpaper).pack());
+      assert!((look.dim() - 0.35).abs() < 1e-6);
+      assert_eq!(Look::unpack(Look::NONE.pack()).dim(), 0.0);
+   }
+
+   #[test]
+   fn the_look_packs_the_fit() {
+      use crate::gpui::ObjectFit;
+      for (fit, object_fit) in [
+         (Fit::Cover, ObjectFit::Cover),
+         (Fit::Contain, ObjectFit::Contain),
+         (Fit::Center, ObjectFit::ScaleDown),
+         (Fit::Stretch, ObjectFit::Fill),
+      ] {
+         let wallpaper = Wallpaper {
+            image: "a.png".to_owned(),
+            dim: 1.0,
+            fit,
+            position: Position::Center,
+            blur: 0.0,
+         };
+         let look = Look::unpack(Look::of(&wallpaper).pack());
+         assert_eq!((look.fit(), look.object_fit()), (fit, object_fit));
+         assert!((look.dim() - 1.0).abs() < 1e-6);
+      }
+   }
 
    #[test]
    fn names_go_through_the_address_unchanged() {

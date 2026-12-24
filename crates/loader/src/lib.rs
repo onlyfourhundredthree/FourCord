@@ -119,6 +119,14 @@ const PERSISTED: &[&str] = &[
    "phoenix_runtime_desktop::accessories",
    "phoenix_runtime_desktop::headers",
    "phoenix_runtime::account",
+   // Registering signed-in accounts with the site: one line per send.
+   "phoenix_runtime::seen",
+   // Overlays (notices, views, modals) redraws: install lines, one-shot
+   // "view learned" lines and `Diag` lines at most one a second, none per
+   // frame.
+   "phoenix_runtime_desktop::redraw",
+   "phoenix_runtime_desktop::notices",
+   "phoenix_runtime_desktop::modal",
 ];
 
 /// Whether the launcher asked for Discord without patches or plugins.

@@ -673,6 +673,8 @@ enum Action {
    /// Makes the color-picker theme if it isn't there, turns it on and opens
    /// its settings.
    CustomTheme,
+   /// Opens the theme creator on a theme it made.
+   CreatorTheme(String),
    /// Opens the quick CSS editor, layered over whichever theme shows.
    EditQuickCss,
    ExportBackup,
@@ -884,6 +886,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeSettings(file) => themes::open_settings(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::CustomTheme => themes::custom_theme(),
+         Action::CreatorTheme(file) => themes::edit_in_creator(file),
          Action::EditQuickCss => crate::modal::open_quick_css(crate::mana_theme::quick_css()),
          Action::ExportBackup => backup_tab::export(),
          Action::ImportBackup => backup_tab::import(),
@@ -2391,9 +2394,29 @@ pub unsafe fn shared_str(ss: *const SharedString) -> Option<String> {
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
 struct ImgSymbols {
-   new:       ImgNew,
-   into_any:  ImgIntoAnyFn,
-   style_box: usize,
+   new:        ImgNew,
+   into_any:   ImgIntoAnyFn,
+   style_box:  usize,
+   /// Where `Img` keeps its `ObjectFit` byte, when located.
+   object_fit: Option<usize>,
+}
+
+/// GPUI's `ObjectFit`, how an `Img` fits its picture into its bounds, as
+/// `ObjectFit::get_bounds` numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ObjectFit {
+   /// Stretched to the bounds.
+   Fill      = 0,
+   /// All of it, centred, scaled to fit. What `img()` starts with.
+   Contain   = 1,
+   /// All of the bounds, centred, scaled to cover them.
+   Cover     = 2,
+   /// Its own size, centred, scaled down like `Contain` when larger.
+   ScaleDown = 3,
+   /// Its own size at the bounds' top left.
+   #[expect(dead_code, reason = "GPUI's last value, listed so the numbering is whole")]
+   None      = 4,
 }
 
 type RawImg = Scratch<{ layout::IMG_CAP }>;
@@ -2482,14 +2505,33 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
          ImgNew::Plain(std::mem::transmute::<usize, ImgNewFn>(new))
       }
    };
+   let object_fit = match crate::located::get("image::img_object_fit", || {
+      locate::image::img_object_fit(ix, &found, &div)
+   }) {
+      Ok(at) if at < found.size => Some(at),
+      Ok(at) => {
+         log::warn!("desktop gpui: Img object_fit at {at:#x}, past its {:#x} bytes", found.size);
+         None
+      },
+      Err(err) => {
+         log::warn!("desktop gpui: {err}, Img object_fit is not set");
+         None
+      },
+   };
    // SAFETY: decoded from Discord's calls moving an `Img` out.
    let symbols = ImgSymbols {
       new,
       into_any: unsafe { std::mem::transmute::<usize, ImgIntoAnyFn>(into_any) },
       style_box: found.style_box,
+      object_fit,
    };
    let _ = IMG.set(symbols);
-   log::info!("desktop gpui: resolved Img builders {found:x?}");
+   log::info!("desktop gpui: resolved Img builders {found:x?}, object_fit {object_fit:x?}");
+}
+
+/// Whether [`image_filling_fit`] can set how the picture fits.
+pub fn object_fit_ready() -> bool {
+   IMG.get().is_some_and(|img| img.object_fit.is_some())
 }
 
 /// An `img(source)` of `width` by `height` pixels with corners rounded by
@@ -2499,18 +2541,32 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
    image_sized(source, gpui_px(width), gpui_px(height), gpui_px(radius))
 }
 
-/// An `img(source)` as wide and as tall as its parent, as an `AnyElement`.
-pub fn image_filling(source: &str) -> Option<RawAnyElement> {
-   image_filling_rounded(source, 0.0)
+/// An `img(source)` as wide and as tall as its parent, as an `AnyElement`,
+/// fitting its picture as `fit` says where [`object_fit_ready`], else as
+/// `img()` does, [`ObjectFit::Contain`].
+pub fn image_filling_fit(source: &str, fit: ObjectFit) -> Option<RawAnyElement> {
+   image_fitted(source, W_FULL, W_FULL, gpui_px(0.0), Some(fit))
 }
 
-/// [`image_filling`] with its corners rounded by `radius` pixels.
+/// An `img(source)` as wide and as tall as its parent with its corners
+/// rounded by `radius` pixels, as an `AnyElement`.
 pub fn image_filling_rounded(source: &str, radius: f32) -> Option<RawAnyElement> {
    image_sized(source, W_FULL, W_FULL, gpui_px(radius))
 }
 
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
 fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
+   image_fitted(source, width, height, radius, None)
+}
+
+/// [`image_sized`] setting the [`ObjectFit`] too, if any.
+fn image_fitted(
+   source: &str,
+   width: u64,
+   height: u64,
+   radius: u64,
+   fit: Option<ObjectFit>,
+) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2546,6 +2602,14 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
       s.length(s.at.size[1], height);
       s.lengths(&s.at.corner_radii, radius);
       s.float(s.at.flex_shrink, 0.0);
+   }
+   if let (Some(fit), Some(at)) = (fit, img.object_fit) {
+      // SAFETY: `img()` wrote its `ObjectFit::Contain` default to this byte
+      // of the `Img` it built, at the offset the locator decoded from that
+      // store and checked the `Img`'s move copies, inside the `Img`'s size
+      // (`locate_img`) and so inside `built`. Any of the five values is a
+      // valid `ObjectFit`.
+      unsafe { built.as_mut_ptr().add(at).write(fit as u8) };
    }
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    // SAFETY: moves the `Img` into a 32-byte `AnyElement`.

@@ -1166,7 +1166,11 @@ declare namespace Phoenix {
   /// `--accent-color`, `--text-normal`, `--text-muted`, `--ui-border-color`, and `--radius-scale`
   /// in a `.theme.css` or `.theme.json` file. Phones also take Vendetta and Bunny themes and
   /// color every slot a file names, but no `--radius-scale`. Unloading the plugin that applied one
-  /// brings back Discord's colors.
+  /// brings back Discord's colors. Desktop also reads `--surface-opacity` / `--surface-opacity-1..4`
+  /// and `--border-opacity` (0..1, fading the theme's or Discord's own colors), and for
+  /// `--background-image` `--background-dim` (0..1); `--background-fit` is drawn
+  /// (cover/contain/fill/none, center as scale-down) on builds where the image's object-fit was
+  /// located; `--background-position` and `--background-blur` parse but are not drawn yet. A `var(--param-x)` works in each.
   interface Themes {
     /// Whether this Discord build's renderer could be themed.
     supported(): boolean;

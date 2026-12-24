@@ -8,8 +8,11 @@
 //! on the badges' line, outside their box, and takes no room in it.
 //! Decorations with `fullProfile: "name"` go last in the row holding the
 //! display name ([`NAME_ROW_ID`]) instead, in its flow, on every profile where
-//! that row is found; where it is not, they stay by the badges. Whose
-//! profile it is comes from the profile Discord fetched last. Plugins render on
+//! that row is found; where it is not, they stay by the badges. On 2.0.102170
+//! the badge row is the first `Div` under `Hosted<…profile_badges::RowMsg>`
+//! and the name is `profile-open-name` ([`is_row_msg_host`], [`OPEN_NAME_ID`]).
+//! Whose profile it is comes from its `profile-open-username-<id>` ID where it
+//! has one, else from the profile Discord fetched last. Plugins render on
 //! a worker thread and what they return is kept per user, so the layout never
 //! waits on them.
 
@@ -52,7 +55,147 @@ pub const BADGE_ROW_TARGET_ID: &[u8] = b"badge-row-target";
 /// Whether an ID stack entry named `name` hosts a profile's badge row. The
 /// outer one of the two claims it, so a row never goes in twice.
 pub fn is_badges_host(name: &[u8]) -> bool {
-   name == BADGES_ID || name == BADGE_ROW_TARGET_ID
+   name == BADGES_ID || name == BADGE_ROW_TARGET_ID || is_row_msg_host(name)
+}
+
+/// Whether `name` is 2.0.102170's badge row host, as its log named it on the
+/// popout: `discord_desktop_profile_view::nav::profile::pronouns::Hosted<discord_desktop_profile::features_ui::profile_badges::RowMsg>`,
+/// whose first `Div` is the row. Taken by its `Hosted<…profile_badges::RowMsg>`
+/// part, as [`crate::profile_section::is_roles_host`] takes the role list's.
+pub fn is_row_msg_host(name: &[u8]) -> bool {
+   const HOSTED: &[u8] = b"Hosted<";
+   const ROW: &[u8] = b"profile_badges::RowMsg>";
+   name.ends_with(ROW) && name.windows(HOSTED.len()).any(|part| part == HOSTED)
+}
+
+/// The clickable around the display name on 2.0.102170's popout, holding
+/// `SelectableAtom > DisplayName > profile-name` ([`NAME_TEXT_ID`]).
+pub const OPEN_NAME_ID: &[u8] = b"profile-open-name";
+
+/// The display name's own `Div` inside [`OPEN_NAME_ID`] on 2.0.102170.
+pub const NAME_TEXT_ID: &[u8] = b"profile-name";
+
+/// The start of the username's ID on 2.0.102170's popout,
+/// `profile-open-username-<user id>`: whose profile it is.
+const USERNAME_PREFIX: &[u8] = b"profile-open-username-";
+
+/// The user id in a `profile-open-username-<id>` ID.
+pub fn username_user(name: &[u8]) -> Option<u64> {
+   let digits = name.strip_prefix(USERNAME_PREFIX)?;
+   if digits.is_empty() || digits.len() > 20 {
+      return None;
+   }
+   digits.iter().try_fold(0_u64, |id, &byte| {
+      byte.is_ascii_digit().then_some(())?;
+      id.checked_mul(10)?.checked_add(u64::from(byte - b'0'))
+   })
+}
+
+/// How long the user a profile's username ID named stays the one shown: the
+/// username lays out in every frame its profile does, so a frame or two.
+const SEEN_HELD: Duration = Duration::from_millis(1500);
+
+/// Which profile a `Div` is in, by the innermost profile ID over it: a
+/// profile's username, name row and badge row share it, so two profiles
+/// showing at once (a popout over the DM side profile) each get their own
+/// user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+   Full,
+   Side,
+   Popout,
+}
+
+/// One profile's user, as its username ID named it.
+#[derive(Clone, Copy)]
+struct Seen {
+   window: usize,
+   root:   Option<Root>,
+   user:   u64,
+   when:   Instant,
+}
+
+/// Profiles [`SEEN`] tells apart at once: a popout, a side profile and a full
+/// profile, with one to spare.
+const SEEN_SLOTS: usize = 4;
+
+/// By window and [`Root`], the user a profile's username ID named last, and
+/// when.
+static SEEN: Mutex<[Option<Seen>; SEEN_SLOTS]> = Mutex::new([None; SEEN_SLOTS]);
+
+/// How long before a new user is noted for one profile the last one must
+/// have been, for it to redraw: two profiles in one frame that share a slot
+/// (no [`Root`] found) take turns well within it, so they never redraw each
+/// other on and on.
+const SEEN_SWITCH: Duration = Duration::from_millis(250);
+
+/// Notes that the profile `root` in `window` shows `user`, by its username's
+/// ID. Whether that is another user than the one noted for it before, noted a
+/// while ago, so the profile redraws with that user's decorations.
+pub fn note_profile_user(window: usize, root: Option<Root>, user: u64) -> bool {
+   let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+   let now = Instant::now();
+   let at = seen
+      .iter()
+      .position(|slot| slot.is_some_and(|slot| slot.window == window && slot.root == root));
+   let changed = at
+      .and_then(|at| seen[at])
+      .is_none_or(|held| held.user != user && held.when.elapsed() >= SEEN_SWITCH);
+   // Its own slot, else a free or stale one, else the oldest.
+   let at = at.unwrap_or_else(|| {
+      seen
+         .iter()
+         .position(|slot| slot.is_none_or(|slot| slot.when.elapsed() >= SEEN_HELD))
+         .unwrap_or_else(|| {
+            (0..SEEN_SLOTS)
+               .min_by_key(|&at| seen[at].map(|slot| slot.when))
+               .unwrap_or(0)
+         })
+   });
+   seen[at] = Some(Seen { window, root, user, when: now });
+   changed
+}
+
+/// The user a profile's username ID named just now: the profile `root` in
+/// `window` (else the last one in `window`) when `window` is given, else the
+/// last one anywhere.
+fn seen_user(window: Option<(usize, Option<Root>)>) -> Option<u64> {
+   let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+   let last = |wanted: &dyn Fn(&Seen) -> bool| {
+      seen
+         .iter()
+         .flatten()
+         .filter(|slot| slot.when.elapsed() < SEEN_HELD && wanted(slot))
+         .max_by_key(|slot| slot.when)
+         .map(|slot| slot.user)
+   };
+   match window {
+      Some((window, root)) => last(&|slot| slot.window == window && slot.root == root)
+         .or_else(|| last(&|slot| slot.window == window)),
+      None => last(&|_| true),
+   }
+}
+
+/// Whether a profile's username ID named `user` just now, in any profile.
+fn seen_any(user: u64) -> bool {
+   SEEN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .flatten()
+      .any(|slot| slot.user == user && slot.when.elapsed() < SEEN_HELD)
+}
+
+/// The user whose profile `root` shows in `window`: the one its username's
+/// ID named (else another profile's in `window`), or else [`current`].
+pub fn current_in(window: usize, root: Option<Root>) -> Option<u64> {
+   seen_user(Some((window, root))).or_else(current)
+}
+
+/// Whether `user`'s profile may be open: a username ID named them just now,
+/// or Discord fetched their profile last.
+fn maybe_shown(user: u64) -> bool {
+   seen_any(user) || current() == Some(user)
 }
 
 /// One icon (or text) with its tooltip.
@@ -71,7 +214,10 @@ pub const NAME_ROW_ID: &[u8] = b"profile-embed-display-name-row";
 pub enum Spot {
    /// Right of the badge box: every decoration, but the `fullProfile: "name"`
    /// ones while the profile's display name row draws them (`by_name`).
-   Badges { by_name: bool },
+   /// `inline` puts them in the row's flow, after the badges (2.0.102170's
+   /// `RowMsg` row, whose box may be as wide as the profile), rather than
+   /// absolutely right of the box.
+   Badges { by_name: bool, inline: bool },
    /// Right after the display name, `fullProfile: "name"`, on any profile
    /// whose name row is found.
    Name,
@@ -81,9 +227,14 @@ impl Spot {
    /// Whether a decoration drawn by the name (`at_name`) goes here.
    const fn takes(self, at_name: bool) -> bool {
       match self {
-         Self::Badges { by_name } => !(by_name && at_name),
+         Self::Badges { by_name, .. } => !(by_name && at_name),
          Self::Name => at_name,
       }
+   }
+
+   /// Whether the row goes in its container's flow.
+   const fn inline(self) -> bool {
+      matches!(self, Self::Name | Self::Badges { inline: true, .. })
    }
 }
 
@@ -163,10 +314,10 @@ pub fn set_active_count(count: usize) {
    }
 }
 
-/// The user whose profile is open now: the one Discord fetched a profile of
-/// last.
+/// The user whose profile is open now: the one a profile's username ID named
+/// just now (2.0.102170), else the one Discord fetched a profile of last.
 pub fn current() -> Option<u64> {
-   phoenix_runtime::badges::last_profile_user()
+   seen_user(None).or_else(phoenix_runtime::badges::last_profile_user)
 }
 
 /// Where the cache stands, read before a render so [`store`] drops what was
@@ -188,7 +339,7 @@ pub fn clear(user: Option<u64>) {
       any
    };
    drop(cache);
-   if held || user.is_none_or(|user| current() == Some(user)) {
+   if held || user.is_none_or(maybe_shown) {
       crate::accessories::invalidate_discord_windows();
    }
 }
@@ -211,7 +362,7 @@ pub fn store(user: u64, id: u64, priority: i32, at_name: bool, items: Vec<Item>,
       drawn.sort_by_key(|held| held.priority);
    }
    drop(cache);
-   if current() == Some(user) {
+   if maybe_shown(user) {
       crate::accessories::invalidate_discord_windows();
    }
 }
@@ -272,19 +423,18 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
    }
 }
 
-/// The row to put last in the container at `spot` of the profile open now, or
+/// The row to put last in the container at `spot` of `user`'s profile, or
 /// `None` while nothing draws there. By the badges it is placed absolutely,
-/// right of the container; by the name it follows the name in the name's row
-/// and does not shrink.
-pub fn element(spot: Spot) -> Option<RawAnyElement> {
-   let user = current()?;
+/// right of the container, unless `inline`; by the name (and inline) it
+/// follows the container's other children in its flow and does not shrink.
+pub fn element(user: u64, spot: Spot) -> Option<RawAnyElement> {
    let items = lookup(user, spot);
    if items.is_empty() {
       return None;
    }
    let mut row = gpui::h_row(0.0, false)?;
    gpui::style_div(&mut row, |s| {
-      if spot == Spot::Name {
+      if spot.inline() {
          s.float(s.at.flex_shrink, 0.0);
       } else {
          s.set(s.at.position, POSITION_ABSOLUTE);
@@ -326,6 +476,9 @@ pub fn element(spot: Spot) -> Option<RawAnyElement> {
 mod tests {
    use super::*;
 
+   /// Held by the tests that read [`GENERATION`], which one of them bumps.
+   static SERIAL: Mutex<()> = Mutex::new(());
+
    fn item(text: &str) -> Item {
       Item {
          piece:   Piece {
@@ -338,13 +491,30 @@ mod tests {
    }
 
    #[test]
+   fn two_profiles_in_one_window_keep_their_own_users() {
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+      let window = 0x5EE0_0001;
+      assert!(note_profile_user(window, Some(Root::Side), 11));
+      assert!(note_profile_user(window, Some(Root::Popout), 22));
+      // Each frame lays both out again: neither redraws the other.
+      assert!(!note_profile_user(window, Some(Root::Side), 11));
+      assert!(!note_profile_user(window, Some(Root::Popout), 22));
+      assert_eq!(current_in(window, Some(Root::Side)), Some(11));
+      assert_eq!(current_in(window, Some(Root::Popout)), Some(22));
+      // A profile whose username has not laid out yet gets the window's last.
+      assert_eq!(current_in(window, Some(Root::Full)), Some(22));
+      *SEEN.lock().unwrap() = [None; SEEN_SLOTS];
+   }
+
+   #[test]
    fn keeps_renders_in_priority_order_and_drops_stale_ones() {
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
       let user = 0x0BAD_9E00;
       CACHE.lock().unwrap().insert(user, Vec::new());
       let generation = generation();
       store(user, 2, 5, false, vec![item("late")], generation);
       store(user, 1, -1, false, vec![item("early")], generation);
-      let drawn = lookup(user, Spot::Badges { by_name: false })
+      let drawn = lookup(user, Spot::Badges { by_name: false, inline: false })
          .into_iter()
          .map(|(id, item)| (id, item.piece.text))
          .collect::<Vec<_>>();
@@ -353,11 +523,12 @@ mod tests {
       GENERATION.fetch_add(1, Ordering::AcqRel);
       CACHE.lock().unwrap().insert(user, Vec::new());
       store(user, 3, 0, false, vec![item("stale")], generation);
-      assert!(lookup(user, Spot::Badges { by_name: false }).is_empty());
+      assert!(lookup(user, Spot::Badges { by_name: false, inline: false }).is_empty());
    }
 
    #[test]
    fn name_decorations_leave_the_badges_only_while_the_name_draws_them() {
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
       let user = 0x0BAD_9E01;
       CACHE.lock().unwrap().insert(user, Vec::new());
       let generation = generation();
@@ -369,8 +540,8 @@ mod tests {
             .map(|(_, item)| item.piece.text)
             .collect::<Vec<_>>()
       };
-      assert_eq!(texts(Spot::Badges { by_name: false }), ["badges", "name"]);
-      assert_eq!(texts(Spot::Badges { by_name: true }), ["badges"]);
+      assert_eq!(texts(Spot::Badges { by_name: false, inline: false }), ["badges", "name"]);
+      assert_eq!(texts(Spot::Badges { by_name: true, inline: true }), ["badges"]);
       assert_eq!(texts(Spot::Name), ["name"]);
       // Only the window and user whose name row drew them.
       assert!(!name_drawn(7, user));
@@ -378,5 +549,27 @@ mod tests {
       assert!(name_drawn(7, user));
       assert!(!name_drawn(8, user));
       assert!(!name_drawn(7, user + 1));
+   }
+
+   #[test]
+   fn takes_102170_badge_host_and_username_ids() {
+      assert!(is_badges_host(
+         b"discord_desktop_profile_view::nav::profile::pronouns::Hosted<discord_desktop_profile::features_ui::profile_badges::RowMsg>"
+      ));
+      assert!(is_badges_host(BADGES_ID));
+      assert!(is_badges_host(BADGE_ROW_TARGET_ID));
+      for other in [
+         &b"discord_desktop_profile_view::nav::profile::pronouns::Hosted<()>"[..],
+         b"discord_desktop_profile_view::nav::profile::pronouns::Hosted<discord_desktop_profile_view::roles::RolesMsg>",
+         b"profile_badges::RowMsg>",
+         b"el",
+      ] {
+         assert!(!is_badges_host(other), "{}", String::from_utf8_lossy(other));
+      }
+      assert_eq!(username_user(b"profile-open-username-730033167414853724"), Some(730_033_167_414_853_724));
+      assert_eq!(username_user(b"profile-open-username-"), None);
+      assert_eq!(username_user(b"profile-open-username-12x"), None);
+      assert_eq!(username_user(b"profile-open-username-99999999999999999999"), None);
+      assert_eq!(username_user(b"profile-open-name"), None);
    }
 }

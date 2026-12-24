@@ -13,7 +13,7 @@ use crate::{
 
 /// Non-color control variables that must never be passed as Mana color tokens.
 pub(crate) fn is_control_var(name: &str) -> bool {
-   name == "--radius-scale"
+   name == "--radius-scale" || crate::surfaces::CONTROL_VARS.contains(&name)
 }
 
 /// High-level shorthand aliases that expand to semantic families rather than

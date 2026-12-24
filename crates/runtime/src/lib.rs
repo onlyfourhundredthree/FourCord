@@ -73,6 +73,7 @@ pub mod plugin_badges;
 mod plugin_platform;
 pub mod presence;
 pub mod remote;
+mod seen;
 pub mod store;
 pub mod traffic;
 pub mod update;

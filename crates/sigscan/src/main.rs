@@ -651,6 +651,16 @@ fn check(
                   .and_then(|l| locate::image::img_builders(ix, &l.div))
                   .map(|img| format!("{img:x?}"))
             });
+            checks.report("img object fit", || {
+               layouts
+                  .as_ref()
+                  .map_err(|_| "needs the layouts".to_owned())
+                  .and_then(|l| {
+                     let img = locate::image::img_builders(ix, &l.div)?;
+                     locate::image::img_object_fit(ix, &img, &l.div)
+                  })
+                  .map(|fit| format!("Img +{fit:#x}"))
+            });
             checks.report("icon names", || {
                locate::menu::icon_names(image).map(|names| format!("{} names", names.len()))
             });
@@ -833,6 +843,16 @@ fn check(
                   .map_err(|_| "needs gpui layouts".to_owned())
                   .and_then(|l| locate::image::img_builders(ix, &l.div))
                   .map(|img| format!("{img:x?}"))
+            });
+            checks.report("img object fit", || {
+               layouts
+                  .as_ref()
+                  .map_err(|_| "needs gpui layouts".to_owned())
+                  .and_then(|l| {
+                     let img = locate::image::img_builders(ix, &l.div)?;
+                     locate::image::img_object_fit(ix, &img, &l.div)
+                  })
+                  .map(|fit| format!("Img +{fit:#x}"))
             });
             checks.report("mouse down", || {
                layouts

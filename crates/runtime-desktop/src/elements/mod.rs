@@ -281,11 +281,24 @@ pub fn light(lit: Option<Vec<String>>) -> Recorded {
    LIGHTING.store(lit.is_some(), Ordering::Release);
    *LIT.lock().unwrap_or_else(PoisonError::into_inner) = lit;
    LIT_CHANGED.store(true, Ordering::Release);
-   // The flush runs in the Workspace's overlays render, which an idle Discord
-   // only re-runs when the Workspace is notified.
-   crate::mana_theme::request_apply();
-   crate::modal::refresh_overlays();
+   flush_soon();
+   crate::modal::overlays_changed();
    recorded()
+}
+
+/// Asks for the theme flush (element rules, the debug shell's hooks) and runs
+/// it on Discord's UI thread right away instead of waiting for the next
+/// Workspace overlays render, which an idle Discord re-runs only once the
+/// Workspace is notified (live 102170: an armed pick saw no flush at all).
+pub(crate) fn flush_soon() {
+   crate::mana_theme::request_apply();
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   let _ = crate::redraw::with_app(Box::new(|app| {
+      // SAFETY: `with_app` runs this on GPUI's UI thread with the live
+      // `&mut App`, inside an update as a listener runs, where the flush may
+      // set the theme global as it does from a render.
+      unsafe { crate::mana_theme::flush_pending(app) };
+   }));
 }
 
 /// What the recording has seen so far.

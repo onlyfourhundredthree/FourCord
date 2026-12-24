@@ -17,6 +17,13 @@ use crate::{
    elements::Elements,
    manifest::ThemeManifest,
    params::Picked,
+   surfaces::{
+      BORDER_FAMILY,
+      Opacity,
+      SURFACE_FAMILIES,
+      Wallpaper,
+      fade,
+   },
 };
 
 /// Platform-agnostic theme specification before resolving against Discord's
@@ -45,13 +52,63 @@ pub struct ResolvedPalette {
    pub mode:         ThemeMode,
    pub tokens:       BTreeMap<String, Color>,
    pub radius_scale: Option<f32>,
+   /// Its `--surface-opacity*` and `--border-opacity`, which
+   /// [`ResolvedPalette::faded`] lays on its colors or Discord's.
+   pub opacity:      Opacity,
 }
 
 impl ResolvedPalette {
    #[must_use]
    #[allow(clippy::missing_const_for_fn)] // BTreeMap::is_empty is not const on stable
    pub fn is_active(&self) -> bool {
-      !self.tokens.is_empty() || self.radius_scale.is_some()
+      !self.tokens.is_empty() || self.radius_scale.is_some() || self.opacity.is_set()
+   }
+
+   /// This palette with its opacities laid on each surface family's and the
+   /// borders' tokens: its own color where it gives one, else `base`'s
+   /// (Discord's current table), so a theme setting only an opacity keeps
+   /// Discord's colors and changes how much they let through.
+   #[must_use]
+   pub fn faded(&self, mut base: impl FnMut(&str) -> Option<Color>) -> Self {
+      let mut out = self.clone();
+      let families = SURFACE_FAMILIES
+         .iter()
+         .zip(self.opacity.surfaces)
+         .chain(std::iter::once((&BORDER_FAMILY, self.opacity.border)));
+      for (names, by) in families {
+         let Some(by) = by else {
+            continue;
+         };
+         for &name in *names {
+            if let Some(color) = self.tokens.get(name).copied().or_else(|| base(name)) {
+               out.tokens.insert(name.to_owned(), fade(color, by));
+            }
+         }
+      }
+      out
+   }
+
+   /// The opaque colors of the surface families it makes opaque on purpose
+   /// (an opacity of 1), after [`ResolvedPalette::faded`]: frames painted
+   /// with these are its own surfaces, which a background picture's frame
+   /// clearing leaves alone.
+   #[must_use]
+   pub fn kept_surfaces(&self) -> Vec<Color> {
+      let mut kept = Vec::new();
+      for (names, by) in SURFACE_FAMILIES.iter().zip(self.opacity.surfaces) {
+         if by.is_none_or(|by| by < 1.0) {
+            continue;
+         }
+         for &name in *names {
+            if let Some(&color) = self.tokens.get(name)
+               && color.a == u8::MAX
+               && !kept.contains(&color)
+            {
+               kept.push(color);
+            }
+         }
+      }
+      kept
    }
 
    /// This palette with every translucent token laid over an opaque
@@ -84,6 +141,7 @@ impl ResolvedPalette {
          mode: self.mode,
          tokens,
          radius_scale: self.radius_scale,
+         opacity: self.opacity,
       }
    }
 }
@@ -236,6 +294,7 @@ impl ThemeSpec {
          mode,
          tokens,
          radius_scale,
+         opacity: Opacity::read(&resolved_vars),
       }
    }
 
@@ -245,9 +304,17 @@ impl ThemeSpec {
    /// through. `None` without one, or for a path that leaves the folder.
    #[must_use]
    pub fn background_image(&self, mode: ThemeMode) -> Option<String> {
+      self.wallpaper(mode).map(|wallpaper| wallpaper.image)
+   }
+
+   /// Its [`ThemeSpec::background_image`] with the `--background-dim`,
+   /// `-fit`, `-position` and `-blur` it is drawn with in `mode`.
+   #[must_use]
+   pub fn wallpaper(&self, mode: ThemeMode) -> Option<Wallpaper> {
       let mode = self.meta.mode.unwrap_or(mode);
       let vars = resolve_all_vars(&self.vars(mode));
-      background_file(vars.get("--background-image")?)
+      let image = background_file(vars.get("--background-image")?)?;
+      Some(Wallpaper::read(image, &vars))
    }
 
    /// Its variables in `mode`, `:root`'s, that mode's and its `@param`s', as
@@ -385,6 +452,92 @@ mod tests {
          manifest.resolve(ThemeMode::Dark).tokens["text-default"],
          Color::rgb(0, 0, 0xFF)
       );
+   }
+
+   /// Opacity alone keeps Discord's colors (a fake base palette here) and
+   /// changes only their alpha; a theme's own `--bg-N` is faded instead.
+   #[test]
+   fn surface_opacity_fades_discords_colors_or_the_themes_own() {
+      let base: std::collections::BTreeMap<&str, Color> = [
+         ("background-base-lowest", Color::rgb(10, 10, 10)),
+         ("background-base-low", Color::rgb(30, 30, 30)),
+         ("background-surface-high", Color::rgb(40, 40, 40)),
+         ("border-subtle", Color::rgba(50, 50, 50, 0x80)),
+         ("text-default", Color::rgb(0xEE, 0xEE, 0xEE)),
+      ]
+      .into();
+      let lookup = |name: &str| base.get(name).copied();
+      let only = ThemeSpec::parse_css(
+         ":root { --surface-opacity: 0.5; --surface-opacity-3: 0.2; --border-opacity: 0.5; }",
+      )
+      .resolve(ThemeMode::Dark);
+      assert!(only.is_active());
+      let faded = only.faded(lookup);
+      assert_eq!(faded.tokens["background-base-lowest"], Color::rgba(10, 10, 10, 128));
+      assert_eq!(faded.tokens["background-base-low"], Color::rgba(30, 30, 30, 51));
+      assert_eq!(faded.tokens["background-surface-high"], Color::rgba(40, 40, 40, 128));
+      assert_eq!(faded.tokens["border-subtle"], Color::rgba(50, 50, 50, 0x40));
+      // Not in a family, and not in Discord's table: left alone.
+      assert!(!faded.tokens.contains_key("text-default"));
+      assert!(!faded.tokens.contains_key("background-tertiary"));
+
+      let own = ThemeSpec::parse_css(":root { --bg-3: #204060; --surface-opacity-3: 0.5; }")
+         .resolve(ThemeMode::Dark)
+         .faded(lookup);
+      assert_eq!(own.tokens["background-base-low"], Color::rgba(0x20, 0x40, 0x60, 128));
+      // Families without an opacity keep the theme's colors as they are.
+      assert_eq!(own.tokens["background-surface-high"].a, u8::MAX);
+
+      let none = ThemeSpec::parse_css(":root { --bg-1: #101010; }").resolve(ThemeMode::Dark);
+      assert_eq!(none.faded(lookup), none);
+   }
+
+   #[test]
+   fn kept_surfaces_are_the_ones_made_opaque_on_purpose() {
+      let base = |name: &str| (name == "background-base-lowest").then_some(Color::rgb(1, 2, 3));
+      let kept = ThemeSpec::parse_css(":root { --surface-opacity-1: 1; --surface-opacity-3: 0.5; }")
+         .resolve(ThemeMode::Dark)
+         .faded(base)
+         .kept_surfaces();
+      assert_eq!(kept, vec![Color::rgb(1, 2, 3)]);
+      let none = ThemeSpec::parse_css(":root { --bg-1: #101010; }").resolve(ThemeMode::Dark);
+      assert_eq!(none.faded(base).kept_surfaces(), Vec::new());
+   }
+
+   /// Number `@param`s reach the non-color variables and `--radius-scale`.
+   #[test]
+   fn number_params_drive_the_control_variables() {
+      let spec = ThemeSpec::parse_css(
+         "/*\n * @name P\n * @param chat number 0.4 0..1 Chat\n * @param round number 1.5 0..2.5 \
+          Round\n * @param dim number 30 0..100 Dim\n * @param blur number 6 0..40 Blur\n * @param \
+          fit select contain|cover Fit\n */\n:root { --surface-opacity-3: var(--param-chat); \
+          --radius-scale: var(--param-round); --background-image: url(\"p.png\"); \
+          --background-dim: var(--param-dim)%; --background-blur: var(--param-blur); \
+          --background-fit: var(--param-fit); --border-opacity: var(--param-chat); }",
+      );
+      let dark = spec.resolve(ThemeMode::Dark);
+      assert_eq!(dark.opacity.surfaces, [None, None, Some(0.4), None]);
+      assert_eq!(dark.opacity.border, Some(0.4));
+      assert_eq!(dark.radius_scale, Some(1.5));
+      let wallpaper = spec.wallpaper(ThemeMode::Dark).unwrap();
+      assert_eq!(wallpaper.image, "p.png");
+      assert!((wallpaper.dim - 0.3).abs() < 1e-6, "{}", wallpaper.dim);
+      assert_eq!(wallpaper.blur, 6.0);
+      assert_eq!(wallpaper.fit, crate::surfaces::Fit::Contain);
+      let picked = spec.with_picked(Picked::from([
+         ("chat".to_owned(), serde_json::json!(0.75)),
+         ("round".to_owned(), serde_json::json!(0.5)),
+         ("fit".to_owned(), serde_json::json!("cover")),
+      ]));
+      let dark = picked.resolve(ThemeMode::Dark);
+      assert_eq!(dark.opacity.surfaces[2], Some(0.75));
+      assert_eq!(dark.radius_scale, Some(0.5));
+      assert_eq!(
+         picked.wallpaper(ThemeMode::Dark).unwrap().fit,
+         crate::surfaces::Fit::Cover
+      );
+      // The control variables never land as Mana tokens.
+      assert!(dark.tokens.keys().all(|name| !name.starts_with("surface-opacity")));
    }
 
    #[test]

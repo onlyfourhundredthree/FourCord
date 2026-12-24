@@ -62,6 +62,18 @@ pub fn get_with(url: &str, headers: Vec<(String, String)>) -> Result<Vec<u8>, Fe
    Ok(response.body)
 }
 
+/// The answer to a `POST` of the JSON `body` to `url`, whatever its status.
+/// Redirects are not followed, so the body only goes where it was sent.
+pub fn post_json(url: &str, body: Vec<u8>) -> Result<Response, FetchError> {
+   send(&Request {
+      url:              url.to_owned(),
+      method:           "POST".to_owned(),
+      headers:          vec![("Content-Type".to_owned(), "application/json".to_owned())],
+      body:             Some(body),
+      follow_redirects: false,
+   })
+}
+
 /// Sends `request` through the platform's native HTTP stack.
 pub fn send(request: &Request) -> Result<Response, FetchError> {
    let platform = crate::platform().ok_or_else(|| {

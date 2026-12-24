@@ -952,31 +952,108 @@ unsafe extern "C" fn build_body_detour(
    unsafe { above_body(msg, body) }
 }
 
+/// What the body builder did with the `above` lines of the row rendering.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BodyAbove {
+   /// Drew them before its content, or they were only blanks.
+   Drew,
+   /// None were cached yet: they go there on the next render.
+   Pending,
+   /// The column builders handed back no node.
+   Failed,
+   /// It built only another message's body (a reply's) during this row.
+   Other(u64),
+}
+
 std::thread_local! {
    /// What the body builder did with the row rendering on this thread's
-   /// `above` lines: `(message, drew any)`. `None` where it did not build
-   /// that row's body, so the row wrapper draws them.
-   static BODY_ABOVE: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) };
+   /// `above` lines: `(message, what)`. `None` where it built no body.
+   static BODY_ABOVE: std::cell::Cell<Option<(u64, BodyAbove)>> =
+      const { std::cell::Cell::new(None) };
+   /// Where each message's `above` lines go, once settled ([`placement`]).
+   static PLACEMENT: std::cell::RefCell<std::collections::HashMap<u64, Placement>> =
+      std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Messages whose body has taken their `above` lines at least once, so their
-/// placement stays put on renders whose body does not.
-static TOOK_ABOVE: LazyLock<RwLock<BoundedCache<()>>> =
-   LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_TOOK_ABOVE)));
-/// A few screens of chat in many channels.
-const MAX_TOOK_ABOVE: usize = 4096;
-
-fn body_took_above(message_id: u64) -> bool {
-   TOOK_ABOVE
-      .read()
-      .is_ok_and(|seen| seen.contains_key(message_id))
+/// Where a message's `above` lines go where bodies take them
+/// ([`BODY_COLUMN`]). Settled once per message, so its lines never go in the
+/// body one frame and the row the next, which flipped them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Placement {
+   /// In its body, before its content: it built one of its own.
+   Body,
+   /// At the top of its row, before its content: it built no body of its own
+   /// (a system message, attachments or a sticker only) for [`NO_BODY_RENDERS`]
+   /// renders in a row.
+   Row,
+   /// Renders in a row it built no body of its own; nothing drawn yet.
+   Unsettled(u8),
 }
 
-fn note_body_took_above(message_id: u64) {
-   if !body_took_above(message_id)
-      && let Ok(mut seen) = TOOK_ABOVE.write()
-   {
-      seen.insert(message_id, ());
+/// Renders in a row a message builds no body of its own before its `above`
+/// lines go at the top of its row: a body built late (the first render of a
+/// row loading) takes them instead.
+const NO_BODY_RENDERS: u8 = 4;
+
+/// Messages [`PLACEMENT`] holds before it starts over: a row settles again
+/// within [`NO_BODY_RENDERS`] renders.
+const MOST_PLACED: usize = 4096;
+
+/// Where `message_id`'s `above` lines go, its body having done `body` with
+/// them on this render. A message whose body built them once keeps them
+/// there; one that built none [`NO_BODY_RENDERS`] renders in a row keeps them
+/// at the top of its row.
+fn placement(message_id: u64, body: Option<BodyAbove>) -> Placement {
+   PLACEMENT
+      .try_with(|map| {
+         let Ok(mut map) = map.try_borrow_mut() else {
+            return Placement::Unsettled(0);
+         };
+         if map.len() >= MOST_PLACED && !map.contains_key(&message_id) {
+            map.clear();
+         }
+         let held = map.get(&message_id).copied();
+         let next = match (held, body) {
+            (Some(settled @ (Placement::Body | Placement::Row)), _) => settled,
+            (_, Some(BodyAbove::Drew | BodyAbove::Pending | BodyAbove::Failed)) => Placement::Body,
+            (Some(Placement::Unsettled(renders)), None | Some(BodyAbove::Other(_))) => {
+               let renders = renders.saturating_add(1);
+               if renders >= NO_BODY_RENDERS { Placement::Row } else { Placement::Unsettled(renders) }
+            },
+            (None, None | Some(BodyAbove::Other(_))) => Placement::Unsettled(1),
+         };
+         map.insert(message_id, next);
+         next
+      })
+      .unwrap_or(Placement::Unsettled(0))
+}
+
+/// Whether `message_id`'s `above` lines settled at the top of its row, so a
+/// body built for it after all leaves them out rather than drawing them twice.
+fn placed_in_row(message_id: u64) -> bool {
+   PLACEMENT
+      .try_with(|map| {
+         map.try_borrow()
+            .is_ok_and(|map| map.get(&message_id) == Some(&Placement::Row))
+      })
+      .unwrap_or(false)
+}
+
+/// Logs once per kind why a row's body did not draw its `above` lines, which
+/// then do not show: they never go under its content, where they would flip.
+fn note_above_missed(message_id: u64, body: Option<BodyAbove>) {
+   static LOGGED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+   let (kind, reason) = match body {
+      None => (0, "no message body built during the row render".to_owned()),
+      Some(BodyAbove::Failed) => (1, "the body column builders returned no node".to_owned()),
+      Some(BodyAbove::Other(other)) => (2, format!("only message {other}'s body was built")),
+      Some(BodyAbove::Drew | BodyAbove::Pending) => return,
+   };
+   if !LOGGED[kind].swap(true, Ordering::Relaxed) {
+      log::info!(
+         "desktop accessories: message {message_id}'s above lines not drawn ({reason}); \
+          they are never drawn under its content"
+      );
    }
 }
 
@@ -1053,25 +1130,51 @@ unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
    // SAFETY: `msg` is Discord's live `&MessageViewData` and `msg_off` was
    // decoded from `build_message_body`'s own `message_id` read.
    let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
-   if message_id == 0 || message_id != current_rendering_message_id() {
+   let rendering = current_rendering_message_id();
+   if message_id == 0 || message_id != rendering {
+      // A reply's body, say; the row's own body overwrites this.
+      if rendering != 0 {
+         BODY_ABOVE.with(|slot| {
+            if slot.get().is_none() {
+               slot.set(Some((rendering, BodyAbove::Other(message_id))));
+            }
+         });
+      }
       return body;
    }
+   let set = |what| BODY_ABOVE.with(|slot| slot.set(Some((message_id, what))));
    let Ok(lines) = std::panic::catch_unwind(|| above_lines(message_id)) else {
+      set(BodyAbove::Failed);
       return body;
    };
    let lines = match lines {
       Some(lines) if !lines.is_empty() => lines,
       // Lines of only blanks count as drawn, as nothing.
-      other => {
-         BODY_ABOVE.with(|slot| slot.set(Some((message_id, other.is_some()))));
+      Some(_) => {
+         set(BodyAbove::Drew);
+         return body;
+      },
+      None => {
+         set(BodyAbove::Pending);
          return body;
       },
    };
+   if placed_in_row(message_id) {
+      // Its row draws them: a body it built after settling there (an edit
+      // that gave it text) never draws them a second time.
+      return body;
+   }
    // SAFETY: forwarded from the caller; `column` was located on this build.
-   unsafe { crate::headers::column_above(body, &lines, column) }.map_or(body, |node| {
-      BODY_ABOVE.with(|slot| slot.set(Some((message_id, true))));
-      node
-   })
+   unsafe { crate::headers::column_above(body, &lines, column) }.map_or_else(
+      || {
+         set(BodyAbove::Failed);
+         body
+      },
+      |node| {
+         set(BodyAbove::Drew);
+         node
+      },
+   )
 }
 
 /// Runs `build` with the body text colors plugins asked for the message
@@ -1180,7 +1283,7 @@ unsafe extern "C" fn render_row_detour(
    let body = BODY_ABOVE
       .with(|slot| slot.replace(prev_body))
       .filter(|&(id, _)| id == message_id)
-      .map(|(_, drew)| drew);
+      .map(|(_, what)| what);
 
    if !sret.is_null() {
       decorate(sret, message_id, render, body);
@@ -1189,9 +1292,14 @@ unsafe extern "C" fn render_row_detour(
 }
 
 /// Wraps the row `sret` rendered for `message_id` with the accessories
-/// plugins returned for it. `body` is whether its body drew the `above`
-/// lines it had cached ([`above_body`]), `None` where it took none.
-fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext, body: Option<bool>) {
+/// plugins returned for it. `body` is what its body did with the `above`
+/// lines ([`above_body`]), `None` where none was built.
+fn decorate(
+   sret: *mut RawAnyElement,
+   message_id: u64,
+   render: RenderContext,
+   body: Option<BodyAbove>,
+) {
    if message_id == 0 || !WRAPS_ROWS.load(Ordering::Acquire) {
       return;
    }
@@ -1215,23 +1323,39 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext, bo
       .into_iter()
       .filter(|item| !item.text.is_empty())
       .partition(is_above);
-   // The body drew its lines before its content; ones it had not seen yet
-   // arrived during this render and go there on the next.
-   let above = match body {
-      Some(drew) => {
-         note_body_took_above(message_id);
-         if !drew && !above.is_empty() {
+   // Where bodies take them, `above` lines go in the body of a message that
+   // builds one, before the content: drawing them anywhere else on a frame
+   // the body missed is what flipped them under it and back. Ones the body
+   // had not seen yet arrived during this render and go there on the next.
+   // A message that builds no body of its own keeps them at the top of its
+   // row once that settled ([`placement`]), never under its content. Without
+   // the column setters the row draws them.
+   let mut at_top = false;
+   let above = if BODY_COLUMN.get().is_some() && !above.is_empty() {
+      match placement(message_id, body) {
+         Placement::Row => {
+            at_top = true;
+            above
+         },
+         Placement::Body => {
+            if body == Some(BodyAbove::Pending) {
+               render.redraw_tint();
+            } else {
+               note_above_missed(message_id, body);
+            }
+            Vec::new()
+         },
+         Placement::Unsettled(_) => {
+            // Rendered again until it settles, so the lines do not wait for
+            // an unrelated frame.
             render.redraw_tint();
-         }
-         Vec::new()
-      },
-      // A message whose body took its lines before keeps them there: a render
-      // whose body did not (a cached body) leaves them out rather than flip
-      // them under its content for a frame. No redraw: a body Discord did not
-      // rebuild would ask forever. Messages whose body never takes them
-      // (system messages, attachment-only rows) always draw them under it.
-      None if body_took_above(message_id) => Vec::new(),
-      None => above,
+            Vec::new()
+         },
+      }
+   } else if BODY_COLUMN.get().is_some() {
+      Vec::new()
+   } else {
+      above
    };
    let line = |item: RenderedAccessory| {
       gpui::Line {
@@ -1244,8 +1368,9 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext, bo
    let mut lines = lines.into_iter().map(line).collect::<Vec<_>>();
    // Lines above a row that starts a group would sit over its author's name,
    // where they read as the previous message's. Such a row draws them first
-   // under its content instead.
-   if !above.is_empty() && crate::headers::has_header(message_id) {
+   // under its content instead, but for one without a body of its own: those
+   // stay above its content wherever it is drawn.
+   if !at_top && !above.is_empty() && crate::headers::has_header(message_id) {
       above.append(&mut lines);
       lines = std::mem::take(&mut above);
    }
@@ -1458,6 +1583,27 @@ mod tests {
       assert_eq!(BodyColor::Mix(0xFF00_FF00).over(0x1020_3080), 0x00FF_0080);
       // A tint ignores the theme's color.
       assert_eq!(BodyColor::Tint(0xFF00_FF00).over(theme), 0x00FF_00FF);
+   }
+
+   #[test]
+   fn above_lines_settle_once_per_message() {
+      // A row without a body of its own settles at its top after a few
+      // renders, and stays there when a body shows up after all.
+      let row = 0xA0_0001;
+      for _ in 1..NO_BODY_RENDERS {
+         assert!(matches!(placement(row, None), Placement::Unsettled(_)));
+      }
+      assert_eq!(placement(row, Some(BodyAbove::Other(7))), Placement::Row);
+      assert!(placed_in_row(row));
+      assert_eq!(placement(row, Some(BodyAbove::Drew)), Placement::Row);
+      // A row whose body took them keeps them there, even on a render that
+      // built no body.
+      let body = 0xA0_0002;
+      assert_eq!(placement(body, Some(BodyAbove::Pending)), Placement::Body);
+      for _ in 0..NO_BODY_RENDERS {
+         assert_eq!(placement(body, None), Placement::Body);
+      }
+      assert!(!placed_in_row(body));
    }
 }
 

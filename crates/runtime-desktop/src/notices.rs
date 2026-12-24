@@ -279,11 +279,11 @@ fn follow_up(id: u64) {
    }
 }
 
-/// Redraws Discord for a banner or bar that came, went or ticked. The
-/// targeted notify falls back to a forced redraw when no `Overlays` view it
-/// reached was drawn lately (Settings' lingers after it closes).
+/// Redraws Discord for a banner or bar that came or went: the targeted
+/// notify and one coalesced full-window invalidation
+/// ([`crate::modal::overlays_changed`]), which live 102170 needed.
 pub fn redraw() {
-   crate::modal::refresh_overlays();
+   crate::modal::overlays_changed();
 }
 
 /// Drops banners as they run out and redraws Discord, which nothing else does
@@ -305,10 +305,16 @@ fn expire(native_animation: bool) {
       } else {
          animate_at = None;
       }
-      if shown.len() != before || animate_at.is_some_and(|at| at <= now) {
+      let gone = shown.len() != before;
+      if gone || animate_at.is_some_and(|at| at <= now) {
          animate_at = None;
          drop(shown);
-         redraw();
+         if gone {
+            redraw();
+         } else {
+            // An animation tick: never a full-window invalidation per tick.
+            crate::modal::refresh_overlays();
+         }
          continue;
       }
       let next = shown

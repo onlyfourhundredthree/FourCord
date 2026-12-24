@@ -33,6 +33,10 @@ use std::{
 
 const WM_NULL: u32 = 0x0000;
 const WM_ACTIVATE: u32 = 0x0006;
+const WM_SIZE: u32 = 0x0005;
+const WM_SHOWWINDOW: u32 = 0x0018;
+const SIZE_RESTORED: usize = 0;
+const SIZE_MAXIMIZED: usize = 2;
 const WM_TIMER: u32 = 0x0113;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_QUERYENDSESSION: u32 = 0x0011;
@@ -94,6 +98,25 @@ static ON_SHUTDOWN: OnceLock<fn()> = OnceLock::new();
 /// Registers what to run on the window's close, destroy and session end.
 pub fn set_on_shutdown(f: fn()) {
    let _ = ON_SHUTDOWN.set(f);
+}
+
+/// Called when the main window is shown, restored or activated.
+static ON_SHOWN: OnceLock<fn()> = OnceLock::new();
+
+/// Registers what to run when the main window is shown again.
+pub fn set_on_shown(f: fn()) {
+   let _ = ON_SHOWN.set(f);
+}
+
+/// Whether the main window is visible and not minimized, once found.
+pub fn main_window_shown() -> Option<bool> {
+   let hwnd = MAIN_HWND.load(Ordering::Acquire);
+   if hwnd.is_null() {
+      return None;
+   }
+   // SAFETY: plain queries on a window handle, valid from any thread; a stale
+   // handle only makes them answer false.
+   Some(unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 })
 }
 
 /// Runs the shutdown callback; a panic must not unwind into the window procedure.
@@ -247,6 +270,17 @@ unsafe extern "system" fn taskbar_subclass(
    _data: usize,
 ) -> isize {
    let on = TASKBAR_FIX_WANTED.load(Ordering::Acquire);
+   // Shown, activated while not minimized, or restored/maximized: whoever
+   // waits for the window to show again (a deferred overlays redraw) hears.
+   let shown = match msg {
+      WM_SHOWWINDOW => wparam != 0,
+      WM_ACTIVATE => wparam & 0xFFFF != WA_INACTIVE && wparam >> 16 & 0xFFFF == 0,
+      WM_SIZE => matches!(wparam, SIZE_RESTORED | SIZE_MAXIMIZED),
+      _ => false,
+   };
+   if shown && let Some(f) = ON_SHOWN.get() {
+      let _ = std::panic::catch_unwind(f);
+   }
    match msg {
       // The high word of `wparam` is non-zero when the window is minimized.
       WM_ACTIVATE if on && wparam & 0xFFFF != WA_INACTIVE && wparam >> 16 & 0xFFFF != 0 => {

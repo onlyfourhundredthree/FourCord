@@ -517,6 +517,336 @@ pub fn force_frame() {
    crate::accessories::invalidate_discord_windows();
 }
 
+/// The least gap between two full-window invalidations [`overlays_changed`]
+/// asks for.
+const FULL_GAP: Duration = Duration::from_millis(100);
+/// How long a window shown again gets before a deferred invalidation, so it
+/// is visible (and drawable) when the forced update lands.
+const SHOWN_SETTLE: Duration = Duration::from_millis(50);
+
+/// When [`overlays_changed`] forces a full-window frame: at most once per
+/// [`FULL_GAP`], and while Discord's main window is minimized or hidden only
+/// once it is shown again.
+#[derive(Debug, Default)]
+struct FullGate {
+   last:     Option<Instant>,
+   deferred: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FullStep {
+   Now,
+   /// Coalesced into the invalidation due after this.
+   After(Duration),
+   /// The window is not showing: one invalidation is owed once it is.
+   Defer,
+}
+
+impl FullGate {
+   /// An overlay change at `now`, with the main window `shown` or not.
+   fn request(&mut self, now: Instant, shown: bool) -> FullStep {
+      if !shown {
+         self.deferred = true;
+         return FullStep::Defer;
+      }
+      match self.last.map(|last| now.saturating_duration_since(last)) {
+         Some(since) if since < FULL_GAP => FullStep::After(FULL_GAP - since),
+         _ => FullStep::Now,
+      }
+   }
+
+   fn fired(&mut self, now: Instant) {
+      self.last = Some(now);
+      self.deferred = false;
+   }
+
+   /// The main window was shown: whether an invalidation is owed. Takes it.
+   const fn shown(&mut self) -> bool {
+      mem::replace(&mut self.deferred, false)
+   }
+}
+
+enum FullMsg {
+   Changed,
+   Shown,
+}
+
+/// Mirrors [`FullGate::deferred`] for [`main_window_shown`], which runs in
+/// Discord's window procedure on every show, activation and resize.
+static FULL_DEFERRED: AtomicBool = AtomicBool::new(false);
+/// Set where [`nudge_check`]'s worker found the main window hidden: the
+/// proof check of that change is owed to its show, which
+/// [`main_window_shown`] hands the [`overlays_changed`] worker.
+static NUDGE_OWED: AtomicBool = AtomicBool::new(false);
+static FULL: OnceLock<Option<mpsc::Sender<FullMsg>>> = OnceLock::new();
+
+/// How many times in a row an owed step looks at the window again after
+/// noting the debt, should it keep showing and hiding under it.
+const OWED_RECHECKS: u32 = 3;
+
+/// Whether Discord's main window is showing (not minimized or hidden), true
+/// when that can't be told.
+fn main_shown() -> bool {
+   phoenix_ui_desktop::main_window_shown().unwrap_or(true)
+}
+
+/// From Discord's window procedure: the main window was shown, restored or
+/// activated. Only two flag reads unless an invalidation or a check is owed.
+/// `SeqCst`, as the workers' stores of the flags before they look at the
+/// window again: a show either finds a flag set or is seen by that look.
+fn main_window_shown() {
+   if (FULL_DEFERRED.load(Ordering::SeqCst) || NUDGE_OWED.load(Ordering::SeqCst))
+      && let Some(Some(tx)) = FULL.get()
+   {
+      let _ = tx.send(FullMsg::Shown);
+   }
+}
+
+/// Overlay content changed (a notice came or went, a view or page opened,
+/// changed or closed, a modal opened, the pick highlight moved): the
+/// targeted notify of the Workspace, and one coalesced full-window
+/// invalidation on top, deferred while the main window is minimized or
+/// hidden. Never from a timer or an idle watch, which stutters.
+pub fn overlays_changed() {
+   static FIRED: Diag = Diag::new();
+   crate::modal::refresh_overlays();
+   let worker = FULL.get_or_init(|| {
+      phoenix_ui_desktop::set_on_shown(main_window_shown);
+      let (tx, rx) = mpsc::channel::<FullMsg>();
+      std::thread::Builder::new()
+         .name("fourcord-overlays-full".to_owned())
+         .spawn(move || {
+            let mut gate = FullGate::default();
+            while let Ok(msg) = rx.recv() {
+               let mut retarget = false;
+               if matches!(msg, FullMsg::Shown) {
+                  let check = NUDGE_OWED.swap(false, Ordering::SeqCst);
+                  if !gate.shown() {
+                     if check {
+                        // Only the proof check is owed: no full invalidate.
+                        std::thread::sleep(SHOWN_SETTLE);
+                        nudge_check();
+                     }
+                     continue;
+                  }
+                  FULL_DEFERRED.store(false, Ordering::SeqCst);
+                  std::thread::sleep(SHOWN_SETTLE);
+                  retarget = true;
+               }
+               let mut rechecks = 0;
+               loop {
+                  match gate.request(Instant::now(), main_shown()) {
+                     FullStep::Now => break,
+                     FullStep::After(wait) => std::thread::sleep(wait),
+                     FullStep::Defer => {
+                        FULL_DEFERRED.store(true, Ordering::SeqCst);
+                        // A show between `main_shown` above and that store
+                        // found the flag clear and sent nothing: look again,
+                        // and take the debt back where it shows now. Only
+                        // this worker clears the flag, so it is still set.
+                        if rechecks < OWED_RECHECKS && main_shown() {
+                           rechecks += 1;
+                           FULL_DEFERRED.store(false, Ordering::SeqCst);
+                           let _ = gate.shown();
+                           std::thread::sleep(SHOWN_SETTLE);
+                           retarget = true;
+                           continue;
+                        }
+                        FIRED.log(format_args!(
+                           "redraw: overlays changed while Discord's window is hidden or \
+                            minimized; full-window invalidate deferred until it is shown"
+                        ));
+                        break;
+                     },
+                  }
+               }
+               if FULL_DEFERRED.load(Ordering::Acquire) {
+                  continue;
+               }
+               // Requests that came in while waiting share this one.
+               while rx.try_recv().is_ok() {}
+               gate.fired(Instant::now());
+               FIRED.log(format_args!(
+                  "redraw: overlays changed, full-window invalidate{}",
+                  if retarget { " (deferred, window shown again)" } else { "" }
+               ));
+               if retarget {
+                  // A notify sent while hidden may have reached no frame.
+                  crate::modal::refresh_overlays();
+               }
+               force_frame();
+               if retarget {
+                  // The change owed since the window was hidden gets its
+                  // proof check now that it can draw.
+                  nudge_check();
+               }
+            }
+         })
+         .ok()
+         .map(|_| tx)
+   });
+   if worker.as_ref().is_none_or(|tx| tx.send(FullMsg::Changed).is_err()) {
+      force_frame();
+   }
+   nudge_check();
+}
+
+/// How long an overlay change waits for a Workspace overlays frame before
+/// the theme nudge, and the nudge for its own frame before that is logged.
+const NUDGE_AFTER: Duration = Duration::from_millis(150);
+/// The least gap between two theme nudges.
+const NUDGE_GAP: Duration = Duration::from_millis(250);
+
+/// Workspace `render_overlays` runs on the main window so far: the proof an
+/// overlays frame was drawn.
+static OVERLAYS_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// From the main window's Workspace `render_overlays`: an overlays frame is
+/// being drawn. One atomic add per frame.
+pub fn overlays_drawn() {
+   OVERLAYS_FRAMES.fetch_add(1, Ordering::AcqRel);
+}
+
+/// What the check [`NUDGE_AFTER`] after an overlay change does.
+#[derive(Debug, PartialEq, Eq)]
+enum NudgeStep {
+   /// An overlays frame was drawn since the change.
+   Drawn,
+   /// The main window is not showing; [`NUDGE_OWED`] owes the check its show.
+   Hidden,
+   /// A nudge ran within [`NUDGE_GAP`]: its repaint covers this change too.
+   Coalesced,
+   Nudge,
+}
+
+/// Whether an undrawn overlay change gets the theme nudge: only when no
+/// overlays frame came, the window shows, and none ran within [`NUDGE_GAP`].
+#[derive(Debug, Default)]
+struct NudgeGate {
+   last: Option<Instant>,
+}
+
+impl NudgeGate {
+   /// The check of one change at `now`: `drawn` when an overlays frame came
+   /// since it, `shown` when Discord's main window is showing.
+   fn decide(&mut self, now: Instant, drawn: bool, shown: bool) -> NudgeStep {
+      if drawn {
+         return NudgeStep::Drawn;
+      }
+      if !shown {
+         return NudgeStep::Hidden;
+      }
+      // A clock read before the last nudge (another thread's) is within it.
+      if self
+         .last
+         .is_some_and(|last| now.saturating_duration_since(last) < NUDGE_GAP)
+      {
+         return NudgeStep::Coalesced;
+      }
+      self.last = Some(now);
+      NudgeStep::Nudge
+   }
+}
+
+/// An overlay change at `at`, when [`OVERLAYS_FRAMES`] was `frames`.
+struct Change {
+   at:     Instant,
+   frames: u64,
+}
+
+static NUDGE: OnceLock<Option<mpsc::Sender<Change>>> = OnceLock::new();
+
+/// Checks [`NUDGE_AFTER`] after an overlay change that an overlays frame
+/// was drawn; if none was, runs one theme nudge (see [`nudge_theme`]). Only
+/// for the overlay events [`overlays_changed`] takes, never a timer or an
+/// animation tick: the nudge re-renders every cached view like a color edit.
+fn nudge_check() {
+   static NUDGED: Diag = Diag::new();
+   static AFTER: Diag = Diag::new();
+   static NO_THEME: Diag = Diag::new();
+   let change = Change {
+      at:     Instant::now(),
+      frames: OVERLAYS_FRAMES.load(Ordering::Acquire),
+   };
+   let worker = NUDGE.get_or_init(|| {
+      let (tx, rx) = mpsc::channel::<Change>();
+      std::thread::Builder::new()
+         .name("fourcord-overlays-nudge".to_owned())
+         .spawn(move || {
+            let mut gate = NudgeGate::default();
+            while let Ok(change) = rx.recv() {
+               if let Some(left) =
+                  (change.at + NUDGE_AFTER).checked_duration_since(Instant::now())
+               {
+                  std::thread::sleep(left);
+               }
+               let drawn = OVERLAYS_FRAMES.load(Ordering::Acquire) != change.frames;
+               let mut step = gate.decide(Instant::now(), drawn, main_shown());
+               if step == NudgeStep::Hidden {
+                  NUDGE_OWED.store(true, Ordering::SeqCst);
+                  // A show between `main_shown` above and that store found
+                  // nothing owed and sent nothing: look again, and take the
+                  // check back where it shows now (unless the show's worker
+                  // already took it, which runs it then).
+                  if !main_shown() || !NUDGE_OWED.swap(false, Ordering::SeqCst) {
+                     continue;
+                  }
+                  let drawn = OVERLAYS_FRAMES.load(Ordering::Acquire) != change.frames;
+                  step = gate.decide(Instant::now(), drawn, true);
+               }
+               if step != NudgeStep::Nudge {
+                  continue;
+               }
+               let before = OVERLAYS_FRAMES.load(Ordering::Acquire);
+               if !nudge_theme() {
+                  NO_THEME.log(format_args!(
+                     "redraw: overlays not drawn {}ms after the change; no theme nudge (no \
+                      ManaTheme captured yet or no UI-thread transport)",
+                     NUDGE_AFTER.as_millis()
+                  ));
+                  continue;
+               }
+               NUDGED.log(format_args!(
+                  "redraw: overlays not drawn {}ms after the change, nudged the theme to repaint",
+                  NUDGE_AFTER.as_millis()
+               ));
+               std::thread::sleep(NUDGE_AFTER);
+               let arrived = OVERLAYS_FRAMES.load(Ordering::Acquire) != before;
+               AFTER.log(format_args!(
+                  "redraw: after the theme nudge the overlays frame {} within {}ms",
+                  if arrived { "arrived" } else { "still did not arrive" },
+                  NUDGE_AFTER.as_millis()
+               ));
+               // The overlays render's own flush puts the exact table back;
+               // where none ran, this one does (a no-op once it has).
+               let _ = with_app(Box::new(|app| {
+                  // SAFETY: `with_app` runs this on GPUI's UI thread with the
+                  // live `&mut App`, inside an update as a listener runs.
+                  unsafe { crate::mana_theme::flush_pending(app) };
+               }));
+            }
+         })
+         .ok()
+         .map(|_| tx)
+   });
+   if let Some(tx) = worker {
+      let _ = tx.send(change);
+   }
+}
+
+/// The repaint a color edit makes: the one-bit-off color table goes in now
+/// on the UI thread (`set_global` + `sync_theme` + `sync_pool`), and the
+/// next flush installs the exact table again. False when it can't run.
+fn nudge_theme() -> bool {
+   crate::mana_theme::nudge_repaint()
+      && with_app(Box::new(|app| {
+         // SAFETY: `with_app` runs this on GPUI's UI thread with the live
+         // `&mut App`, inside an update as a listener runs, where the flush
+         // may set the theme global as it does from a render.
+         unsafe { crate::mana_theme::flush_pending(app) };
+      }))
+}
+
 /// Forces a frame when a watched overlays notify drew nothing within
 /// [`CHECK`], on one thread shared by every watch: GPUI marks a notified
 /// window dirty, but an idle one may wait for input before it draws. Forces
@@ -1316,6 +1646,71 @@ mod tests {
 
    const fn entity(idx: u32) -> EntityId {
       EntityId { generation: 1, idx }
+   }
+
+   #[test]
+   fn full_invalidates_coalesce_to_one_per_gap() {
+      let start = Instant::now();
+      let mut gate = FullGate::default();
+      assert_eq!(gate.request(start, true), FullStep::Now);
+      gate.fired(start);
+      let soon = start + Duration::from_millis(30);
+      assert_eq!(gate.request(soon, true), FullStep::After(FULL_GAP - Duration::from_millis(30)));
+      assert_eq!(gate.request(start + FULL_GAP, true), FullStep::Now);
+      gate.fired(start + FULL_GAP);
+      assert_eq!(
+         gate.request(start + FULL_GAP + Duration::from_millis(99), true),
+         FullStep::After(Duration::from_millis(1))
+      );
+      // A clock read before the last fire (another thread's) waits the gap.
+      assert_eq!(gate.request(start, true), FullStep::After(FULL_GAP));
+   }
+
+   #[test]
+   fn an_overlays_frame_in_time_means_no_nudge() {
+      let start = Instant::now();
+      let mut gate = NudgeGate::default();
+      assert_eq!(gate.decide(start, true, true), NudgeStep::Drawn);
+      assert_eq!(gate.decide(start, true, false), NudgeStep::Drawn);
+      // A drawn change leaves no nudge on record: the next undrawn one runs.
+      assert_eq!(gate.decide(start + Duration::from_millis(1), false, true), NudgeStep::Nudge);
+   }
+
+   #[test]
+   fn an_undrawn_change_nudges_once_and_hidden_never() {
+      let start = Instant::now();
+      let mut gate = NudgeGate::default();
+      assert_eq!(gate.decide(start, false, false), NudgeStep::Hidden);
+      assert_eq!(gate.decide(start, false, true), NudgeStep::Nudge);
+      assert_eq!(gate.decide(start, false, true), NudgeStep::Coalesced);
+   }
+
+   #[test]
+   fn nudges_coalesce_to_one_per_gap() {
+      let start = Instant::now();
+      let mut gate = NudgeGate::default();
+      assert_eq!(gate.decide(start, false, true), NudgeStep::Nudge);
+      let almost = start + NUDGE_GAP - Duration::from_millis(1);
+      assert_eq!(gate.decide(almost, false, true), NudgeStep::Coalesced);
+      // A coalesced change doesn't push the gap out.
+      assert_eq!(gate.decide(start + NUDGE_GAP, false, true), NudgeStep::Nudge);
+      // A clock read before the last nudge is within its gap.
+      assert_eq!(gate.decide(start, false, true), NudgeStep::Coalesced);
+   }
+
+   #[test]
+   fn a_hidden_window_defers_one_invalidate_until_shown() {
+      let start = Instant::now();
+      let mut gate = FullGate::default();
+      assert!(!gate.shown());
+      assert_eq!(gate.request(start, false), FullStep::Defer);
+      assert_eq!(gate.request(start + Duration::from_secs(5), false), FullStep::Defer);
+      assert!(gate.shown());
+      // Owed once: a second show owes nothing.
+      assert!(!gate.shown());
+      assert_eq!(gate.request(start + Duration::from_secs(6), true), FullStep::Now);
+      gate.fired(start + Duration::from_secs(6));
+      assert!(!gate.shown());
    }
 
    #[test]

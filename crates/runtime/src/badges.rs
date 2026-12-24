@@ -12,7 +12,10 @@
 //! The last list read is kept in `home/badges.json` for offline starts.
 
 use std::{
-   collections::HashMap,
+   collections::{
+      HashMap,
+      HashSet,
+   },
    sync::{
       Mutex,
       MutexGuard,
@@ -89,12 +92,53 @@ impl Badge {
 /// Badges are read one by one, so one the build can't read costs only itself.
 #[derive(serde::Deserialize)]
 struct List {
-   schema: u32,
+   schema:  u32,
    #[serde(default)]
-   users:  HashMap<String, Vec<serde_json::Value>>,
+   users:   HashMap<String, Vec<serde_json::Value>>,
+   /// Everyone who registered with the site (`/api/users/seen`) and the one
+   /// badge they all get. Lists written before it existed have none.
+   #[serde(default)]
+   members: Option<serde_json::Value>,
 }
 
-static BADGES: Mutex<Option<HashMap<u64, Vec<Badge>>>> = Mutex::new(None);
+/// Most badges one user gets.
+const MAX_BADGES: usize = 8;
+
+/// The list as read: explicit badges by user, then the badge every
+/// registered FourCord user gets.
+#[derive(Debug, Default)]
+struct Loaded {
+   users:   HashMap<u64, Vec<Badge>>,
+   members: Option<Members>,
+}
+
+#[derive(Debug)]
+struct Members {
+   badge: Badge,
+   ids:   HashSet<u64>,
+}
+
+impl Loaded {
+   fn names(&self, user: u64) -> bool {
+      self.users.contains_key(&user) || self.members.as_ref().is_some_and(|members| members.ids.contains(&user))
+   }
+
+   /// `user`'s explicit badges, then the members' badge when they registered
+   /// and have neither it already nor [`MAX_BADGES`].
+   fn of(&self, user: u64) -> Vec<Badge> {
+      let mut badges = self.users.get(&user).cloned().unwrap_or_default();
+      if let Some(members) = &self.members
+         && members.ids.contains(&user)
+         && badges.len() < MAX_BADGES
+         && !badges.iter().any(|badge| badge.id == members.badge.id)
+      {
+         badges.push(members.badge.clone());
+      }
+      badges
+   }
+}
+
+static BADGES: Mutex<Option<Loaded>> = Mutex::new(None);
 static FETCHED: Mutex<Option<Instant>> = Mutex::new(None);
 static LOADING: AtomicBool = AtomicBool::new(false);
 static ICONS_READY: AtomicBool = AtomicBool::new(false);
@@ -116,13 +160,38 @@ pub fn set_icons_ready() {
 }
 
 /// Reads the list, keeping only valid users and badges.
-fn parse(body: &[u8]) -> Result<HashMap<u64, Vec<Badge>>, String> {
+fn parse(body: &[u8]) -> Result<Loaded, String> {
    let list = serde_json::from_slice::<List>(body).map_err(|err| format!("badges.json: {err}"))?;
    if list.schema != SCHEMA {
       return Err(format!("badges.json schema {} is not {SCHEMA}", list.schema));
    }
-   Ok(list
-      .users
+   Ok(Loaded {
+      members: list.members.and_then(members),
+      users:   users(list.users),
+   })
+}
+
+/// The `members` field, or none when its badge or ids can't be read.
+fn members(value: serde_json::Value) -> Option<Members> {
+   #[derive(serde::Deserialize)]
+   struct Raw {
+      badge: serde_json::Value,
+      #[serde(default)]
+      ids:   Vec<serde_json::Value>,
+   }
+   let raw = serde_json::from_value::<Raw>(value).ok()?;
+   let badge = serde_json::from_value::<Badge>(raw.badge).ok().filter(Badge::valid)?;
+   let ids = raw
+      .ids
+      .iter()
+      .filter_map(serde_json::Value::as_str)
+      .filter_map(user_id)
+      .collect::<HashSet<_>>();
+   (!ids.is_empty()).then_some(Members { badge, ids })
+}
+
+fn users(users: HashMap<String, Vec<serde_json::Value>>) -> HashMap<u64, Vec<Badge>> {
+   users
       .into_iter()
       .filter_map(|(user, badges)| {
          let user = user_id(&user)?;
@@ -132,10 +201,10 @@ fn parse(body: &[u8]) -> Result<HashMap<u64, Vec<Badge>>, String> {
             .filter(Badge::valid)
             .collect::<Vec<_>>();
          badges.dedup_by(|a, b| a.id == b.id);
-         badges.truncate(8);
+         badges.truncate(MAX_BADGES);
          (!badges.is_empty()).then_some((user, badges))
       })
-      .collect())
+      .collect()
 }
 
 fn user_id(text: &str) -> Option<u64> {
@@ -164,7 +233,11 @@ pub fn refresh() {
             {
                log::warn!("badges: saving the cache: {err}");
             }
-            log::info!("badges: {} users", badges.len());
+            log::info!(
+               "badges: {} users, {} registered FourCord users",
+               badges.users.len(),
+               badges.members.as_ref().map_or(0, |members| members.ids.len())
+            );
             *lock(&BADGES) = Some(badges);
          },
          Err(err) => {
@@ -262,7 +335,7 @@ pub fn wanted(method: &str, path: &str) -> Option<u64> {
       refresh();
    }
    match lock(&BADGES).as_ref() {
-      Some(badges) => badges.contains_key(&user).then_some(user).or(plugin),
+      Some(badges) => badges.names(user).then_some(user).or(plugin),
       None => Some(user),
    }
 }
@@ -273,7 +346,7 @@ fn badges_of(user: u64) -> Option<Vec<Badge>> {
    let deadline = Instant::now() + LIST_WAIT;
    loop {
       if let Some(badges) = lock(&BADGES).as_ref() {
-         return badges.get(&user).cloned();
+         return Some(badges.of(user));
       }
       if !LOADING.load(Ordering::Acquire) || Instant::now() >= deadline {
          return None;
@@ -374,7 +447,7 @@ mod tests {
          ],
          "not-a-user":[{"id":"dev","description":"x","icon":"dev"}]
       }}"#;
-      let badges = parse(body).unwrap();
+      let badges = parse(body).unwrap().users;
       assert_eq!(badges.len(), 1);
       assert_eq!(badges[&123_456_789_012_345_678].len(), 1);
       assert!(parse(br#"{"schema":2,"users":{}}"#).is_err());
@@ -385,7 +458,7 @@ mod tests {
 
    #[test]
    fn the_sites_own_list_parses_and_reaches_the_profile() {
-      let list = parse(SITE.as_bytes()).unwrap();
+      let list = parse(SITE.as_bytes()).unwrap().users;
       assert_eq!(list.len(), 2);
       let ours = &list[&1_078_973_188_718_993_418];
       assert_eq!(ours[0].icon, "4cord-7c62252c");
@@ -407,11 +480,75 @@ mod tests {
          {"id":"dev"},
          {"id":"ok","description":"Tamam","icon":"ok-12345678","link":null,"extra":1}
       ]}}"#;
-      let list = parse(body).unwrap();
+      let list = parse(body).unwrap().users;
       let badges = &list[&123_456_789_012_345_678];
       assert_eq!(badges.len(), 1);
       assert_eq!(badges[0].id, "ok");
-      assert_eq!(parse(br#"{"schema":1}"#).unwrap().len(), 0);
+      assert_eq!(parse(br#"{"schema":1}"#).unwrap().users.len(), 0);
+   }
+
+   fn site_badge(id: &str) -> serde_json::Value {
+      serde_json::json!({"id": id, "description": "Rozet", "icon": "icon-1"})
+   }
+
+   const MEMBER: u64 = 123_456_789_012_345_678;
+
+   fn with_members(explicit: &[serde_json::Value]) -> Loaded {
+      let body = serde_json::json!({
+         "schema": 1,
+         "users": {(MEMBER.to_string()): explicit},
+         "members": {
+            "badge": {"id":"4cord-user","description":"4Cord Kullanıcısı","icon":"4cord-ab12","link":"https://4cord.com/"},
+            "ids": [MEMBER.to_string(), "223456789012345678", "bad", 5],
+         },
+      });
+      parse(&serde_json::to_vec(&body).unwrap()).unwrap()
+   }
+
+   #[test]
+   fn members_parse_and_old_lists_still_do() {
+      let loaded = with_members(&[]);
+      let members = loaded.members.as_ref().unwrap();
+      assert_eq!(members.ids.len(), 2);
+      assert!(members.ids.contains(&223_456_789_012_345_678));
+      assert_eq!(members.badge.id, "4cord-user");
+      // A user with no explicit badges is still named, and gets the one.
+      assert!(loaded.names(223_456_789_012_345_678));
+      assert!(!loaded.names(323_456_789_012_345_678));
+      let theirs = loaded.of(223_456_789_012_345_678);
+      assert_eq!(theirs.len(), 1);
+      assert_eq!(theirs[0].to_discord()["id"], "4cord-4cord-user");
+      assert_eq!(theirs[0].to_discord()["icon"], "4cord-4cord-ab12");
+      // Cache files written before `members` existed.
+      let old = parse(SITE.as_bytes()).unwrap();
+      assert!(old.members.is_none());
+      assert_eq!(old.users.len(), 2);
+      // A `members` that can't be read costs only itself.
+      let bad = parse(br#"{"schema":1,"users":{},"members":{"badge":{"id":"Bad"},"ids":[]}}"#).unwrap();
+      assert!(bad.members.is_none());
+      assert!(parse(br#"{"schema":1,"members":null}"#).unwrap().members.is_none());
+   }
+
+   #[test]
+   fn the_members_badge_goes_last_within_eight() {
+      let loaded = with_members(&[site_badge("dev"), site_badge("helper")]);
+      let ids = loaded.of(MEMBER).into_iter().map(|badge| badge.id).collect::<Vec<_>>();
+      assert_eq!(ids, ["dev", "helper", "4cord-user"]);
+      let seven = (0..7).map(|n| site_badge(&format!("b{n}"))).collect::<Vec<_>>();
+      let ids = with_members(&seven).of(MEMBER).into_iter().map(|badge| badge.id).collect::<Vec<_>>();
+      assert_eq!(ids.len(), 8);
+      assert_eq!(ids[7], "4cord-user");
+      let ten = (0..10).map(|n| site_badge(&format!("b{n}"))).collect::<Vec<_>>();
+      let ids = with_members(&ten).of(MEMBER).into_iter().map(|badge| badge.id).collect::<Vec<_>>();
+      assert_eq!(ids.len(), 8);
+      assert!(!ids.iter().any(|id| id == "4cord-user"));
+   }
+
+   #[test]
+   fn an_explicit_members_badge_is_not_doubled() {
+      let loaded = with_members(&[site_badge("4cord-user"), site_badge("dev")]);
+      let ids = loaded.of(MEMBER).into_iter().map(|badge| badge.id).collect::<Vec<_>>();
+      assert_eq!(ids, ["4cord-user", "dev"]);
    }
 
    #[test]

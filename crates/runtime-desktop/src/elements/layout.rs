@@ -700,9 +700,17 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       once!("wallpaper: skipped, no picture showing");
       return;
    };
+   let look = crate::wallpaper::look();
+   if !gpui::object_fit_ready() && look.object_fit() != gpui::ObjectFit::Contain {
+      once!(
+         "wallpaper: fit {:?} is not supported on this build (Img object_fit not located), the \
+          picture is contained",
+         look.fit()
+      );
+   }
    let app = crate::redraw::ui_app().unwrap_or(ptr::null_mut());
    let picture = gpui::with_app(app, || {
-      let Some(mut image) = gpui::image_filling(&url) else {
+      let Some(mut image) = gpui::image_filling_fit(&url, look.object_fit()) else {
          once!("wallpaper: no picture, img() not built (app null: {})", app.is_null());
          return None;
       };
@@ -716,7 +724,11 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
          s.lengths(&s.at.inset, gpui::gpui_px(0.0));
          s.lengths(&s.at.size, gpui::W_FULL);
       });
-      let picture = gpui::push_any(&mut holder, &mut image).then(|| gpui::div_any(holder)).flatten();
+      let placed = gpui::push_any(&mut holder, &mut image);
+      if placed {
+         dim_over(&mut holder);
+      }
+      let picture = placed.then(|| gpui::div_any(holder)).flatten();
       if picture.is_none() {
          once!("wallpaper: no picture, holder not built");
       }
@@ -726,6 +738,31 @@ unsafe fn wallpaper(window: usize, div: *mut u8) {
       put_once(&stack, named, &url);
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, vec![picture], Vec::new(), false) };
+   }
+}
+
+/// Lays `--background-dim`'s black over the picture already in `holder`, as
+/// its next child, when the theme dims it.
+fn dim_over(holder: &mut gpui::RawDiv) {
+   let dim = crate::wallpaper::look().dim();
+   if dim <= 0.0 {
+      return;
+   }
+   let Some(mut shade) = gpui::raw_div() else {
+      return;
+   };
+   // `Position::Absolute`, over all of the holder.
+   gpui::style_div(&mut shade, |s| {
+      s.set(s.at.position, 1);
+      s.lengths(&s.at.inset, gpui::gpui_px(0.0));
+      s.lengths(&s.at.size, gpui::W_FULL);
+      s.solid_background([0.0, 0.0, 0.0, dim]);
+   });
+   if !gpui::div_any(shade).is_some_and(|mut shade| gpui::push_any(holder, &mut shade)) {
+      static ONCE: Once = Once::new();
+      ONCE.call_once(|| {
+         log::info!(target: WALLPAPER_LOG, "wallpaper: dim not built, the picture shows undimmed");
+      });
    }
 }
 
@@ -824,6 +861,11 @@ unsafe fn unveil(window: usize, div: *mut u8) {
    let Some(color) = boxed.under.filter(|color| color[3] >= OPAQUE) else {
       return;
    };
+   // A surface the theme made opaque on purpose (`--surface-opacity-N: 1`) is
+   // its own, not a frame to clear; translucent ones are under `OPAQUE`.
+   if crate::wallpaper::keeps(color) {
+      return;
+   }
    thread_local! {
       /// The paths [`unveil`] logged for the picture showing.
       static CLEARED: RefCell<Cleared> = const { RefCell::new(Cleared::new()) };
@@ -1272,8 +1314,9 @@ unsafe fn roles_parent(window: usize, div: *mut u8) -> bool {
 
 /// Puts the plugins' profile badge decorations last in `div`, right of its
 /// box, when it is the outermost container of a profile's badge row: the
-/// first laid out under the `profile-badges` ID (or 2.0.102170's
-/// `badge-row-target`, [`crate::badge_row::is_badges_host`]), within [`ROLES_DEPTH`]
+/// first laid out under the `profile-badges` ID (or `badge-row-target`, or
+/// 2.0.102170's `Hosted<…profile_badges::RowMsg>`, whose row gets them in its
+/// flow; [`crate::badge_row::is_badges_host`]), within [`ROLES_DEPTH`]
 /// entries of the top of the ID stack. Whether it is that container, so the
 /// ones inside it are not.
 ///
@@ -1296,18 +1339,28 @@ unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
    let Some(at) = claim_by(&BADGES_CLAIM, window, &stack, crate::badge_row::is_badges_host) else {
       return false;
    };
-   let host = if stack.name(at) == Some(crate::badge_row::BADGES_ID) { "profile-badges" } else { "badge-row-target" };
-   let user = crate::badge_row::current();
-   let by_name = user.is_some_and(|user| crate::badge_row::name_drawn(window, user));
-   let spot = crate::badge_row::Spot::Badges { by_name };
-   let row = crate::badge_row::element(spot);
+   let name = stack.name(at).unwrap_or_default();
+   // 2.0.102170's row may be as wide as the profile: its items follow the
+   // badges in its flow, where absolutely right of it they would be cut off.
+   let inline = crate::badge_row::is_row_msg_host(name);
+   let host = if inline {
+      "RowMsg"
+   } else if name == crate::badge_row::BADGES_ID {
+      "profile-badges"
+   } else {
+      "badge-row-target"
+   };
+   let user = crate::badge_row::current_in(window, profile_root(&stack));
+   let by_name =user.is_some_and(|user| crate::badge_row::name_drawn(window, user));
+   let spot = crate::badge_row::Spot::Badges { by_name, inline };
+   let row = user.and_then(|user| crate::badge_row::element(user, spot));
    let surface_now = surface(&stack);
    let said = (surface_now, user, by_name, row.is_some());
    // Once per change of what is drawn where, a few dozen times a session.
    if BADGES_SAID.replace(Some(said)) != Some(said) && LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
       log::info!(
          target: BADGES_LOG,
-         "profile badge decorations: badge row found on the {} ({} ID(s) under {host}), user {}, \
+         "profile badge decorations: badge row found ({host}) on the {} ({} ID(s) under it), user {}, \
           name row has its items: {by_name}, drawing here: {} ({})",
          surface_now,
          len - 1 - at,
@@ -1332,12 +1385,23 @@ thread_local! {
    /// What the badge row's last log line said: the surface, the user, whether
    /// the name row had its items and whether it drew any.
    static BADGES_SAID: Cell<Option<BadgesSaid>> = const { Cell::new(None) };
-   /// [`BADGES_SAID`] for the name row: the surface, the user, whether it drew.
-   static NAME_SAID: Cell<Option<(&'static str, Option<u64>, bool)>> = const { Cell::new(None) };
+   /// [`BADGES_SAID`] for the name row: the host, the surface, the user,
+   /// whether it drew.
+   static NAME_SAID: Cell<Option<NameSaid>> = const { Cell::new(None) };
+   /// [`ROLES_CLAIM`] for 2.0.102170's `profile-open-name`.
+   static OPEN_NAME_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// [`ROLES_CLAIM`] for 2.0.102170's `profile-name`.
+   static NAME_TEXT_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// The window whose `profile-open-name` just laid out as no row, so the
+   /// `profile-name` inside it is tried.
+   static NAME_FLAT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// [`BADGES_SAID`]'s surface, user, name row having the items, and drawing.
 type BadgesSaid = (&'static str, Option<u64>, bool, bool);
+
+/// [`NAME_SAID`]'s host, surface, user and drawing.
+type NameSaid = (&'static str, &'static str, Option<u64>, bool);
 
 /// Which profile `stack` is in, for the log: the full profile's IDs start
 /// `fp-` or `full-profile` (2.0.101989), the DM side profile is under
@@ -1363,13 +1427,33 @@ fn profile_surface(stack: &Stack<'_>) -> Option<&'static str> {
    surface
 }
 
+/// The innermost profile `stack` is in, by the IDs [`profile_surface`] knows,
+/// so a profile's username pairs with its own name and badge rows while two
+/// profiles show at once (a popout over the DM side profile). Walks the whole
+/// stack, so only for a claimed container or a username.
+fn profile_root(stack: &Stack<'_>) -> Option<crate::badge_row::Root> {
+   use crate::badge_row::Root;
+   let mut root = None;
+   for name in stack.names(0) {
+      if name.starts_with(b"fp-") || name.starts_with(b"full-profile") {
+         root = Some(Root::Full);
+      } else if name == b"dm-profile-aside" || name.starts_with(b"side-panel-dm-profile") {
+         root = Some(Root::Side);
+      } else if name == b"profile-popout" {
+         root = Some(Root::Popout);
+      }
+   }
+   root
+}
+
 /// Puts the plugins' `fullProfile: "name"` badge decorations last in `div`
 /// when it is the outermost container of a profile's display name row: the
 /// first laid out under [`crate::badge_row::NAME_ROW_ID`], within
 /// [`ROLES_DEPTH`] entries of the top of the ID stack, on any profile (popout,
-/// side profile, full profile). Notes that it drew them, so the badge row laid
-/// out after it leaves them out; where no name row draws them, they stay by
-/// the badges.
+/// side profile, full profile), or on 2.0.102170 `profile-open-name` (else the
+/// `profile-name` inside it) when its base style is a horizontal row. Notes
+/// that it drew them, so the badge row leaves them out; where no name row
+/// draws them, they stay by the badges.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
@@ -1387,11 +1471,59 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
       return;
    };
    profile_ids(&stack);
-   if claim(&NAME_CLAIM, window, &stack, crate::badge_row::NAME_ROW_ID).is_none() {
+   // The three name IDs and the username's all start `profile-`, within
+   // [`ROLES_DEPTH`] entries of the top where they are wanted: a `Div` with
+   // none there and no claim held has nothing to do. A held claim still
+   // sees every `Div`, so it lets go of its entry as soon as one lays out
+   // outside it and never goes stale. A few byte compares, no allocation.
+   let held = |claim: &'static std::thread::LocalKey<Cell<Option<(usize, usize)>>>| {
+      claim.try_with(Cell::get).ok().flatten().is_some()
+   };
+   let len = stack.len();
+   let near = (len.saturating_sub(ROLES_DEPTH)..len)
+      .any(|index| stack.name(index).is_some_and(|name| name.starts_with(b"profile-")));
+   if !near && !held(&NAME_CLAIM) && !held(&OPEN_NAME_CLAIM) && !held(&NAME_TEXT_CLAIM) {
       return;
    }
-   let user = crate::badge_row::current();
-   let row = crate::badge_row::element(crate::badge_row::Spot::Name);
+   note_username(window, &stack);
+   // All three every `Div` past the check above, so none of their claims goes
+   // stale.
+   let row_id = claim(&NAME_CLAIM, window, &stack, crate::badge_row::NAME_ROW_ID).is_some();
+   let open = claim(&OPEN_NAME_CLAIM, window, &stack, crate::badge_row::OPEN_NAME_ID).is_some();
+   let text = claim(&NAME_TEXT_CLAIM, window, &stack, crate::badge_row::NAME_TEXT_ID).is_some();
+   let host = if row_id {
+      "profile-embed-display-name-row"
+   } else if open || text {
+      // 2.0.102170: `profile-open-name` when it is a row, else the
+      // `profile-name` inside it when that one is; neither, and the icons
+      // stay by the badges.
+      let host = if open { "profile-open-name" } else { "profile-name" };
+      if !open && NAME_FLAT.try_with(Cell::get).ok().flatten() != Some(window) {
+         return;
+      }
+      // SAFETY: the live `Div` being laid out.
+      let flow = unsafe { flow(found, div) };
+      let row = flow.is_some_and(is_row);
+      let _ = NAME_FLAT.try_with(|cell| cell.set((open && !row).then_some(window)));
+      if !row {
+         static FLAT: AtomicU32 = AtomicU32::new(0);
+         if FLAT.fetch_add(1, Ordering::Relaxed) < 4 {
+            log::info!(
+               target: BADGES_LOG,
+               "profile badge decorations: name row candidate ({host}) is no horizontal row (display, \
+                flex-direction bytes {flow:?}), {} ({})",
+               if open { "trying the profile-name inside it" } else { "the icons stay by the badges" },
+               describe(&stack),
+            );
+         }
+         return;
+      }
+      host
+   } else {
+      return;
+   };
+   let user = crate::badge_row::current_in(window, profile_root(&stack));
+   let row = user.and_then(|user| crate::badge_row::element(user, crate::badge_row::Spot::Name));
    let drew = row.is_some();
    if let Some(row) = row {
       // SAFETY: the live `Div` being laid out, before it lays out its children.
@@ -1401,11 +1533,11 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
       }
    }
    let surface_now = surface(&stack);
-   let said = (surface_now, user, drew);
+   let said = (host, surface_now, user, drew);
    if NAME_SAID.replace(Some(said)) != Some(said) && LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
       log::info!(
          target: BADGES_LOG,
-         "profile badge decorations: display name row found on the {surface_now}, user {}, drawing here: {} ({})",
+         "profile badge decorations: name row found ({host}) on the {surface_now}, user {}, drawing here: {} ({})",
          user.map_or_else(|| "unknown".to_owned(), |user| user.to_string()),
          if drew { "yes" } else { "nothing (no name items yet), they stay by the badges" },
          describe(&stack),
@@ -1413,8 +1545,69 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
    }
 }
 
+/// `Option<FlexDirection>`'s and `Option<Display>`'s `None` in a
+/// `StyleRefinement`: the niche after taffy's four variants of each.
+const STYLE_UNSET: u8 = 4;
+
+/// taffy's `Display::Flex`.
+const DISPLAY_FLEX: u8 = 1;
+
+/// Whether a `Div` whose base style has these display and flex-direction
+/// bytes lays its children out in a row: flex, and `row`, `row-reverse` or
+/// unset (GPUI's default direction is `row`; its default display is block).
+const fn is_row((display, direction): (u8, u8)) -> bool {
+   display == DISPLAY_FLEX && matches!(direction, 0 | 2 | STYLE_UNSET)
+}
+
+/// The display and flex-direction bytes of `div`'s base style, `None` where
+/// its box can't be read.
+///
+/// # Safety
+/// `div` is the live `Div` being laid out.
+unsafe fn flow(found: &Found, div: *mut u8) -> Option<(u8, u8)> {
+   let at = &found.gpui.style;
+   if at.display >= at.bytes || at.flex_direction >= at.bytes {
+      return None;
+   }
+   // SAFETY: as `paint_over` reads them, the `Div`'s `Interactivity` and its
+   // base style box, taken only once the allocator says it is a block of a
+   // refinement's size; both bytes read are inside it, as checked above.
+   unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      if interactivity.is_null() {
+         return None;
+      }
+      let boxed = interactivity.add(found.styles.style).cast::<*mut u8>().read_unaligned();
+      if !is_style_box(boxed, found) {
+         return None;
+      }
+      Some((boxed.add(at.display).read(), boxed.add(at.flex_direction).read()))
+   }
+}
+
+/// Notes whose profile `stack` is in when its top is 2.0.102170's
+/// `profile-open-username-<id>`, a prefix compare per `Div`; redraws when that
+/// is a new user, so the decorations laid out before the username follow.
+fn note_username(window: usize, stack: &Stack<'_>) {
+   let Some(user) = stack
+      .len()
+      .checked_sub(1)
+      .and_then(|top| stack.name(top))
+      .and_then(crate::badge_row::username_user)
+   else {
+      return;
+   };
+   if crate::badge_row::note_profile_user(window, profile_root(stack), user) {
+      static LOGGED: AtomicU32 = AtomicU32::new(0);
+      if LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
+         log::info!(target: BADGES_LOG, "profile badge decorations: user {user} from profile-open-username");
+      }
+      crate::accessories::invalidate_discord_windows();
+   }
+}
+
 /// Names [`profile_ids`] logs at most, then it stops looking.
-const PROFILE_IDS_MOST: usize = 24;
+const PROFILE_IDS_MOST: usize = 8;
 
 /// Names off any profile [`profile_ids`] keeps passing over, so it walks
 /// their stacks once each; past these it no longer looks at new ones.

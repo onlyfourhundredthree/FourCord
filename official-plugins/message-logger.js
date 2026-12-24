@@ -1,5 +1,5 @@
 // @description Silinen ve düzenlenen mesajları kaydeder; hepsi eklentinin ayarlarından veya gelen kutusundaki düğmeden görülebilir.
-// @version 1.6.0
+// @version 1.6.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read
@@ -121,6 +121,8 @@ const LOG_LIMIT = 2000;
 const EPHEMERAL = 64;
 /// Older versions and deleted attachments are drawn in Discord's muted grey.
 const MUTED = 0xff949ba4;
+/// The most lines of the previous version drawn above an edited message.
+const OLD_LINES = 4;
 /// Vencord's overlay style: `hsl(var(--red-430-hsl)) / 15%` behind the whole message.
 const DELETED_OVERLAY = 0x26f04747;
 /// The bot Vencord ignores in its support channels, and their category.
@@ -466,11 +468,17 @@ const main = phoenix.ui.addMessageAccessory({
     const entry = note(ctx);
     if (!entry) return null;
 
+    // Only the version right before the current content, right above it; the history view
+    // keeps every version.
     const lines = [];
-    if (settings.inlineEdits) {
-      for (const edit of entry.edits ?? []) {
-        lines.push(`${edit.c} <t:${Math.floor(edit.t / 1000)}:t> ${L("(düzenlendi)", "(edited)")}`);
-      }
+    const edits = (settings.inlineEdits && entry.edits) || [];
+    const last = edits[edits.length - 1];
+    if (last && typeof last.c === "string" && last.c.trim()) {
+      const old = last.c.split("\n").filter((line) => line.trim());
+      const kept = old.slice(0, OLD_LINES);
+      if (old.length > OLD_LINES) kept[OLD_LINES - 1] += " …";
+      kept[0] = `${L("eski:", "old:")} ${kept[0]}`;
+      lines.push(...kept);
     }
 
     const shown = entry.deleted && !hidden.has(ctx.messageId);

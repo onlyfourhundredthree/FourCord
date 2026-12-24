@@ -2004,7 +2004,7 @@ fn set_active(modal: ActiveModal) {
    let mut guard = active_modal();
    guard.open(modal, Instant::now());
    drop(guard);
-   refresh_overlays();
+   overlays_changed();
 }
 
 /// Opens a native choose or sheet dialog and returns what it will answer.
@@ -2096,7 +2096,7 @@ fn finish_choice(choice: &Arc<Choice>, index: i32) {
    }
    drop(guard);
    if current {
-      refresh_overlays();
+      overlays_changed();
    }
 }
 
@@ -2164,7 +2164,7 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
          .unwrap_or_else(PoisonError::into_inner)
          .retain(|at, _| !trees.contains(&(at >> 32)));
    }
-   refresh_overlays();
+   overlays_changed();
    true
 }
 
@@ -2175,7 +2175,7 @@ pub fn close_page(id: u64) {
       && guard.close(Instant::now())
    {
       drop(guard);
-      refresh_overlays();
+      overlays_changed();
    }
 }
 
@@ -2266,7 +2266,7 @@ fn close_active() {
    let changed = guard.close(Instant::now());
    drop(guard);
    if changed {
-      refresh_overlays();
+      overlays_changed();
    }
 }
 
@@ -2370,6 +2370,17 @@ pub fn refresh_overlays() {
          crate::redraw::force_frame();
       }
    }
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   force_redraw();
+}
+
+/// What overlays show changed (a notice, a view or page, a modal, the pick
+/// highlight): [`refresh_overlays`] plus one coalesced full-window
+/// invalidation, since live 102170 drew none of these until Settings opened
+/// on the targeted notify alone. Not for animation ticks or timers.
+pub fn overlays_changed() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::overlays_changed();
    #[cfg(not(any(x86_desktop, target_os = "macos")))]
    force_redraw();
 }
@@ -3017,6 +3028,8 @@ unsafe extern "C" fn overlay_render_detour(
       // SAFETY: another window's overlays, forwarded to Discord unchanged.
       return unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
    }
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::overlays_drawn();
    let args = OVERLAY_ARGS.load(Ordering::Acquire);
    let window = ptr::with_exposed_provenance_mut::<c_void>(all[args - 2]);
    let cx = ptr::with_exposed_provenance_mut::<c_void>(all[args - 1]);

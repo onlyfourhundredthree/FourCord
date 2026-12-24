@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.1.3
+// @version 1.2.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -23,6 +23,33 @@ const settings = phoenix.settings.define({
       "Bağlantıları web yerine Spotify uygulamasında açar.",
       "Opens links in the Spotify app instead of the web.",
     ),
+  },
+  showLabels: {
+    type: "switch",
+    default: false,
+    title: L("Etiketleri göster", "Show labels"),
+    description: L("Sanatçı ve albüm satırlarının önüne “sanatçı:” / “albüm:” ekler.", "Prefixes the artist and album lines with “by” / “on”."),
+  },
+  showAlbum: {
+    type: "switch",
+    default: true,
+    title: L("Albümü göster", "Show album"),
+  },
+  showProgress: {
+    type: "switch",
+    default: true,
+    title: L("İlerleme çubuğunu göster", "Show progress bar"),
+  },
+  showArt: {
+    type: "switch",
+    default: true,
+    title: L("Kapak resmini göster", "Show album art"),
+  },
+  startMinimized: {
+    type: "switch",
+    default: false,
+    title: L("Küçük başlat", "Start minimized"),
+    description: L("Oynatıcı küçültülmüş (tek satır) açılır.", "The player starts collapsed to a single line."),
   },
   previousButtonRestartsTrack: {
     type: "switch",
@@ -56,6 +83,8 @@ const ICONS = {
   shuffle: icon(
     "M10.59 9.17 5.41 4 4 5.41l5.17 5.17zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04z",
   ),
+  collapse: icon("M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"),
+  expand: icon("M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"),
   repeat: icon("M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"),
 };
 
@@ -65,6 +94,9 @@ let state = null; // last /me/player reply, plus `at` (ms) it was read
 let stopped = false;
 let busy = false;
 let expanded = false;
+// Compact (one line) mode: the last choice is kept in storage; with no choice yet the
+// "start minimized" setting decides.
+let minimized = phoenix.storage.get("minimized") ?? !!settings.startMinimized;
 let lastSig = "null";
 let playingSince = 0; // when is_playing last changed, for the 5 min auto-hide
 let lastPlaying = null;
@@ -386,10 +418,19 @@ function buildPanel() {
   const nextRepeat = { off: "context", context: "track", track: "off" }[repeat];
   const type = item.type === "episode" ? "episode" : "track";
 
+  const toggle = {
+    label: minimized ? L("Genişlet", "Expand") : L("Küçült", "Minimize"),
+    icon: minimized ? ICONS.expand : ICONS.collapse,
+    onPress: () => {
+      minimized = !minimized;
+      phoenix.storage.set("minimized", minimized);
+      render();
+    },
+  };
   const artists = item.artists ?? [];
   const subtitle = [];
   if (artists.length) {
-    subtitle.push({ text: L("sanatçı: ", "by ") });
+    if (settings.showLabels) subtitle.push({ text: L("sanatçı: ", "by ") });
     artists.forEach((a, i) => {
       if (i) subtitle.push({ text: ", " });
       subtitle.push(piece("artist", a.id, a.name));
@@ -399,13 +440,37 @@ function buildPanel() {
   }
   const album = item.album;
   const lines = [];
-  if (album?.name) {
-    lines.push([{ text: L("albüm: ", "on ") }, piece("album", album.id, album.name)]);
+  if (album?.name && settings.showAlbum) {
+    const line = settings.showLabels ? [{ text: L("albüm: ", "on ") }] : [];
+    lines.push([...line, piece("album", album.id, album.name)]);
+  }
+
+  const playButton = {
+    label: playing ? L("Duraklat", "Pause") : L("Oynat", "Play"),
+    icon: playing ? ICONS.pause : ICONS.play,
+    onPress: () => act("PUT", playing ? "/pause" : "/play", ""),
+  };
+  if (minimized) {
+    // Compact: "track – artist" on one line, with play/pause and the expand button.
+    const title = [piece(type, item.id, item.name)];
+    if (artists.length) {
+      title.push({ text: " – " });
+      artists.forEach((a, i) => {
+        if (i) title.push({ text: ", " });
+        title.push(piece("artist", a.id, a.name));
+      });
+    }
+    return {
+      background: big ?? cover,
+      hoverControls: !!settings.hoverControls,
+      title,
+      buttons: [playButton, toggle],
+    };
   }
 
   const panel = {
-    image: expanded ? (big ?? cover) : cover,
-    imageExpanded: expanded,
+    image: settings.showArt ? (expanded ? (big ?? cover) : cover) : undefined,
+    imageExpanded: expanded && !!settings.showArt,
     onImagePress: () => {
       expanded = !expanded;
       render();
@@ -414,12 +479,14 @@ function buildPanel() {
     background: big ?? cover,
     hoverControls: !!settings.hoverControls,
     title: [piece(type, item.id, item.name)],
-    progress: {
-      value: item.duration_ms ? progress / item.duration_ms : 0,
-      start: fmt(progress),
-      end: fmt(item.duration_ms),
-      onSeek,
-    },
+    progress: settings.showProgress
+      ? {
+          value: item.duration_ms ? progress / item.duration_ms : 0,
+          start: fmt(progress),
+          end: fmt(item.duration_ms),
+          onSeek,
+        }
+      : undefined,
     buttons: [
       {
         label: L("Karıştır", "Shuffle"),
@@ -431,11 +498,7 @@ function buildPanel() {
           }),
       },
       { label: L("Önceki", "Previous"), icon: ICONS.prev, onPress: previous },
-      {
-        label: playing ? L("Duraklat", "Pause") : L("Oynat", "Play"),
-        icon: playing ? ICONS.pause : ICONS.play,
-        onPress: () => act("PUT", playing ? "/pause" : "/play", ""),
-      },
+      playButton,
       { label: L("Sonraki", "Next"), icon: ICONS.next, onPress: () => act("POST", "/next") },
       {
         label: L("Tekrarla", "Repeat"),
@@ -444,6 +507,7 @@ function buildPanel() {
         badge: repeat === "track" ? "1" : undefined,
         onPress: () => act("PUT", "/repeat", `?state=${nextRepeat}`),
       },
+      toggle,
     ],
   };
   if (subtitle.length) panel.subtitle = subtitle;

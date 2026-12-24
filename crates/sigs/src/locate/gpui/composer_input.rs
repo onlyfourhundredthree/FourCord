@@ -374,14 +374,56 @@ fn updates(ix: &Index<'_>, f: &Func<'_>, mut visit: impl FnMut(Update)) {
 /// The author-mention action formats the mention, then inserts that string
 /// into the pane's editor with `RichTextState::insert_text(state, ptr, len,
 /// cx)`.
+///
+/// 2.0.102201 x86-64 dropped `chat/author_mention.rs`; the `"{} "` mention
+/// insert seen there sits inside `chat/autocomplete.rs` (`0x1455b0c90`), which
+/// updates a cloned editor, so no pane offset is seen there. [`pane_inserts`] finds the same triple from the pane's other
+/// editor updates instead.
 fn mention(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
-   let f = ix.source("chat/author_mention.rs").one("mention author")?;
+   let sources = ix.source("chat/author_mention.rs");
+   if sources.is_empty() {
+      return pane_inserts(ix);
+   }
+   let f = sources.one("mention author")?;
    let mut found = Vec::new();
-   updates(ix, &f, |update| {
+   mention_in(ix, &f, &[3], &mut found);
+   unique(found, "author mention editor update")
+}
+
+/// Every pane editor update (pane first, `cx` the third or fourth argument)
+/// whose callback inserts into the editor, kept only where the insert is one
+/// [`locate`] can drive later: a borrowed-`&str` wrapper or update callback
+/// calls it. On 2.0.102201 x86-64 the pane updates insert through
+/// `0x14b76af80` (`insert_text`, 733 bytes, the 717-byte `0x14b2df5c0` of
+/// 2.0.102170), `0x14b765680` and others; only the first survives, at pane
+/// +0x1b28.
+fn pane_inserts(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
+   let mut found = Vec::new();
+   for f in ix.literal(RICH).iter() {
+      mention_in(ix, f, &[2, 3], &mut found);
+   }
+   found.sort_unstable();
+   found.dedup();
+   let drivable = found.into_iter().filter(|&(_, update, insert)| {
+      borrowed_inserts(ix, update, insert).is_ok_and(|wrappers| !wrappers.is_empty())
+         || update_insert(ix, update, insert).is_ok()
+   });
+   unique(drivable, "pane editor insert (no author mention)")
+}
+
+fn mention_in(
+   ix: &Index<'_>,
+   f: &Func<'_>,
+   cx_at: &[usize],
+   found: &mut Vec<(usize, usize, usize)>,
+) {
+   updates(ix, f, |update| {
       let Expr::Offset(pane, offset) = update.editor else {
          return;
       };
-      if *pane != parameter(ix, 0) || update.app != parameter(ix, 3).field(0, 8) {
+      if *pane != parameter(ix, 0)
+         || !cx_at.iter().any(|&n| update.app == parameter(ix, n).field(0, 8))
+      {
          return;
       }
       let Ok(offset) = usize::try_from(offset) else {
@@ -400,7 +442,6 @@ fn mention(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
          }
       });
    });
-   unique(found, "author mention editor update")
 }
 
 /// Whether `value` is the editor's address in a pane a register was reloaded

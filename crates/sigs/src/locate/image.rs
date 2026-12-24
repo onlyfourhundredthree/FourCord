@@ -181,6 +181,271 @@ pub fn img_builders(ix: &Index<'_>, div: &DivLayout) -> Found<ImgBuilders> {
    })
 }
 
+/// Where `Img` keeps `ImageStyle::object_fit`, GPUI's `ObjectFit` byte:
+/// `Fill`, `Contain`, `Cover`, `ScaleDown` and `None`, 0 to 4.
+///
+/// `img` builds the `Img` in a frame slot: it copies a fresh `Interactivity`
+/// there, then writes `ImageStyle`'s defaults past the source, `object_fit:
+/// Contain` (1) beside `grayscale: false` (0) in one 2-byte store, and hands
+/// the slot to the call that moves it into the result, which copies the field
+/// across at the same offset. On 2.0.102170 x86-64 `img` stores 1 at slot +
+/// 0x538, and `Img::paint` hands its paint closure the addresses of fields
+/// 0x538 and 0x539, which `ObjectFit::get_bounds` switches on and
+/// `paint_image` takes as `grayscale`. 2.0.102201 copies no `Interactivity`
+/// in `img` itself but builds the `Img` up to two calls below it, which
+/// [`built_deeper`] follows.
+pub fn img_object_fit(ix: &Index<'_>, img: &ImgBuilders, div: &DivLayout) -> Found<usize> {
+   let isa = ix.isa;
+   let len = isa.arg(2).ok_or("no third argument register")?;
+   let dst = isa.arg(0).ok_or("no first argument register")?;
+   let copied = u64::try_from(div.interactivity_size).map_err(|err| err.to_string())?;
+   let fields = div.interactivity_size..img.size;
+   let steps = ix.func(img.new)?.flat_steps();
+   let mut slot = None::<isize>;
+   let mut fits = Vec::<usize>::new();
+   let mut mover = None;
+   flow::walk(isa, &steps, |_, step, regs| {
+      if mover.is_some() {
+         return;
+      }
+      match step.op {
+         Op::Call(callee) => {
+            let Some(at) = slot else {
+               if regs[usize::from(len)] == Val::Imm(copied)
+                  && let Val::Stack(at) = regs[usize::from(dst)]
+               {
+                  slot = Some(at);
+               }
+               return;
+            };
+            let hands_slot = (0..4)
+               .filter_map(|n| isa.arg(n))
+               .any(|reg| regs[usize::from(reg)] == Val::Stack(at));
+            if !fits.is_empty() && hands_slot {
+               mover = Some(callee);
+            }
+         },
+         Op::Store {
+            value,
+            base,
+            offset,
+            size: size @ (1 | 2),
+         } => {
+            let (Some(at), Val::Stack(to)) = (slot, regs[usize::from(base)]) else {
+               return;
+            };
+            let Ok(field) = usize::try_from(to + offset - at) else {
+               return;
+            };
+            let fit = match (size, flow::imm_of(value, regs)) {
+               (_, Some(1)) => field,
+               (2, Some(0x100)) => field + 1,
+               _ => return,
+            };
+            if fields.contains(&fit) && !fits.contains(&fit) {
+               fits.push(fit);
+            }
+         },
+         _ => {},
+      }
+   });
+   if slot.is_none() {
+      return built_deeper(ix, img.new, copied, &fields);
+   }
+   let &[fit] = fits.as_slice() else {
+      return Err(format!(
+         "img stores no single ObjectFit::Contain default (slot {slot:x?}): {fits:x?}"
+      ));
+   };
+   let mover = mover.ok_or("no call moves the Img slot out of img")?;
+   if !moves_field(ix, mover, fit) {
+      return Err(format!("{mover:#x} does not copy Img field {fit:#x}"));
+   }
+   Ok(fit)
+}
+
+/// A call handed a frame slot as its result, and the first later call that
+/// reads that slot back: the copy of the result into the caller's own.
+struct Handed {
+   callee: usize,
+   /// The reader, and the third argument's immediate there when the slot is
+   /// its second: a `memcpy`'s length.
+   mover:  Option<(usize, Option<u64>)>,
+}
+
+/// The calls in `func` that write a result into a frame slot, each with the
+/// call that next takes the slot as a source.
+fn handed_slots(ix: &Index<'_>, func: usize) -> Vec<Handed> {
+   let isa = ix.isa;
+   let Ok(func) = ix.func(func) else {
+      return Vec::new();
+   };
+   let sret = usize::from(isa.sret());
+   let args = (0..4).filter_map(|n| isa.arg(n)).map(usize::from).collect::<Vec<_>>();
+   let (Some(src), Some(len)) = (isa.arg(1), isa.arg(2)) else {
+      return Vec::new();
+   };
+   let mut handed = Vec::<(isize, Handed)>::new();
+   flow::walk(isa, &func.flat_steps(), |_, step, regs| {
+      let Op::Call(callee) = step.op else {
+         return;
+      };
+      for (at, call) in &mut handed {
+         let slot = Val::Stack(*at);
+         if call.mover.is_none()
+            && regs[sret] != slot
+            && args.iter().any(|&reg| regs[reg] == slot)
+         {
+            // A length only counts for a copy out of the slot.
+            let len = match (regs[usize::from(src)], regs[usize::from(len)]) {
+               (from, Val::Imm(len)) if from == slot => Some(len),
+               _ => None,
+            };
+            call.mover = Some((callee, len));
+         }
+      }
+      if let Val::Stack(at) = regs[sret] {
+         handed.push((at, Handed { callee, mover: None }));
+      }
+   });
+   handed.into_iter().map(|(_, call)| call).collect()
+}
+
+/// The `Img` fields `func` stores `ObjectFit::Contain` in through the result
+/// pointer it takes, if it first copies an `Interactivity` of `copied` bytes
+/// there as `img` does on older builds.
+fn result_fits(
+   ix: &Index<'_>,
+   func: usize,
+   copied: u64,
+   fields: &std::ops::Range<usize>,
+) -> Option<Vec<usize>> {
+   let isa = ix.isa;
+   let (dst, len) = (isa.arg(0)?, isa.arg(2)?);
+   let steps = ix.func(func).ok()?.flat_steps();
+   let mut copy_calls = Vec::new();
+   let mut imms = HashMap::<usize, u64>::new();
+   flow::walk(isa, &steps, |_, step, regs| {
+      match step.op {
+         Op::Call(_) if regs[usize::from(len)] == Val::Imm(copied) => copy_calls.push(step.at),
+         Op::Store { value, .. } => {
+            if let Some(imm) = flow::imm_of(value, regs) {
+               imms.insert(step.at, imm);
+            }
+         },
+         _ => {},
+      }
+   });
+   let mut copied_in = false;
+   let mut fits = Vec::new();
+   flow::follow(isa, &steps, isa.sret(), |step, holds| {
+      match step.op {
+         Op::Call(_) if copy_calls.contains(&step.at) && holds(dst) => copied_in = true,
+         Op::Store {
+            base,
+            offset,
+            size: size @ (1 | 2),
+            ..
+         } if copied_in && holds(base) => {
+            let Ok(field) = usize::try_from(offset) else {
+               return;
+            };
+            let fit = match (size, imms.get(&step.at)) {
+               (_, Some(1)) => field,
+               (2, Some(0x100)) => field + 1,
+               _ => return,
+            };
+            if fields.contains(&fit) && !fits.contains(&fit) {
+               fits.push(fit);
+            }
+         },
+         _ => {},
+      }
+   });
+   copied_in.then_some(fits)
+}
+
+/// Where `Img` keeps `object_fit` when `img` leaves building it to a call one
+/// or two levels down. On 2.0.102201 x86-64 `img` hands a frame slot to
+/// `0x14b932570`, which hands its own slot to `0x14ed9ca20`: that copies
+/// the `Interactivity` into its result and stores `word [rsi+538h], 1`, and
+/// `0x14d2b0b11` then moves the `Img` out with field 0x538 at the same
+/// offset. Exactly one function down there may store the default, once, and
+/// the call reading its slot back must copy that field, through the field
+/// itself or as a `memcpy` long enough to cover it.
+fn built_deeper(
+   ix: &Index<'_>,
+   new: usize,
+   copied: u64,
+   fields: &std::ops::Range<usize>,
+) -> Found<usize> {
+   let mut found = Vec::<(usize, Vec<usize>, Option<(usize, Option<u64>)>)>::new();
+   let mut seen = vec![new];
+   let mut parents = vec![new];
+   for _ in 0..2 {
+      let mut next = Vec::new();
+      for parent in parents {
+         for call in handed_slots(ix, parent) {
+            if seen.contains(&call.callee) {
+               continue;
+            }
+            seen.push(call.callee);
+            match result_fits(ix, call.callee, copied, fields) {
+               Some(fits) => found.push((call.callee, fits, call.mover)),
+               None => next.push(call.callee),
+            }
+         }
+      }
+      parents = next;
+   }
+   let [(builder, fits, mover)] = found.as_slice() else {
+      let builders = found.iter().map(|&(at, ..)| at).collect::<Vec<_>>();
+      return Err(format!(
+         "img stores no single ObjectFit::Contain default (slot None, builders below: {builders:x?})"
+      ));
+   };
+   let &[fit] = fits.as_slice() else {
+      return Err(format!(
+         "{builder:#x} stores no single ObjectFit::Contain default: {fits:x?}"
+      ));
+   };
+   let (mover, len) = mover.ok_or_else(|| format!("no call moves {builder:#x}'s Img out"))?;
+   let covers = len.is_some_and(|len| usize::try_from(len).is_ok_and(|len| fit < len));
+   if !moves_field(ix, mover, fit) && !covers {
+      return Err(format!("{mover:#x} does not copy Img field {fit:#x}"));
+   }
+   Ok(fit)
+}
+
+/// Whether the function at `mover` loads the word holding `field` and stores
+/// it at the same offset, moving it from one `Img` into another.
+fn moves_field(ix: &Index<'_>, mover: usize, field: usize) -> bool {
+   let Ok(func) = ix.func(mover) else {
+      return false;
+   };
+   let steps = func.flat_steps();
+   let covers = |offset: isize, size: u8| {
+      usize::try_from(offset).is_ok_and(|from| (from..from + usize::from(size)).contains(&field))
+   };
+   let loaded = steps
+      .iter()
+      .filter_map(|step| {
+         match step.op {
+            Op::Load { offset, size, .. } | Op::VecLoad { offset, size, .. } => {
+               covers(offset, size).then_some(offset)
+            },
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   steps.iter().any(|step| {
+      matches!(
+         step.op,
+         Op::Store { offset, .. } | Op::VecStore { offset, .. } if loaded.contains(&offset)
+      )
+   })
+}
+
 /// Where the style setter at `taker` loads the style box it writes through
 /// from the `Img` it takes second, before it calls out.
 fn setter_box(ix: &Index<'_>, taker: usize) -> Option<usize> {

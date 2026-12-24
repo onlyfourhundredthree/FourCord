@@ -298,52 +298,47 @@ pub(super) fn edit(file: String) {
    std::thread::spawn(move || gpui_theme::edit_file(&path));
 }
 
-/// The theme "Kendi Temanı Oluştur" makes: Discord's dark colors, each a
-/// color picker in its settings, and how round corners are.
-const CUSTOM_THEME: &str = "/**
- * @name Özel Tema
- * @author 4Cord
- * @description Renkleri ve köşeleri dişli simgesinden istediğin gibi ayarla.
- * @param bgfloor color #1e1f22 Arka plan (en koyu)
- * @param bgside color #2b2d31 Kenar çubuğu
- * @param bgmain color #313338 Sohbet alanı
- * @param bgraised color #383a40 Açılır pencereler
- * @param text color #f2f3f5 Yazı
- * @param muted color #b5bac1 Soluk yazı
- * @param accent color #5865f2 Vurgu rengi
- * @param round number 1 0..2 Köşe yuvarlaklığı
- **/
-:root {
-  --bg-1: var(--param-bgfloor);
-  --bg-2: var(--param-bgside);
-  --bg-3: var(--param-bgmain);
-  --bg-4: var(--param-bgraised);
-  --text-1: var(--param-text);
-  --text-3: var(--param-muted);
-  --brand-500: var(--param-accent);
-  --radius-scale: var(--param-round);
-}
-";
-const CUSTOM_NAME: &str = "ozel.theme.css";
+mod creator;
 
-/// Makes the color-picker theme if it isn't there, turns it on and opens its
-/// settings, where every color is picked.
+/// Opens the theme creator for a new theme. An `ozel.theme.css` the old
+/// button made stays a theme like any other.
 pub(super) fn custom_theme() {
-   std::thread::spawn(|| {
-      let file = match import::prepare(CUSTOM_NAME, CUSTOM_THEME.as_bytes()) {
-         Ok(theme) => theme.file,
-         Err(err) => return report(Err(tf("Tema oluşturulamadı: {}", &[&err]))),
-      };
-      if !looks::themes_dir().join(&file).is_file()
-         && let Err(err) = save(CUSTOM_NAME, CUSTOM_THEME.as_bytes())
-      {
-         return report(Err(err));
+   creator::open(None);
+}
+
+/// Opens the theme creator on `file`, a theme it made.
+pub(super) fn edit_in_creator(file: String) {
+   if phoenix_themes::valid_theme_file(&file) {
+      creator::open(Some(file));
+   }
+}
+
+/// Forgets what `file`'s gear picked, now that the file's own values are
+/// newer, and closes its settings dialog showing the old ones.
+fn forget_settings(file: &str) -> Result<(), String> {
+   let shown = {
+      let mut slot = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+      if slot.as_ref().is_some_and(|settings| settings.file == file) {
+         slot.take()
+      } else {
+         None
       }
-      if looks::active_file().as_deref() != Some(file.as_str()) {
-         report(looks::apply_file(Owner::Settings, &file).map(|()| tf("{} teması açıldı", &[&file])));
-      }
-      open_settings(file);
-   });
+   };
+   if let Some(shown) = shown {
+      crate::modal::close_page(shown.shown);
+      crate::modal::recycle_sliders(shown.tree);
+   }
+   // After any save in flight, so it can't bring the old picks back.
+   let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+   UNSAVED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .remove(file);
+   if mana_theme::theme_settings(file).is_empty() {
+      Ok(())
+   } else {
+      mana_theme::set_theme_settings(file, Picked::new())
+   }
 }
 
 pub(super) fn open_folder() {
@@ -942,6 +937,16 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    }
    let text = card_text(b, &theme.name, &desc, None, None);
    let mut controls = b.h_row(8.0, false);
+   if creator::is_creator(&theme.file) {
+      controls = b.push_button(
+         controls,
+         &format!("fourcord-theme-creator-{}", theme.file),
+         t("Düzenle"),
+         BtnVariant::Secondary,
+         BtnSize::Small,
+         Action::CreatorTheme(theme.file.clone()),
+      );
+   }
    if theme.settings
       && let Some(gear) = b.icon_button(
          GEAR_SVG,
@@ -983,14 +988,6 @@ mod tests {
       written,
       written_decimals,
    };
-
-   #[test]
-   fn the_custom_theme_imports_with_a_picker_for_each_setting() {
-      let theme = phoenix_themes::import::prepare(super::CUSTOM_NAME, super::CUSTOM_THEME.as_bytes())
-         .expect("the custom theme imports");
-      assert_eq!(theme.spec.meta.params.len(), 8);
-      assert!(theme.spec.is_active());
-   }
 
    #[test]
    fn fields_write_huge_and_tiny_numbers_short() {

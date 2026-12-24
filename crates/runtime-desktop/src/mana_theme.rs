@@ -47,6 +47,7 @@ use phoenix_themes::{
    ThemeConfig,
    ThemeMode,
    ThemeSpec,
+   Wallpaper,
    elements::Elements,
    load_active_spec,
    load_config,
@@ -205,8 +206,8 @@ struct CachedSpec {
    params:   bool,
    elements: Arc<Elements>,
    /// Its `--background-image` in dark and light mode, a file in the themes
-   /// folder drawn behind the whole window.
-   wallpaper: [Option<String>; 2],
+   /// folder drawn behind the whole window, with how it is drawn.
+   wallpaper: [Option<Wallpaper>; 2],
 }
 
 impl CachedSpec {
@@ -214,7 +215,7 @@ impl CachedSpec {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       let elements = spec.elements();
-      let wallpaper = [ThemeMode::Dark, ThemeMode::Light].map(|mode| spec.background_image(mode));
+      let wallpaper = [ThemeMode::Dark, ThemeMode::Light].map(|mode| spec.wallpaper(mode));
       (dark.is_active() || light.is_active() || !elements.is_empty() || wallpaper.iter().any(Option::is_some))
          .then(|| {
             Self {
@@ -308,7 +309,7 @@ static STATE: LazyLock<Mutex<ThemeState>> = LazyLock::new(Mutex::default);
 
 impl ThemeState {
    /// The picture the theme showing puts behind the window in `mode`.
-   fn wallpaper_for(&self, mode: ThemeMode) -> Option<String> {
+   fn wallpaper_for(&self, mode: ThemeMode) -> Option<Wallpaper> {
       let at = usize::from(mode == ThemeMode::Light);
       self.active_spec.as_ref()?.wallpaper[at].clone()
    }
@@ -1353,6 +1354,28 @@ pub(crate) fn request_apply() {
    crate::backdrop::check_soon();
 }
 
+/// Asks the next [`flush_pending`] to install the one-bit-off color table
+/// (the repaint a color edit makes, which re-renders cached views such as the
+/// Workspace), after which the flush that follows installs the exact table
+/// again. False when nothing can be installed: no hook, or no `ManaTheme`
+/// captured yet. Without that snapshot there is no owned theme to hand
+/// `set_global` (it consumes one, and the live global can't be read back),
+/// so no unchanged-theme `set_global` is possible either.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub(crate) fn nudge_repaint() -> bool {
+   if HOOKS.get().is_none() {
+      return false;
+   }
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   if state.base.is_none() {
+      return false;
+   }
+   state.repaint = true;
+   drop(state);
+   PENDING_APPLY.store(true, Ordering::Release);
+   true
+}
+
 /// Whether the theme showing has a `@shader background`.
 pub fn background_shader() -> bool {
    STATE
@@ -1911,9 +1934,22 @@ fn build_active_colors(
 ) -> (AlignedBuf, ThemeMode, usize, Option<f32>) {
    let mut table = base.clone();
    let Some(spec) = spec else {
+      crate::wallpaper::keep(&[]);
       return (table, base_mode, 0, None);
    };
    let mut resolved = spec.for_mode(base_mode);
+   // `--surface-opacity*` and `--border-opacity` fade its own colors, else
+   // Discord's from `table`, still unpatched here.
+   let faded;
+   if resolved.opacity.is_set() {
+      faded = resolved.faded(|name| {
+         lookup_token_mut(hooks.get_mut, &mut table, name)
+            // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+            .map(|ptr| Color::from_rgba_u32(unsafe { ptr.read() }))
+      });
+      resolved = &faded;
+   }
+   crate::wallpaper::keep(&resolved.kept_surfaces());
    // Its surfaces are translucent for the shader under them, and with none
    // drawing the window behind Discord would show through instead.
    let opaque;

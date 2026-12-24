@@ -173,14 +173,14 @@ pub fn pick(on: bool) -> Recorded {
 }
 
 /// Asks for the flush that puts the quad paint hook in or out, and for the
-/// frame that runs it. The flush runs only inside the Workspace's overlays
-/// render, which a forced redraw alone does not re-run while Discord sits
-/// idle (live 102170: an armed pick saw no flush until a click a minute
-/// on, so the hook never went in and every click found 0 painted paths), so
-/// the Workspace is notified too.
+/// frame that paints with it. Live 102170 (14:56) never ran the flush from
+/// the Workspace's overlays render, which a forced redraw alone does not
+/// re-run while Discord sits idle, so every click found 0 painted paths: the
+/// flush now runs on the UI thread at once, and the overlays get a full
+/// invalidation on top.
 fn wake() {
-   crate::mana_theme::request_apply();
-   crate::modal::refresh_overlays();
+   crate::elements::flush_soon();
+   crate::modal::overlays_changed();
 }
 
 /// Why a click found no painted bounds, for the log: the hook never went in

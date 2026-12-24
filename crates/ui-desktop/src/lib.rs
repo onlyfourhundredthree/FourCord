@@ -385,6 +385,25 @@ pub fn set_on_shutdown(f: fn()) {
    let _ = f;
 }
 
+/// Registers `f` to run on Discord's window thread whenever its main window
+/// is shown, restored or activated; it must return at once. Windows only.
+pub fn set_on_shown(f: fn()) {
+   #[cfg(windows)]
+   webview::set_on_shown(f);
+   #[cfg(not(windows))]
+   let _ = f;
+}
+
+/// Whether Discord's main window is showing: visible and not minimized.
+/// `None` before it is found, and off Windows.
+#[must_use]
+pub fn main_window_shown() -> Option<bool> {
+   #[cfg(windows)]
+   return webview::main_window_shown();
+   #[cfg(not(windows))]
+   None
+}
+
 #[must_use]
 pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)
