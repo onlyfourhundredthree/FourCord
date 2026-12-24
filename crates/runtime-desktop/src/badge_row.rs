@@ -43,6 +43,18 @@ use crate::gpui::{
 /// full profile, in every build from 2.0.101505 to 2.0.102086.
 pub const BADGES_ID: &[u8] = b"profile-badges";
 
+/// A host string next to the profile card's `profile-name` and
+/// `profile-app-tag` on 2.0.102170, where no `profile-badges` container was
+/// found laid out on any profile (no badge row line in that run's log):
+/// taken as the badge row's host there. Unverified against a live layout.
+pub const BADGE_ROW_TARGET_ID: &[u8] = b"badge-row-target";
+
+/// Whether an ID stack entry named `name` hosts a profile's badge row. The
+/// outer one of the two claims it, so a row never goes in twice.
+pub fn is_badges_host(name: &[u8]) -> bool {
+   name == BADGES_ID || name == BADGE_ROW_TARGET_ID
+}
+
 /// One icon (or text) with its tooltip.
 #[derive(Clone)]
 pub struct Item {
@@ -140,6 +152,11 @@ pub fn wanted() -> bool {
 /// out.
 pub fn set_active_count(count: usize) {
    let was = ACTIVE.swap(count, Ordering::AcqRel);
+   if was != count {
+      // A few lines a session: says whether the layout hook looks for
+      // profiles at all, which the placement lines alone can't.
+      log::info!("profile badge decorations: {count} added by plugins");
+   }
    if (was == 0) != (count == 0) {
       // The layout hook goes in or out with the next theme flush.
       crate::mana_theme::request_apply();

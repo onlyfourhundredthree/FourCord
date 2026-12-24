@@ -69,6 +69,10 @@ static RETRIED: AtomicBool = AtomicBool::new(false);
 /// Whether the next flush puts the quad paint hook in again and redraws
 /// everything, for a pick whose click found nothing painted.
 static REDRAW: AtomicBool = AtomicBool::new(false);
+/// Whether a flush put the quad paint hook in for the armed pick, so a click
+/// that found nothing painted can tell a hook that never went in from quads
+/// painted under no ID.
+static HOOKED: AtomicBool = AtomicBool::new(false);
 
 /// What the quad paint hook saw while a pick was armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +110,7 @@ pub(super) fn take_redraw() -> bool {
 /// Logs where the quad paint hook stands after a flush that armed or
 /// disarmed a pick, or retried one.
 pub(super) fn synced(picking: bool, hooked: bool) {
+   HOOKED.store(picking && hooked, Ordering::Release);
    log::info!(
       "pick: {}, the quad paint hook is {}",
       if picking { "armed" } else { "off" },
@@ -132,7 +137,7 @@ pub(super) fn picks() -> (u64, Option<Vec<String>>) {
       log::info!("devtools: pick timed out; {}", Tally::take().line(paths));
       #[cfg(windows)]
       phoenix_ui_desktop::pick_click(false);
-      crate::mana_theme::request_apply();
+      wake();
    }
    (
       PICKS.load(Ordering::Acquire),
@@ -150,6 +155,7 @@ pub fn pick(on: bool) -> Recorded {
    BOUNDS.lock().unwrap_or_else(PoisonError::into_inner).clear();
    let _ = Tally::take();
    RETRIED.store(false, Ordering::Release);
+   HOOKED.store(false, Ordering::Release);
    *ARMED_AT.lock().unwrap_or_else(PoisonError::into_inner) = on.then(Instant::now);
    PICKING.store(on, Ordering::Release);
    #[cfg(windows)]
@@ -157,8 +163,40 @@ pub fn pick(on: bool) -> Recorded {
       phoenix_ui_desktop::set_pick_handler(picked);
       phoenix_ui_desktop::pick_click(on);
    }
-   crate::mana_theme::request_apply();
+   log::info!(
+      "pick: {} by the debug shell; the next Discord frame puts the quad paint hook {}",
+      if on { "arm requested" } else { "disarm requested" },
+      if on { "in" } else { "out" },
+   );
+   wake();
    recorded()
+}
+
+/// Asks for the flush that puts the quad paint hook in or out, and for the
+/// frame that runs it. The flush runs only inside the Workspace's overlays
+/// render, which a forced redraw alone does not re-run while Discord sits
+/// idle (live 102170: an armed pick saw no flush until a click a minute
+/// on, so the hook never went in and every click found 0 painted paths), so
+/// the Workspace is notified too.
+fn wake() {
+   crate::mana_theme::request_apply();
+   crate::modal::refresh_overlays();
+}
+
+/// Why a click found no painted bounds, for the log: the hook never went in
+/// (no frame ran the flush since the pick was armed), it went in but no
+/// frame painted, or every quad painted was unsized or under no ID name,
+/// which the paint-time ID stack would need a layout-time join for.
+const fn why_empty(hooked: bool, tally: Tally) -> &'static str {
+   if !hooked {
+      "the quad paint hook never went in: no Discord frame ran the flush since the pick was armed"
+   } else if tally.quads == 0 {
+      "the quad paint hook was in but no quad was painted: no frame was painted again since"
+   } else if tally.sizeless.saturating_add(tally.nameless) >= tally.quads {
+      "every quad painted had no size or an empty ID stack: paint-time IDs are not readable on this build"
+   } else {
+      "the bounds recorded were dropped before the click"
+   }
 }
 
 /// Where the armed pick's click landed, or none when Esc called it off. On
@@ -168,10 +206,14 @@ fn picked(at: Option<[f32; 2]>) {
    PICKING.store(false, Ordering::Release);
    let bounds = std::mem::take(&mut *BOUNDS.lock().unwrap_or_else(PoisonError::into_inner));
    let tally = Tally::take();
+   let hooked = HOOKED.load(Ordering::Acquire);
    log::info!("{}", tally.line(bounds.len()));
+   if bounds.is_empty() && at.is_some() {
+      log::warn!("pick: nothing painted was recorded: {}", why_empty(hooked, tally));
+   }
    let Some(at) = at else {
       log::info!("devtools: pick called off");
-      crate::mana_theme::request_apply();
+      wake();
       return;
    };
    // Nothing painted was seen: the hook went in after the last frame, or no
@@ -209,7 +251,7 @@ fn picked(at: Option<[f32; 2]>) {
    if path.is_some() {
       light(path);
    } else {
-      crate::mana_theme::request_apply();
+      wake();
    }
 }
 
@@ -226,7 +268,7 @@ fn picking_again() -> bool {
    REDRAW.store(true, Ordering::Release);
    #[cfg(windows)]
    phoenix_ui_desktop::pick_click(true);
-   crate::mana_theme::request_apply();
+   wake();
    true
 }
 
@@ -328,6 +370,23 @@ mod tests {
       assert!(!expired(None, at));
       assert!(!expired(Some(at), at + PICK_TIMEOUT - Duration::from_millis(1)));
       assert!(expired(Some(at), at + PICK_TIMEOUT));
+      // A clock read before the arm (another thread's `now`) is not expired.
+      assert!(!expired(Some(at + Duration::from_secs(1)), at));
+   }
+
+   #[test]
+   fn a_click_that_found_nothing_says_why() {
+      let tally = |quads, sizeless, nameless| {
+         Tally {
+            quads,
+            sizeless,
+            nameless,
+         }
+      };
+      assert!(why_empty(false, tally(0, 0, 0)).contains("never went in"));
+      assert!(why_empty(true, tally(0, 0, 0)).contains("no quad was painted"));
+      assert!(why_empty(true, tally(9, 4, 5)).contains("empty ID stack"));
+      assert!(why_empty(true, tally(9, 0, 9)).contains("empty ID stack"));
    }
 
    #[test]

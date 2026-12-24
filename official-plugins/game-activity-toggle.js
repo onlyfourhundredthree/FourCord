@@ -1,5 +1,5 @@
 // @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
-// @version 1.2.3
+// @version 1.2.5
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -108,8 +108,9 @@ function base64Encode(bytes) {
   return out;
 }
 
-// Calls `visit(fieldNumber, wireType, value)` for each field of `bytes`: a number for a varint,
-// a byte array for a length-delimited field.
+// Calls `visit(fieldNumber, wireType, value, raw)` for each field of `bytes`: `value` is a number
+// for a varint, a byte array for a length-delimited field and the raw 8 or 4 bytes for a fixed64
+// or fixed32 field; `raw` is the whole field as encoded (tag + payload).
 function eachField(bytes, visit) {
   let at = 0;
   const varint = () => {
@@ -124,26 +125,29 @@ function eachField(bytes, visit) {
     return null;
   };
   while (at < bytes.length) {
+    const start = at;
     const key = varint();
     if (key === null) return;
     const number = Math.floor(key / 8);
     const wire = key % 8;
+    let value;
     if (wire === 0) {
-      const value = varint();
+      value = varint();
       if (value === null) return;
-      visit(number, wire, value);
     } else if (wire === 2) {
       const length = varint();
       if (length === null || at + length > bytes.length) return;
-      visit(number, wire, bytes.slice(at, at + length));
+      value = bytes.slice(at, at + length);
       at += length;
-    } else if (wire === 1) {
-      at += 8;
-    } else if (wire === 5) {
-      at += 4;
+    } else if (wire === 1 || wire === 5) {
+      const size = wire === 1 ? 8 : 4;
+      if (at + size > bytes.length) return;
+      value = bytes.slice(at, at + size);
+      at += size;
     } else {
       return;
     }
+    visit(number, wire, value, bytes.slice(start, at));
   }
 }
 
@@ -169,10 +173,28 @@ function showsCurrentGame(proto) {
 
 // A partial PreloadedUserSettings holding only status.show_current_game, which Discord merges
 // into the account's settings.
-function gameActivityPatch(shown) {
+function encodeVarint(number) {
+  const out = [];
+  let rest = number;
+  while (rest >= 0x80) {
+    out.push((rest % 0x80) | 0x80);
+    rest = Math.floor(rest / 0x80);
+  }
+  out.push(rest);
+  return out;
+}
+
+// The patch is sent with the account's current StatusSettings fields (online/idle/dnd/invisible,
+// custom status, expiry) copied over unchanged: a status message holding only show_current_game
+// replaces the whole message on the server, which reset the status to Online.
+function gameActivityPatch(shown, currentStatus) {
   const flag = shown ? [0x08, 0x01] : [];
-  const status = [0x1a, flag.length, ...flag];
-  return base64Encode([0x5a, status.length, ...status]);
+  const status = [];
+  eachField(currentStatus ?? [], (number, _wire, _value, raw) => {
+    if (number !== 3) status.push(...raw);
+  });
+  status.push(0x1a, flag.length, ...flag);
+  return base64Encode([0x5a, ...encodeVarint(status.length), ...status]);
 }
 
 // ---- State ------------------------------------------------------------------------------
@@ -184,6 +206,8 @@ let showCurrentGame = true;
 let trustLocalUntil = 0;
 let refreshing = false;
 let noSessionTold = false;
+// The account's StatusSettings bytes from the last read; null until one succeeds.
+let currentStatus = null;
 
 // Reads the account's real setting, and returns whether it could.
 async function refresh() {
@@ -194,8 +218,10 @@ async function refresh() {
     if (!response.ok) return false;
     const settingsText = response.json()?.settings;
     if (typeof settingsText !== "string") return false;
+    const proto = base64Decode(settingsText);
+    currentStatus = messageField(proto, 11) ?? [];
     if (unloaded || Date.now() < trustLocalUntil) return true;
-    const shown = showsCurrentGame(base64Decode(settingsText));
+    const shown = showsCurrentGame(proto);
     if (shown !== showCurrentGame) {
       showCurrentGame = shown;
       render();
@@ -217,13 +243,18 @@ async function refresh() {
 
 async function toggle() {
   await refresh();
+  if (currentStatus === null) {
+    // Without the current status the write could reset it, so write nothing.
+    phoenix.ui.toast(L("Oyun etkinliği değiştirilemedi", "Couldn't change the game activity"));
+    return;
+  }
   const next = !showCurrentGame;
   showCurrentGame = next;
   trustLocalUntil = Date.now() + 8000;
   render();
   try {
     const response = await phoenix.discord.patch("/users/@me/settings-proto/1", {
-      settings: gameActivityPatch(next),
+      settings: gameActivityPatch(next, currentStatus),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (e) {

@@ -2056,13 +2056,24 @@ declare namespace Phoenix {
     /// item `render` returns as a chip in its `color`, wrapping. `ctx` names the user and, where
     /// Discord fetched the profile for a server, `guildId`. What `render` returns is kept per user
     /// and server until `update()` (every profile) or `update(userId)`; returning nothing or an
-    /// empty array draws no section.
+    /// empty array draws no section. Desktop draws it like Discord's role list: a 12 px title row,
+    /// and each chip a dot in the item's `color` before its text.
     addProfileSection(options: {
       title: string;
       priority?: number;
       render(ctx: ProfileContext): Rendered | Rendered[] | Promise<Rendered | Rendered[]>;
-      /// Desktop: a small text button by the title; `onPress` gets the profile open then.
+      /// Desktop: a small text button at the end of the title row; `onPress` gets the profile
+      /// open then.
       action?: { label: string; onPress(ctx: ProfileContext): void };
+      /// Desktop: the title gets a chevron and a press on it folds the chips away (the title then
+      /// shows their count) or unfolds them. The fold is kept for the section, on every profile,
+      /// until the plugin unloads.
+      collapsible?: boolean;
+      /// Starts a `collapsible` section folded (default false), e.g. from `phoenix.storage`.
+      collapsed?: boolean;
+      /// Called after each press on a `collapsible` title, `true` when it folded, so the plugin
+      /// can remember it.
+      onToggle?(collapsed: boolean): void;
     }): Remover;
     /// A tab of its own on profiles, after Phoenix's tabs. `render` runs when the profile opens
     /// (not when the tab is picked), and its page stays until `update`.

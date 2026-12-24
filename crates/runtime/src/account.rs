@@ -116,6 +116,14 @@ impl State {
       }
    }
 
+   /// [`Self::read`], also returning the account read when it is the first
+   /// one in front, where plugins started.
+   fn read_first(&mut self, reading: FrontAccount, now: u64) -> (bool, Option<u64>) {
+      let before = self.front;
+      let settling = self.read(reading, now);
+      (settling, before.is_none().then_some(self.front).flatten())
+   }
+
    /// The worker's next job, or `None` once it stops.
    fn next(&mut self) -> Option<Job> {
       if std::mem::take(&mut self.check) {
@@ -161,11 +169,17 @@ pub fn current_user() -> Option<u64> {
    if let FrontAccount::User(user) = reading {
       // The account a plugin starts from is where the next switch is told
       // from.
+      let mut started = None;
       wake(|state| {
-         if state.read(reading, now()) {
+         let (settling, first) = state.read_first(reading, now());
+         started = first;
+         if settling {
             state.check = true;
          }
       });
+      if let Some(front) = started {
+         log_front(front);
+      }
       return Some(user);
    }
    crate::store::current_user(&crate::state()?.files_dir())
@@ -240,7 +254,11 @@ fn work(mut running: Running) {
       };
       match job {
          Job::Check => {
-            let settling = state().read(front_account(), now());
+            let reading = front_account();
+            let (settling, started) = state().read_first(reading, now());
+            if let Some(front) = started {
+               log_front(front);
+            }
             if settling {
                // Read again once a new account had time to settle; the
                // worker stays up meanwhile so switches keep their order.
@@ -253,8 +271,25 @@ fn work(mut running: Running) {
    }
 }
 
+/// One line saying who is in front, what named it, and whose sessions are
+/// kept, at startup and on each switch. Ids are cut to their last four digits.
+fn log_front(user: u64) {
+   let source = crate::state()
+      .and_then(|state| crate::store::front_account_from(&state.files_dir()))
+      .filter(|(id, _)| id.parse() == Ok(user))
+      .map_or("the platform", |(_, source)| source.describe());
+   let sessions = crate::discord::session_accounts();
+   let sessions = if sessions.is_empty() {
+      "none".to_owned()
+   } else {
+      sessions.join(", ")
+   };
+   log::info!("account: front …{:04} from {source}; sessions {sessions}", user % 10_000);
+}
+
 fn tell(user: u64) {
    log::info!("account: another signed-in account came to the front");
+   log_front(user);
    if let Some(host) = crate::wasm::host() {
       host.account_switched(user);
    }

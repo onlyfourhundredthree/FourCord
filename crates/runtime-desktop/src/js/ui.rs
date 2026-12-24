@@ -616,6 +616,10 @@ pub struct DesktopSection<'js> {
    pub render:   Function<'js>,
    /// The id the title's button presses with, and its label.
    pub action:   Option<(u64, String)>,
+   /// Whether a press on the title folds the chips away.
+   pub collapsible: bool,
+   /// Told each fold (`true`) or unfold, so the plugin can remember it.
+   pub on_toggle: Option<Function<'js>>,
 }
 
 /// Set on the press ids of profile section buttons, which share the composer
@@ -669,6 +673,7 @@ fn store_section(
          title: section.title.clone(),
          chips,
          action: section.action.clone(),
+         collapsible: section.collapsible,
       }
    });
    crate::profile_section::store(key, section.id, drawn, generation);
@@ -721,6 +726,28 @@ fn render_profile_sections_in<'js>(ctx: &Ctx<'js>, key: crate::profile_section::
    }
 }
 
+/// Tells section `id`'s plugin it was folded (`true`) or unfolded.
+pub fn profile_section_toggled(engine: &Engine, id: u64, folded: bool) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .profile_sections
+         .borrow()
+         .iter()
+         .find(|section| section.id == id)
+         .and_then(|section| Some((section.plugin.clone(), section.on_toggle.clone()?)));
+      drop(registry);
+      let Some((plugin, on_toggle)) = found else {
+         return;
+      };
+      if let Err(err) = on_toggle.call::<_, Value<'_>>((folded,)).catch(&ctx) {
+         log::error!("[{plugin}] addProfileSection onToggle: {err}");
+      }
+   });
+}
+
 /// `phoenix.ui.addProfileSection`: chips under the role list of a server
 /// member's profile, with an optional button by the title.
 fn add_profile_section<'js>(
@@ -743,6 +770,9 @@ fn add_profile_section<'js>(
       },
       None => None,
    };
+   let collapsible = options.get::<_, Option<bool>>("collapsible")?.unwrap_or(false);
+   let collapsed = options.get::<_, Option<bool>>("collapsed")?.unwrap_or(false);
+   let on_toggle = options.get::<_, Option<Function<'js>>>("onToggle")?;
    // A promise job of an unloaded plugin can still get here.
    if granted(ctx, plugin).is_none() {
       return noop_handle(ctx);
@@ -751,6 +781,9 @@ fn add_profile_section<'js>(
       return noop_handle(ctx);
    };
    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+   if collapsible {
+      crate::profile_section::set_folded(id, collapsed);
+   }
    let press = SECTION_PRESS | id;
    let action = match action {
       Some((label, on_press)) => {
@@ -784,6 +817,8 @@ fn add_profile_section<'js>(
          title,
          render,
          action,
+         collapsible,
+         on_toggle,
       });
       list.len()
    };
@@ -803,6 +838,7 @@ fn add_profile_section<'js>(
       let before = list.len();
       list.retain(|section| section.id != id);
       if list.len() != before {
+         crate::profile_section::forget(id);
          crate::profile_section::set_active_count(list.len());
          crate::profile_section::clear(None);
       }
@@ -821,7 +857,13 @@ fn add_profile_section<'js>(
 pub fn unload_profile_sections(registry: &Desktop<'_>, name: &str) {
    let mut list = registry.profile_sections.borrow_mut();
    let before = list.len();
-   list.retain(|section| section.plugin != name);
+   list.retain(|section| {
+      let keep = section.plugin != name;
+      if !keep {
+         crate::profile_section::forget(section.id);
+      }
+      keep
+   });
    if list.len() != before {
       crate::profile_section::set_active_count(list.len());
       crate::profile_section::clear(None);

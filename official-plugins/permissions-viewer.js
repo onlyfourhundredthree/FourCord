@@ -1,5 +1,5 @@
 // @description Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca "İzinleri Görüntüle" seçeneği ekler.
-// @version 1.4.4
+// @version 1.5.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord
@@ -330,14 +330,16 @@ const loadServer = (g) =>
   }, SERVER_TTL);
 const loadGuild = async (g) => (await loadServer(g)).guild;
 const loadRoles = async (g) => (await loadServer(g)).roles;
-const loadProfile = (g, u) => {
+// `wait`: give Discord's own fetch a moment first (a popout opening fetches the profile itself;
+// a right click does not, so that path asks the API at once).
+const loadProfile = (g, u, wait = true) => {
   const key = `m:${g}:${u}`;
   return cached(key, async () => {
     const member = await stored("members", `${pad(g)}:${pad(u)}`);
     if (Array.isArray(member?.roles)) {
       return { user: member.user ?? { id: String(u) }, guild_member: { ...member, roles: member.roles.map(String) } };
     }
-    await discordsOwn(key);
+    if (wait) await discordsOwn(key);
     const own = cache.get(key);
     if (own && Date.now() - own.at < TTL) return own.value;
     return api(`/users/${u}/profile?with_mutual_guilds=false&guild_id=${g}`);
@@ -428,8 +430,14 @@ async function entriesFor(target, guildId) {
         : { kind: "unknown-role", id: o.id, name: L("Bilinmeyen Rol", "Unknown Role"), allow: big(o.allow), deny: big(o.deny) });
     return { name: `#${channel.name ?? target.id}`, entries: [...roleEntries, ...members] };
   }
-  // user
-  const profile = await loadProfile(guildId, target.id);
+  // user: a member Discord can't tell us about (left the server, no session yet) still gets
+  // @everyone, the floor of what they'd have, rather than no dialog at all.
+  let profile = null;
+  try {
+    profile = await loadProfile(guildId, target.id, target.wait ?? true);
+  } catch (e) {
+    phoenix.log.warn("permissions-viewer: üye alınamadı", e);
+  }
   const member = profile?.guild_member;
   const { held, owner } = guildPerms(guild, roles, member?.roles ?? [], target.id);
   const entries = sortRoles(held).map((r) => roleEntry(r, guildId));
@@ -559,7 +567,7 @@ async function openModal(target, guildId) {
 // runtime passes the popout's server, falling back to the open one.
 async function chips(ctx) {
   const userId = ctx.userId;
-  const guildId = ctx.guildId ?? phoenix.navigation.current()?.guildId;
+  const guildId = ctx.guildId ?? here();
   if (!userId || !guildId) return null;
   const [guild, roles, profile] = await Promise.all([
     loadGuild(guildId),
@@ -584,8 +592,19 @@ async function chips(ctx) {
   return out;
 }
 
+// Folded by default like a long list should be; the last fold is remembered.
+const FOLD_KEY = "sectionCollapsed";
 const section = phoenix.ui.addProfileSection({
   title: L("İzinler", "Permissions"),
+  collapsible: true,
+  collapsed: phoenix.storage.get(FOLD_KEY) ?? true,
+  onToggle(collapsed) {
+    try {
+      phoenix.storage.set(FOLD_KEY, collapsed);
+    } catch (e) {
+      phoenix.log.warn("permissions-viewer: katlama kaydedilemedi", e);
+    }
+  },
   async render(ctx) {
     try {
       return await chips(ctx);
@@ -597,8 +616,9 @@ const section = phoenix.ui.addProfileSection({
   action: {
     label: L("Detaylar", "Details"),
     onPress: (ctx) => {
-      const g = ctx.guildId ?? phoenix.navigation.current()?.guildId;
+      const g = ctx.guildId ?? here();
       if (ctx.userId && g) openModal({ kind: "user", id: ctx.userId }, g);
+      else phoenix.ui.toast(L("Bu profil bir sunucuda açılmadı", "This profile wasn't opened in a server"));
     },
   },
 });
@@ -606,18 +626,31 @@ const section = phoenix.ui.addProfileSection({
 // ---------------------------------------------------------------- menus
 
 // The only other entry: "View Permissions" on a person's right click menu
-// (the member list, a message's author).
+// (the member list, a message's author). The menu's own server wins over the
+// open one; in DMs (no server) the row is hidden.
+function here() {
+  try {
+    return phoenix.navigation.current()?.guildId ?? null;
+  } catch {
+    return null;
+  }
+}
 const removers = [section];
 if (phoenix.ui.addMenuAction) {
-  const nav = () => phoenix.navigation.current()?.guildId ?? null;
+  const menuGuild = (ctx) => ctx?.guildId ?? here();
   removers.push(
     phoenix.ui.addMenuAction({
       target: "user",
       label: L("İzinleri Görüntüle", "View Permissions"),
-      visible: () => !!nav(),
+      visible: (ctx) => !!menuGuild(ctx),
       onPress: (ctx) => {
-        const g = nav();
-        if (g) openModal({ kind: "user", id: ctx.userId ?? ctx.id }, g);
+        const g = menuGuild(ctx);
+        const id = ctx?.userId ?? ctx?.id;
+        if (!g || !id) {
+          phoenix.ui.toast(L("İzinler yalnızca sunucularda gösterilir", "Permissions only show in servers"));
+          return;
+        }
+        openModal({ kind: "user", id, wait: false }, g);
       },
     }),
   );

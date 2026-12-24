@@ -193,6 +193,35 @@ fn roaming_dirs(files: &Path) -> Vec<PathBuf> {
    dirs
 }
 
+/// What named the account [`front_account`] returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontSource {
+   /// `session.json`'s user, which runs this run.
+   Session,
+   /// The prefs' main account, which runs this run.
+   Main,
+   /// No named account runs yet: the one whose cache Discord wrote last.
+   Guess,
+}
+
+impl FrontSource {
+   /// Whether this run saw the account run: a request or a client of its own.
+   #[must_use]
+   pub const fn proven(self) -> bool {
+      !matches!(self, Self::Guess)
+   }
+
+   /// For logs.
+   #[must_use]
+   pub const fn describe(self) -> &'static str {
+      match self {
+         Self::Session => "session.json (running)",
+         Self::Main => "the prefs' main account (running)",
+         Self::Guess => "the newest account cache (not running yet)",
+      }
+   }
+}
+
 /// The account Desktop runs.
 ///
 /// `session.json`'s user first: Desktop starts with it and its switcher
@@ -205,27 +234,59 @@ fn roaming_dirs(files: &Path) -> Vec<PathBuf> {
 /// data root on a run that can't, so the newer copy goes first.
 #[must_use]
 pub fn front_account(files: &Path) -> Option<String> {
+   front_account_from(files).map(|(id, _)| id)
+}
+
+/// [`front_account`], with what named it.
+#[must_use]
+pub fn front_account_from(files: &Path) -> Option<(String, FrontSource)> {
    front_account_by(files, running)
 }
 
 /// [`front_account`], with `running` telling which accounts run.
-fn front_account_by(files: &Path, running: impl Fn(&str) -> bool) -> Option<String> {
+fn front_account_by(files: &Path, running: impl Fn(&str) -> bool) -> Option<(String, FrontSource)> {
    // The files are read under no other lock, and `running` runs after.
    let (sessions, mains) = named_accounts(files);
-   pick_front(&sessions, &mains, running)
+   pick_front(&sessions, &mains, running, |id| cache_written(files, id))
+}
+
+/// When Discord last wrote account `id`'s cache.
+fn cache_written(files: &Path, id: &str) -> Option<SystemTime> {
+   fs::metadata(files.join("store").join(id).join("cache.sqlite"))
+      .ok()?
+      .modified()
+      .ok()
 }
 
 /// The front account out of `session.json`'s users and the prefs' main
 /// accounts, each newest first.
-fn pick_front(sessions: &[String], mains: &[String], running: impl Fn(&str) -> bool) -> Option<String> {
+///
+/// Before any named account runs (a plugin asking at launch, before
+/// Discord's first request), the one whose cache was written last stands in:
+/// Stable 102170 kept a two-day-old `session.json` naming an account whose
+/// cache was as old, while the account in use wrote its cache minutes before.
+fn pick_front(
+   sessions: &[String],
+   mains: &[String],
+   running: impl Fn(&str) -> bool,
+   written: impl Fn(&str) -> Option<SystemTime>,
+) -> Option<(String, FrontSource)> {
    let session = sessions.first();
    if let Some(id) = session.filter(|id| running(id)) {
-      return Some(id.clone());
+      return Some((id.clone(), FrontSource::Session));
    }
    if let Some(id) = mains.iter().find(|id| running(id)) {
-      return Some(id.clone());
+      return Some((id.clone(), FrontSource::Main));
    }
-   session.or_else(|| mains.first()).cloned()
+   // `session.json`'s user wins a tie, as when neither has a cache.
+   let mut best: Option<(&String, Option<SystemTime>)> = None;
+   for id in session.into_iter().chain(mains) {
+      let at = written(id);
+      if best.is_none_or(|(_, best_at)| at > best_at) {
+         best = Some((id, at));
+      }
+   }
+   best.map(|(id, _)| (id.clone(), FrontSource::Guess))
 }
 
 /// The users `session.json` names and the main accounts the prefs name, each
@@ -597,11 +658,21 @@ mod tests {
          r#"{"desktop.main_account":"2","other":"1"}"#,
       )
       .unwrap();
-      assert_eq!(front_account_by(&files, |id| id == "2").as_deref(), Some("2"));
+      assert_eq!(
+         front_account_by(&files, |id| id == "2"),
+         Some(("2".to_owned(), FrontSource::Main))
+      );
       // A running `session.json` account keeps its place.
-      assert_eq!(front_account_by(&files, |_| true).as_deref(), Some("5"));
-      // Without a running account named, `session.json` still wins.
-      assert_eq!(front_account(&files).as_deref(), Some("5"));
+      assert_eq!(
+         front_account_by(&files, |_| true),
+         Some(("5".to_owned(), FrontSource::Session))
+      );
+      // Before either runs (Stable 102170 at launch), the stale `session.json`
+      // account gives way to the one whose cache Discord wrote last.
+      assert_eq!(
+         front_account_by(&files, |_| false),
+         Some(("2".to_owned(), FrontSource::Guess))
+      );
       fs::remove_file(files.join("roaming_prefs.json")).unwrap();
       fs::remove_file(files.join("device_prefs.json")).unwrap();
       assert_eq!(database(&files).unwrap(), stale);
@@ -613,9 +684,47 @@ mod tests {
       let ids = |list: &[&str]| list.iter().map(|&id| id.to_owned()).collect::<Vec<_>>();
       let (sessions, mains) = (ids(&["7"]), ids(&["8", "9"]));
       let session = |id: &str| id == "9";
-      assert_eq!(pick_front(&sessions, &mains, session).as_deref(), Some("9"));
-      assert_eq!(pick_front(&sessions, &mains, |_| false).as_deref(), Some("7"));
-      assert_eq!(pick_front(&[], &mains, |_| false).as_deref(), Some("8"));
+      let none = |_: &str| None;
+      let pick = |sessions: &[String], running: &dyn Fn(&str) -> bool| {
+         pick_front(sessions, &mains, running, none)
+      };
+      assert_eq!(pick(&sessions, &session), Some(("9".to_owned(), FrontSource::Main)));
+      assert_eq!(pick(&sessions, &|_| false), Some(("7".to_owned(), FrontSource::Guess)));
+      assert_eq!(pick(&[], &|_| false), Some(("8".to_owned(), FrontSource::Guess)));
+   }
+
+   #[test]
+   fn before_any_account_runs_the_newest_cache_stands_in() {
+      let ids = |list: &[&str]| list.iter().map(|&id| id.to_owned()).collect::<Vec<_>>();
+      let now = SystemTime::now();
+      let day = Duration::from_hours(24);
+      // Stable 102170: `session.json` names …9772 (cache two days old), the
+      // prefs name …3418 (cache written this run).
+      let written = |id: &str| match id {
+         "9772" => Some(now - 2 * day),
+         "3418" => Some(now),
+         _ => None,
+      };
+      let (sessions, mains) = (ids(&["9772"]), ids(&["3418"]));
+      assert_eq!(
+         pick_front(&sessions, &mains, |_| false, written),
+         Some(("3418".to_owned(), FrontSource::Guess))
+      );
+      // Once …3418 sends a request it is proven.
+      assert_eq!(
+         pick_front(&sessions, &mains, |id| id == "3418", written),
+         Some(("3418".to_owned(), FrontSource::Main))
+      );
+      // A running `session.json` account still wins over a newer cache.
+      assert_eq!(
+         pick_front(&sessions, &mains, |id| id == "9772", written),
+         Some(("9772".to_owned(), FrontSource::Session))
+      );
+      // With no caches, `session.json`'s user wins the tie.
+      assert_eq!(
+         pick_front(&sessions, &mains, |_| false, |_| None),
+         Some(("9772".to_owned(), FrontSource::Guess))
+      );
    }
 
    #[test]

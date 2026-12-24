@@ -1272,7 +1272,8 @@ unsafe fn roles_parent(window: usize, div: *mut u8) -> bool {
 
 /// Puts the plugins' profile badge decorations last in `div`, right of its
 /// box, when it is the outermost container of a profile's badge row: the
-/// first laid out under the `profile-badges` ID, within [`ROLES_DEPTH`]
+/// first laid out under the `profile-badges` ID (or 2.0.102170's
+/// `badge-row-target`, [`crate::badge_row::is_badges_host`]), within [`ROLES_DEPTH`]
 /// entries of the top of the ID stack. Whether it is that container, so the
 /// ones inside it are not.
 ///
@@ -1292,9 +1293,10 @@ unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
       return false;
    };
    let len = stack.len();
-   let Some(at) = claim(&BADGES_CLAIM, window, &stack, crate::badge_row::BADGES_ID) else {
+   let Some(at) = claim_by(&BADGES_CLAIM, window, &stack, crate::badge_row::is_badges_host) else {
       return false;
    };
+   let host = if stack.name(at) == Some(crate::badge_row::BADGES_ID) { "profile-badges" } else { "badge-row-target" };
    let user = crate::badge_row::current();
    let by_name = user.is_some_and(|user| crate::badge_row::name_drawn(window, user));
    let spot = crate::badge_row::Spot::Badges { by_name };
@@ -1305,12 +1307,13 @@ unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
    if BADGES_SAID.replace(Some(said)) != Some(said) && LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
       log::info!(
          target: BADGES_LOG,
-         "profile badge decorations: badge row found on the {} ({} ID(s) under profile-badges), user {}, \
-          name row has its items: {by_name}, drawing here: {}",
+         "profile badge decorations: badge row found on the {} ({} ID(s) under {host}), user {}, \
+          name row has its items: {by_name}, drawing here: {} ({})",
          surface_now,
          len - 1 - at,
          user.map_or_else(|| "unknown".to_owned(), |user| user.to_string()),
          if row.is_some() { "yes" } else { "nothing (no items yet)" },
+         describe(&stack),
       );
    }
    if let Some(row) = row {
@@ -1341,15 +1344,20 @@ type BadgesSaid = (&'static str, Option<u64>, bool, bool);
 /// `dm-profile-aside`, the popout under `profile-popout`. Walks the whole
 /// stack, so only for a claimed container.
 fn surface(stack: &Stack<'_>) -> &'static str {
-   let mut surface = "profile";
+   profile_surface(stack).unwrap_or("profile")
+}
+
+/// [`surface`], `None` where `stack` is under none of those IDs.
+fn profile_surface(stack: &Stack<'_>) -> Option<&'static str> {
+   let mut surface = None;
    for name in stack.names(0) {
       if name.starts_with(b"fp-") || name.starts_with(b"full-profile") {
-         return "full profile";
+         return Some("full profile");
       }
       if name == b"dm-profile-aside" || name.starts_with(b"side-panel-dm-profile") {
-         surface = "side profile";
-      } else if name == b"profile-popout" && surface == "profile" {
-         surface = "popout";
+         surface = Some("side profile");
+      } else if name == b"profile-popout" && surface.is_none() {
+         surface = Some("popout");
       }
    }
    surface
@@ -1378,6 +1386,7 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
    let Some(stack) = (unsafe { found.stack(window) }) else {
       return;
    };
+   profile_ids(&stack);
    if claim(&NAME_CLAIM, window, &stack, crate::badge_row::NAME_ROW_ID).is_none() {
       return;
    }
@@ -1402,6 +1411,103 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
          describe(&stack),
       );
    }
+}
+
+/// Names [`profile_ids`] logs at most, then it stops looking.
+const PROFILE_IDS_MOST: usize = 24;
+
+/// Names off any profile [`profile_ids`] keeps passing over, so it walks
+/// their stacks once each; past these it no longer looks at new ones.
+const PROFILE_IDS_SKIPPED: usize = 64;
+
+/// Profile frames [`profile_ids`] looks through at most, counted each time the
+/// first ID it logged lays out again: a profile lays out every frame it shows.
+const PROFILE_IDS_FRAMES: u32 = 600;
+
+thread_local! {
+   /// Hashes of the names [`profile_ids`] logged, and of those it passed over.
+   static PROFILE_IDS: RefCell<(Vec<u64>, Vec<u64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+   /// The profile frames [`profile_ids`] has seen.
+   static PROFILE_IDS_SEEN: Cell<u32> = const { Cell::new(0) };
+   /// Set once [`profile_ids`] reached [`PROFILE_IDS_MOST`] or
+   /// [`PROFILE_IDS_FRAMES`], after which it does nothing.
+   static PROFILE_IDS_DONE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Logs, once each and [`PROFILE_IDS_MOST`] in all, the IDs with `badge` or
+/// `name` in them near the top of `stack` on a profile (under one of the IDs
+/// [`surface`] knows), with their path: where a build moved a profile's badge
+/// row or display name row, the next run's log names the IDs to place the
+/// decorations by. A few byte compares per `Div` (the top [`ROLES_DEPTH`]
+/// names), the whole stack only for a name not seen before, and nothing once
+/// [`PROFILE_IDS_MOST`] names or [`PROFILE_IDS_FRAMES`] profile frames went by.
+fn profile_ids(stack: &Stack<'_>) {
+   if PROFILE_IDS_DONE.try_with(Cell::get).unwrap_or(true) {
+      return;
+   }
+   let _ = PROFILE_IDS.try_with(|ids| {
+      let Ok(mut ids) = ids.try_borrow_mut() else {
+         return;
+      };
+      let (logged, skipped) = &mut *ids;
+      let stop = || {
+         let _ = PROFILE_IDS_DONE.try_with(|done| done.set(true));
+      };
+      if logged.len() >= PROFILE_IDS_MOST {
+         stop();
+         return;
+      }
+      let len = stack.len();
+      let has = |name: &[u8], part: &[u8]| name.windows(part.len()).any(|bytes| bytes == part);
+      for index in len.saturating_sub(ROLES_DEPTH)..len {
+         let Some(name) = stack.name(index) else {
+            continue;
+         };
+         if !(has(name, b"badge") || has(name, b"name")) {
+            continue;
+         }
+         let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+         for &byte in name {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+         }
+         if logged.first() == Some(&hash) {
+            let seen = PROFILE_IDS_SEEN
+               .try_with(|seen| {
+                  seen.set(seen.get().saturating_add(1));
+                  seen.get()
+               })
+               .unwrap_or(PROFILE_IDS_FRAMES);
+            if seen >= PROFILE_IDS_FRAMES {
+               stop();
+               return;
+            }
+         }
+         if logged.contains(&hash) || skipped.contains(&hash) {
+            continue;
+         }
+         if skipped.len() >= PROFILE_IDS_SKIPPED && !name.starts_with(b"profile") {
+            continue;
+         }
+         // The whole stack, once per new name.
+         let Some(surface_now) = profile_surface(stack) else {
+            if skipped.len() < PROFILE_IDS_SKIPPED {
+               skipped.push(hash);
+            }
+            continue;
+         };
+         logged.push(hash);
+         log::info!(
+            target: BADGES_LOG,
+            "profile badge decorations: ID {:?} on the {surface_now}: {}",
+            String::from_utf8_lossy(name),
+            describe(stack),
+         );
+         if logged.len() >= PROFILE_IDS_MOST {
+            stop();
+            return;
+         }
+      }
+   });
 }
 
 /// Counts the ID path of `div`, if it has an ID, for the debug shell, and

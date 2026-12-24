@@ -229,9 +229,19 @@ fn listed() -> Vec<Official> {
 /// `listed` ones this loader has no copy of, less the retired ones. A listed
 /// id that `blocked` (a community plugin or a draft owns the name) is skipped.
 fn choose(listed: &[Official], built_in: &[Official], blocked: impl Fn(&str) -> bool) -> Vec<Official> {
+   // The site's entry wins unless this loader was built with a newer version
+   // of the plugin: a site still listing an older copy (its cache, or a push
+   // it hasn't read yet) must not hold a fresh loader's plugins back.
    let mut all: Vec<Official> = built_in
       .iter()
-      .map(|entry| listed.iter().find(|site| site.id == entry.id).unwrap_or(entry).clone())
+      .map(|entry| {
+         listed
+            .iter()
+            .find(|site| site.id == entry.id)
+            .filter(|site| crate::update::newer_version(&entry.version, &site.version) != Some(true))
+            .unwrap_or(entry)
+            .clone()
+      })
       .collect();
    for site in listed {
       if !built_in.iter().any(|entry| entry.id == site.id) && !blocked(&site.id) {
@@ -545,6 +555,21 @@ mod tests {
       let list = choose(&site, &built_in, |_| false);
       assert_eq!(ids(list.clone()), ["a", "b", "brand-new"]);
       assert_eq!(list[0].name, "Site", "site metadata wins for a shared id");
+   }
+
+   #[test]
+   fn a_site_listing_an_older_copy_does_not_hold_back_the_built_in_one() {
+      let mut ours = entry("a");
+      ours.version = "1.5.2".to_owned();
+      let mut stale = entry("a");
+      stale.version = "1.5.1".to_owned();
+      stale.name = "Site".to_owned();
+      let list = choose(&[stale], &[ours.clone()], |_| false);
+      assert_eq!(list[0].version, "1.5.2", "the newer built-in copy wins");
+      let mut fresh = entry("a");
+      fresh.version = "1.6.0".to_owned();
+      let list = choose(&[fresh], &[ours], |_| false);
+      assert_eq!(list[0].version, "1.6.0", "a newer site copy still wins");
    }
 
    #[test]

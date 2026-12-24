@@ -10,10 +10,15 @@
 //! profile Discord fetched last, and the server from that fetch's `guild_id`,
 //! else the server open now. Plugins render on a worker thread and
 //! what they return is kept per user and server, so the layout never waits on
-//! them.
+//! them. A collapsible section's title row folds its chips away on a press;
+//! whether it is folded is kept per section, not per profile, like Discord's
+//! own role list.
 
 use std::{
    collections::HashMap,
+   ffi::c_void,
+   panic,
+   ptr,
    sync::{
       LazyLock,
       Mutex,
@@ -34,6 +39,7 @@ use crate::gpui::{
    Piece,
    RawAnyElement,
    RawDiv,
+   RcFnVtbl,
 };
 
 /// Whether `name` is the ID Discord gives the role list's host on the profile
@@ -61,14 +67,34 @@ pub struct Section {
    /// The button at the end of the title: the id its press sends, and its
    /// label.
    pub action:   Option<(u64, String)>,
+   /// Whether a press on the title row folds the chips away.
+   pub collapsible: bool,
 }
 
 /// Profiles whose sections are kept before all are asked again.
 const MAX_CACHE_ENTRIES: usize = 256;
+/// Discord's profile section headers and role chips are both 12 px.
 const TITLE_PX: f32 = 12.0;
 const CHIP_PX: f32 = 12.0;
+/// The role colour dot ahead of a chip's text.
+const DOT_REMS: f32 = 0.75;
 const ALIGN_CENTER: u8 = 4;
 const FLEX_WRAP: u8 = 1;
+const JUSTIFY_SPACE_BETWEEN: u8 = 6;
+/// Folded / unfolded, as the gpui dropdowns draw theirs.
+const CHEVRON_FOLDED: &str = "\u{25b8}";
+const CHEVRON_OPEN: &str = "\u{25be}";
+
+/// Work for the plugin thread.
+enum Job {
+   /// Ask every section for this profile.
+   Render(Key),
+   /// Section `id` was folded (`true`) or unfolded: tell its plugin.
+   Toggled(u64, bool),
+}
+
+/// Whether each collapsible section is folded, by section id.
+static FOLDED: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
 
 /// How many sections plugins added.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -77,7 +103,7 @@ static CACHE: LazyLock<Mutex<HashMap<Key, Vec<Section>>>> = LazyLock::new(Mutex:
 /// Bumped whenever the cache is dropped, so sections rendered before are not
 /// kept.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static WORKER: OnceLock<mpsc::Sender<Key>> = OnceLock::new();
+static WORKER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 /// Held while the worker starts, so two threads never start one each.
 static STARTING: Mutex<()> = Mutex::new(());
 
@@ -159,7 +185,7 @@ fn lookup(key: Key) -> Vec<Section> {
    // Rendered sections land in this entry as they come.
    cache.insert(key, Vec::new());
    drop(cache);
-   if worker().is_none_or(|tx| tx.send(key).is_err()) {
+   if worker().is_none_or(|tx| tx.send(Job::Render(key)).is_err()) {
       // Nothing renders it, so a later lookup asks again.
       CACHE
          .lock()
@@ -171,7 +197,7 @@ fn lookup(key: Key) -> Vec<Section> {
 
 /// The thread plugins render on, started the first time it is needed and
 /// kept only once it runs, so a failed start is tried again.
-fn worker() -> Option<&'static mpsc::Sender<Key>> {
+fn worker() -> Option<&'static mpsc::Sender<Job>> {
    if let Some(tx) = WORKER.get() {
       return Some(tx);
    }
@@ -179,13 +205,17 @@ fn worker() -> Option<&'static mpsc::Sender<Key>> {
    if let Some(tx) = WORKER.get() {
       return Some(tx);
    }
-   let (tx, rx) = mpsc::channel::<Key>();
+   let (tx, rx) = mpsc::channel::<Job>();
    match std::thread::Builder::new()
       .name("fourcord-profile-sections".to_owned())
       .spawn(move || {
-         while let Ok(key) = rx.recv() {
-            if let Some(engine) = phoenix_runtime::engine() {
-               crate::js::ui::render_profile_sections(&engine, key);
+         while let Ok(job) = rx.recv() {
+            let Some(engine) = phoenix_runtime::engine() else {
+               continue;
+            };
+            match job {
+               Job::Render(key) => crate::js::ui::render_profile_sections(&engine, key),
+               Job::Toggled(id, folded) => crate::js::ui::profile_section_toggled(&engine, id, folded),
             }
          }
       }) {
@@ -195,6 +225,82 @@ fn worker() -> Option<&'static mpsc::Sender<Key>> {
          None
       },
    }
+}
+
+/// Starts section `id` folded or not (`addProfileSection`'s `collapsed`).
+pub fn set_folded(id: u64, folded: bool) {
+   FOLDED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(id, folded);
+}
+
+/// Forgets section `id`'s fold once its plugin took it away.
+pub fn forget(id: u64) {
+   FOLDED.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+}
+
+fn folded(id: u64) -> bool {
+   FOLDED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(&id)
+      .copied()
+      .unwrap_or(false)
+}
+
+/// Folds section `id` if it was open, else opens it; true when it is folded
+/// now.
+fn toggle(id: u64) -> bool {
+   let mut map = FOLDED.lock().unwrap_or_else(PoisonError::into_inner);
+   let now = !map.get(&id).copied().unwrap_or(false);
+   map.insert(id, now);
+   now
+}
+
+/// A press on a section's title row. It is zero-sized, so the section id
+/// rides in its data pointer, which GPUI never reads or frees.
+static TOGGLE_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     title_press as *const c_void,
+   call_mut:      title_press as *const c_void,
+   call:          title_press as *const c_void,
+   extra:         ptr::null(),
+};
+
+const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+/// Runs on the UI thread, so it only flips the fold, asks for a frame and
+/// leaves the plugin's `onToggle` to the plugin thread.
+unsafe fn title_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+         return;
+      }
+      // SAFETY: GPUI passes the live `MouseDownEvent`, whose button byte sits
+      // at `BUTTON` (as the composer buttons read it).
+      let right = !event.is_null()
+         && unsafe { event.add(crate::double_click::BUTTON).read() } == crate::double_click::RIGHT;
+      if right {
+         return;
+      }
+      let id = data as u64;
+      let folded = toggle(id);
+      crate::accessories::invalidate_discord_windows();
+      if let Some(tx) = worker() {
+         let _ = tx.send(Job::Toggled(id, folded));
+      }
+   });
 }
 
 /// The sections of the profile open now, a column to put last in its role
@@ -213,8 +319,9 @@ pub fn element() -> Option<RawAnyElement> {
    }
    let mut column = gpui::v_stack(0.0)?;
    gpui::style_div(&mut column, |s| {
-      s.lengths(&s.at.gap, gpui::gpui_rems(0.5));
-      s.length(s.at.padding[0], gpui::gpui_rems(0.5));
+      // Discord spaces the popout's sections about 12 px apart.
+      s.lengths(&s.at.gap, gpui::gpui_rems(0.75));
+      s.length(s.at.padding[0], gpui::gpui_rems(0.75));
       s.length(s.at.size[0], gpui::W_FULL);
    });
    for section in &sections {
@@ -225,23 +332,48 @@ pub fn element() -> Option<RawAnyElement> {
    gpui::div_any(column)
 }
 
-/// One section: its title and button over its chips, which wrap.
+/// One section like Discord's role list: its title row (title, a chevron when
+/// it folds, its button at the far end) over its chips, which wrap.
 fn block(section: &Section) -> Option<RawDiv> {
    let palette = crate::mana_theme::fourcord_palette();
+   let folded = section.collapsible && folded(section.id);
    let mut block = gpui::v_stack(0.0)?;
    gpui::style_div(&mut block, |s| {
-      s.lengths(&s.at.gap, gpui::gpui_rems(0.375));
+      s.lengths(&s.at.gap, gpui::gpui_rems(0.5));
       s.length(s.at.size[0], gpui::W_FULL);
    });
    let mut head = gpui::h_row(0.0, false)?;
    gpui::style_div(&mut head, |s| {
       s.lengths(&s.at.gap, gpui::gpui_rems(0.5));
       s.set(s.at.align_items, ALIGN_CENTER);
+      s.set(s.at.justify_content, JUSTIFY_SPACE_BETWEEN);
+      s.length(s.at.size[0], gpui::W_FULL);
+   });
+   // The title and chevron alone take the fold press, so the button by them
+   // never folds the section too.
+   let mut toggle = gpui::h_row(0.0, false)?;
+   gpui::style_div(&mut toggle, |s| {
+      s.lengths(&s.at.gap, gpui::gpui_rems(0.25));
+      s.set(s.at.align_items, ALIGN_CENTER);
    });
    let title_color = crate::mana_theme::color_to_hsla(palette.text, None);
+   let muted = crate::mana_theme::color_to_hsla(palette.text_muted, None);
    if let Some(title) = text(&section.title, TITLE_PX, title_color, Some(600.0)) {
-      head = gpui::push_div(head, title);
+      toggle = gpui::push_div(toggle, title);
    }
+   if folded && let Some(count) = text(&section.chips.len().to_string(), TITLE_PX, muted, None) {
+      toggle = gpui::push_div(toggle, count);
+   }
+   if section.collapsible {
+      let chevron = if folded { CHEVRON_FOLDED } else { CHEVRON_OPEN };
+      if let Some(chevron) = text(chevron, TITLE_PX, muted, None) {
+         toggle = gpui::push_div(toggle, chevron);
+      }
+      gpui::pointing(&mut toggle);
+      // The id is never 0, so the data pointer is never null.
+      crate::modal::listen_mouse_down(&mut toggle, section.id as *mut u8, &TOGGLE_VTBL);
+   }
+   head = gpui::push_div(head, toggle);
    if let Some((id, label)) = &section.action {
       let button = crate::composer::buttons::Button {
          id:         *id,
@@ -255,6 +387,9 @@ fn block(section: &Section) -> Option<RawDiv> {
       }
    }
    block = gpui::push_div(block, head);
+   if folded {
+      return Some(block);
+   }
    let mut chips = gpui::h_row(0.0, false)?;
    gpui::style_div(&mut chips, |s| {
       s.lengths(&s.at.gap, gpui::gpui_rems(0.25));
@@ -262,33 +397,45 @@ fn block(section: &Section) -> Option<RawDiv> {
       s.length(s.at.size[0], gpui::W_FULL);
    });
    for piece in &section.chips {
-      if let Some(chip) = chip(piece, palette.text) {
+      if let Some(chip) = chip(piece, &palette) {
          chips = gpui::push_div(chips, chip);
       }
    }
    Some(gpui::push_div(block, chips))
 }
 
-/// A piece as a chip: its text in its color on a faint wash of it.
-fn chip(piece: &Piece, text_color: phoenix_themes::Color) -> Option<RawDiv> {
+/// A piece as a chip like Discord's role chips: a dot in its color, then its
+/// text in the normal text color, on a faint neutral wash of that color.
+fn chip(piece: &Piece, palette: &crate::mana_theme::FourCordPalette) -> Option<RawDiv> {
    if piece.text.is_empty() {
       return None;
    }
-   let color = piece.color.map_or_else(
-      || crate::mana_theme::color_to_hsla(text_color, None),
+   let text_color = crate::mana_theme::color_to_hsla(palette.text, None);
+   let dot_color = piece.color.map_or_else(
+      || crate::mana_theme::color_to_hsla(palette.text_muted, None),
       gpui::argb_to_hsla,
    );
    let mut chip = gpui::h_row(0.0, false)?;
    gpui::style_div(&mut chip, |s| {
       s.set(s.at.align_items, ALIGN_CENTER);
-      s.length(s.at.padding[0], gpui::gpui_rems(0.125));
-      s.length(s.at.padding[2], gpui::gpui_rems(0.125));
-      s.length(s.at.padding[1], gpui::gpui_rems(0.375));
+      s.lengths(&s.at.gap, gpui::gpui_rems(0.25));
+      s.length(s.at.padding[0], gpui::gpui_rems(0.25));
+      s.length(s.at.padding[2], gpui::gpui_rems(0.25));
+      s.length(s.at.padding[1], gpui::gpui_rems(0.5));
       s.length(s.at.padding[3], gpui::gpui_rems(0.375));
       s.lengths(&s.at.corner_radii, gpui::gpui_rems(0.25));
-      s.solid_background([color[0], color[1], color[2], 0.16]);
+      s.solid_background([text_color[0], text_color[1], text_color[2], 0.08]);
    });
-   let line = text(&piece.text, CHIP_PX, color, Some(500.0))?;
+   let mut dot = gpui::raw_div()?;
+   gpui::style_div(&mut dot, |s| {
+      s.length(s.at.size[0], gpui::gpui_rems(DOT_REMS));
+      s.length(s.at.size[1], gpui::gpui_rems(DOT_REMS));
+      s.float(s.at.flex_shrink, 0.0);
+      s.lengths(&s.at.corner_radii, gpui::gpui_rems(DOT_REMS / 2.0));
+      s.solid_background(dot_color);
+   });
+   chip = gpui::push_div(chip, dot);
+   let line = text(&piece.text, CHIP_PX, text_color, Some(500.0))?;
    Some(gpui::push_div(chip, line))
 }
 
@@ -319,7 +466,21 @@ mod tests {
          title: format!("s{id}"),
          chips: Vec::new(),
          action: None,
+         collapsible: false,
       }
+   }
+
+   #[test]
+   fn a_section_folds_and_unfolds_from_where_it_started() {
+      let id = 9_000_001;
+      assert!(!folded(id), "open until told otherwise");
+      set_folded(id, true);
+      assert!(folded(id));
+      assert!(!toggle(id));
+      assert!(!folded(id));
+      assert!(toggle(id));
+      forget(id);
+      assert!(!folded(id));
    }
 
    #[test]

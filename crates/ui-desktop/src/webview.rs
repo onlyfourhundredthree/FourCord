@@ -303,14 +303,18 @@ fn pick_armed() -> bool {
    if !PICKING.load(Ordering::Acquire) {
       return false;
    }
-   let expired = PICK_ARMED_AT
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .is_some_and(|at| at.elapsed() >= PICK_TIMEOUT);
+   let armed_at = *PICK_ARMED_AT.lock().unwrap_or_else(PoisonError::into_inner);
+   let expired = timed_out(armed_at, Instant::now());
    if expired && PICKING.swap(false, Ordering::AcqRel) {
       crate::picked(None);
    }
    !expired
+}
+
+/// Whether a pick armed at `armed_at` has timed out by `now`; one with no arm
+/// time never does, and a `now` read before the arm is not past it.
+fn timed_out(armed_at: Option<Instant>, now: Instant) -> bool {
+   armed_at.is_some_and(|at| now.saturating_duration_since(at) >= PICK_TIMEOUT)
 }
 
 /// Whether `msg` is an armed pick's: a left press in Discord's main window,
@@ -523,4 +527,73 @@ pub fn start_window_hook() {
          }
          log::warn!("devtools: Discord's window never appeared, Ctrl+Shift+X stays off");
       });
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// A message to `hwnd`; the hook reads no more of it than this.
+   fn msg(hwnd: usize, message: u32, wparam: usize) -> Msg {
+      Msg {
+         hwnd: ptr::with_exposed_provenance_mut(hwnd),
+         message,
+         wparam,
+         lparam: 0x0014_000A,
+      }
+   }
+
+   #[test]
+   fn a_pick_times_out_after_its_timeout_only() {
+      let at = Instant::now();
+      assert!(!timed_out(None, at + PICK_TIMEOUT * 2));
+      assert!(!timed_out(Some(at), at));
+      assert!(!timed_out(Some(at), at + PICK_TIMEOUT.saturating_sub(Duration::from_millis(1))));
+      assert!(timed_out(Some(at), at + PICK_TIMEOUT));
+      // Another thread's clock read before the arm is not past it.
+      assert!(!timed_out(Some(at + Duration::from_secs(5)), at));
+   }
+
+   /// One test for the shared pick state, so no other runs alongside it.
+   #[test]
+   fn an_armed_pick_takes_one_click_or_esc() {
+      // A made-up handle: only compared, and `GetDpiForWindow` answers 0
+      // for it, which reads as 96 DPI.
+      const MAIN: usize = 0x00F0_C0D0;
+      MAIN_HWND.store(ptr::with_exposed_provenance_mut(MAIN), Ordering::Release);
+
+      // Not armed: Discord gets the click.
+      pick_click(false);
+      assert!(!take_pick(&msg(MAIN, WM_LBUTTONDOWN, 0)));
+      assert!(!take_pick(&msg(MAIN, WM_LBUTTONUP, 0)));
+
+      // Armed: a press in another window is not the pick's.
+      pick_click(true);
+      assert!(!take_pick(&msg(MAIN + 8, WM_LBUTTONDOWN, 0)));
+      assert!(pick_armed(), "still armed after a press elsewhere");
+      // The press in the main window and its release are taken, once.
+      assert!(take_pick(&msg(MAIN, WM_LBUTTONDOWN, 0)));
+      assert!(!PICKING.load(Ordering::Acquire), "a pick takes one click");
+      assert!(take_pick(&msg(MAIN, WM_LBUTTONUP, 0)));
+      assert!(!take_pick(&msg(MAIN, WM_LBUTTONUP, 0)));
+      assert!(!take_pick(&msg(MAIN, WM_LBUTTONDOWN, 0)));
+
+      // Esc calls an armed pick off, and only an armed one.
+      pick_click(true);
+      assert!(take_pick(&msg(MAIN, WM_KEYDOWN, VK_ESCAPE)));
+      assert!(!take_pick(&msg(MAIN, WM_KEYDOWN, VK_ESCAPE)));
+
+      // Re-arming restarts the timeout; a pick armed over it ago is off.
+      pick_click(true);
+      assert!(pick_armed(), "armed just now");
+      if let Some(long_ago) = Instant::now().checked_sub(PICK_TIMEOUT + Duration::from_secs(1)) {
+         *PICK_ARMED_AT.lock().unwrap_or_else(PoisonError::into_inner) = Some(long_ago);
+         assert!(!pick_armed());
+         assert!(!PICKING.load(Ordering::Acquire), "a timed-out pick disarms");
+         assert!(!take_pick(&msg(MAIN, WM_LBUTTONDOWN, 0)));
+      }
+
+      pick_click(false);
+      MAIN_HWND.store(ptr::null_mut(), Ordering::Release);
+   }
 }

@@ -201,7 +201,82 @@ pub fn show(notice: Notice) -> Option<u64> {
       shown.drain(..extra);
    }
    redraw();
+   follow_up(id);
    Some(id)
+}
+
+/// The newest banner id a frame built, so [`follow_up`] knows it showed.
+static DRAWN: AtomicU64 = AtomicU64::new(0);
+/// How long Discord stays in front with banner `id` unbuilt before
+/// [`follow_up`] asks for one more redraw.
+const FOLLOW_UP: Duration = Duration::from_millis(400);
+
+/// Asks once more for a redraw of banner `id` if no frame built it by the
+/// time Discord has been in front for [`FOLLOW_UP`]: the first request can
+/// land while Discord is hidden or before its Workspace view is known, and a
+/// window shown again only replays its cached Workspace (overlays included)
+/// until something notifies it. At most one extra request per banner, on one
+/// thread shared by all.
+fn follow_up(id: u64) {
+   static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<u64>>> =
+      std::sync::OnceLock::new();
+   static FOLLOWED: crate::redraw::Diag = crate::redraw::Diag::new();
+   const POLL: Duration = Duration::from_millis(250);
+   let worker = WORKER.get_or_init(|| {
+      let (tx, rx) = std::sync::mpsc::channel::<u64>();
+      std::thread::Builder::new()
+         .name("fourcord-notice-follow-up".to_owned())
+         .spawn(move || {
+            let mut latest = 0u64;
+            let mut asked = 0u64;
+            let mut front_since = None::<Instant>;
+            loop {
+               let mut undrawn = DRAWN.load(Ordering::Acquire) < latest && asked < latest;
+               // A banner that expired, was closed or was pushed out before a
+               // frame built it never will be: park until the next one.
+               if undrawn && !shown().iter().any(|s| s.id == latest) {
+                  asked = latest;
+                  undrawn = false;
+               }
+               let next = if undrawn {
+                  match rx.recv_timeout(POLL) {
+                     Ok(id) => Some(id),
+                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                  }
+               } else {
+                  front_since = None;
+                  match rx.recv() {
+                     Ok(id) => Some(id),
+                     Err(_) => break,
+                  }
+               };
+               if let Some(id) = next {
+                  latest = latest.max(id);
+                  continue;
+               }
+               if !phoenix_ui_desktop::in_front() {
+                  front_since = None;
+                  continue;
+               }
+               let since = *front_since.get_or_insert_with(Instant::now);
+               if since.elapsed() >= FOLLOW_UP && DRAWN.load(Ordering::Acquire) < latest {
+                  asked = latest;
+                  FOLLOWED.log(format_args!(
+                     "notices: notice #{latest} not drawn {}ms after Discord came in front, \
+                      redrawing once more",
+                     since.elapsed().as_millis()
+                  ));
+                  redraw();
+               }
+            }
+         })
+         .ok()
+         .map(|_| tx)
+   });
+   if let Some(tx) = worker {
+      let _ = tx.send(id);
+   }
 }
 
 /// Redraws Discord for a banner or bar that came, went or ticked. The
@@ -575,6 +650,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    };
    if up.is_empty() {
       return None;
+   }
+   if let Some(newest) = up.iter().map(|(id, _, _)| *id).max() {
+      DRAWN.fetch_max(newest, Ordering::AcqRel);
    }
    let width = if up.iter().any(|(_, notice, _)| notice.actions.len() > 2) {
       WIDE

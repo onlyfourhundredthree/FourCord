@@ -1,5 +1,5 @@
 // @description Yüklenmemiş kullanıcıların etiketlerinde "@unknown-user" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır. Profil linklerini etikete çevirebilir.
-// @version 1.4.0
+// @version 1.4.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway rewrite discord-read discord-write http
@@ -335,29 +335,62 @@ function knownOf(m) {
 const PROFILE_LINK =
   /```[\s\S]*?(?:```|$)|``[^`]*``|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]*>|https:\/\/(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/users\/(\d{17,20})\/?(?![\w/?#])/g;
 
-/// Turns bare profile links in `m.content` into `<@id>` so Discord's own profile popout opens.
-/// Never touches the signed-in user's own messages: an edit would save the mention into them.
-function linkProfiles(m) {
-  if (!settings.profileLinks || typeof m.content !== "string" || !m.content.includes("/users/")) return;
+/// Like PROFILE_LINK, but for embeds: a masked link to a profile (group 1 = id) is rewritten too,
+/// since an embed's `[name](profile url)` otherwise opens nothing. Other masked links stay.
+const EMBED_PROFILE_LINK =
+  /```[\s\S]*?(?:```|$)|``[^`]*``|`[^`\n]*`|\[[^\]\n]*\]\(<?https:\/\/(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/users\/(\d{17,20})\/?>?\)|\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]*>|https:\/\/(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/users\/(\d{17,20})\/?(?![\w/?#])/g;
+const PROFILE_URL = /^https:\/\/(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/users\/(\d{17,20})\/?$/;
+
+/// Whether profile links of `m` may be rewritten: never the signed-in user's own messages, since
+/// an edit would save the mention into them. Bots are fine.
+function mayLink(m) {
+  if (!settings.profileLinks) return false;
   const author = m.author?.id == null ? null : String(m.author.id);
   let me = null;
   try {
     me = phoenix.currentUserId();
   } catch {}
-  if (!author || !me || author === me) return;
-  m.content = m.content.replace(PROFILE_LINK, (all, id) => (id ? `<@${id}>` : all));
+  return !!author && !!me && author !== me;
+}
+
+/// Turns profile links in `m.content` (bare only) and in its embeds' description and field values
+/// (masked too) into `<@id>` so Discord's own profile popout opens. Ids of embed author/title
+/// `url`s, which cannot become mentions, are added to `extra` so their users are resolved too.
+function linkProfiles(m, extra) {
+  if (!mayLink(m)) return;
+  if (typeof m.content === "string" && m.content.includes("/users/")) {
+    m.content = m.content.replace(PROFILE_LINK, (all, id) => (id ? `<@${id}>` : all));
+  }
+  const rewrite = (s) =>
+    typeof s === "string" && s.includes("/users/")
+      ? s.replace(EMBED_PROFILE_LINK, (all, masked, bare) => (masked || bare ? `<@${masked || bare}>` : all))
+      : s;
+  for (const e of Array.isArray(m.embeds) ? m.embeds : []) {
+    if (!e || typeof e !== "object") continue;
+    if (typeof e.description === "string") {
+      const description = rewrite(e.description);
+      if (description !== e.description) e.description = description;
+    }
+    if (Array.isArray(e.fields)) for (const f of e.fields) if (f && typeof f.value === "string") f.value = rewrite(f.value);
+    for (const url of [e.url, e.author?.url]) {
+      const id = typeof url === "string" ? PROFILE_URL.exec(url)?.[1] : null;
+      if (id) extra.add(id);
+    }
+  }
 }
 
 /// Adds cached users for every unknown mention in `m`. Collects the ids still unknown.
 function fill(m, rest) {
   if (!m || typeof m !== "object") return;
-  linkProfiles(m);
-  const known = knownOf(m);
   const ids = new Set();
+  linkProfiles(m, ids);
+  const known = knownOf(m);
+  for (const id of [...ids]) if (known.has(id)) ids.delete(id);
   unknownIds(m.content, known, ids);
   for (const e of m.embeds ?? []) {
     unknownIds(e?.description, known, ids);
     unknownIds(e?.title, known, ids);
+    for (const f of Array.isArray(e?.fields) ? e.fields : []) unknownIds(f?.value, known, ids);
   }
   if (!ids.size) return;
   if (!Array.isArray(m.mentions)) m.mentions = [];
@@ -367,14 +400,13 @@ function fill(m, rest) {
     else rest.add(id);
   }
 }
-
 /// Fills `m` and the message it replies to, collecting ids the cache could not answer.
 function fillAll(m, rest) {
   for (const x of related(m)) fill(x, rest);
 }
 
 function mentionsOf(m) {
-  return JSON.stringify([m.mentions, m.referenced_message?.mentions, m.content, m.referenced_message?.content]);
+  return JSON.stringify([m.mentions, m.referenced_message?.mentions, m.content, m.referenced_message?.content, m.embeds, m.referenced_message?.embeds]);
 }
 
 /// Every message a history, pins or search reply may hold.

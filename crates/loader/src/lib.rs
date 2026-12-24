@@ -114,6 +114,11 @@ const PERSISTED: &[&str] = &[
    "phoenix_runtime_desktop::wallpaper",
    "phoenix_runtime_desktop::profile_section",
    "phoenix_runtime_desktop::badge_row",
+   // Placement of message accessories and header decorations, and which
+   // account is in front: one-shot lines needed to read a test run.
+   "phoenix_runtime_desktop::accessories",
+   "phoenix_runtime_desktop::headers",
+   "phoenix_runtime::account",
 ];
 
 /// Whether the launcher asked for Discord without patches or plugins.

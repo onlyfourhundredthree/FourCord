@@ -928,9 +928,18 @@ impl Platform for Desktop {
       let Some(state) = phoenix_runtime::state() else {
          return FrontAccount::NotReady;
       };
-      phoenix_runtime::store::front_account(&state.files_dir())
-         .and_then(|id| id.parse().ok())
-         .map_or(FrontAccount::Untracked, FrontAccount::User)
+      // A guess, before any named account ran this run, is no reading: one
+      // it got wrong would be told to plugins as a switch once the real one
+      // shows (Stable 102170: a stale `session.json`'s account, then a false
+      // "came to the front").
+      match phoenix_runtime::store::front_account_from(&state.files_dir()) {
+         Some((_, source)) if !source.proven() => FrontAccount::NotReady,
+         named => {
+            named
+               .and_then(|(id, _)| id.parse().ok())
+               .map_or(FrontAccount::Untracked, FrontAccount::User)
+         },
+      }
    }
 
    fn mount_button(

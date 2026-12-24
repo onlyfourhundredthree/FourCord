@@ -281,7 +281,10 @@ pub fn light(lit: Option<Vec<String>>) -> Recorded {
    LIGHTING.store(lit.is_some(), Ordering::Release);
    *LIT.lock().unwrap_or_else(PoisonError::into_inner) = lit;
    LIT_CHANGED.store(true, Ordering::Release);
+   // The flush runs in the Workspace's overlays render, which an idle Discord
+   // only re-runs when the Workspace is notified.
    crate::mana_theme::request_apply();
+   crate::modal::refresh_overlays();
    recorded()
 }
 

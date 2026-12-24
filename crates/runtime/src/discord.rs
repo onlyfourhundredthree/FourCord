@@ -452,7 +452,9 @@ pub enum Account<'a> {
 /// Discord's sessions by credential, most recently used last.
 #[derive(Default)]
 struct Sessions {
-   list: Vec<Session>,
+   list:  Vec<Session>,
+   /// Bumped with [`SESSION_ADDED`] each time a credential is first kept.
+   added: u64,
 }
 
 impl Sessions {
@@ -570,6 +572,7 @@ fn record_session(url: &str, headers: &[(String, String)]) {
    let recorded = sessions.record(base, headers);
    let kept = sessions.list.len();
    if recorded && new.is_some() {
+      sessions.added = sessions.added.wrapping_add(1);
       SESSION_ADDED.notify_all();
    }
    drop(sessions);
@@ -589,21 +592,46 @@ const STARTING: Duration = Duration::from_secs(90);
 /// request or a plugin asked, so a plugin calling at launch isn't refused
 /// before its account's first request. True once there is one.
 pub fn wait_for_session(account: Account<'_>) -> bool {
+   wait_until_session(|| holds_session(account))
+}
+
+/// Whether a session `account` sends with is kept now.
+#[must_use]
+pub fn holds_session(account: Account<'_>) -> bool {
+   SESSIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .of(account)
+      .is_some()
+}
+
+/// [`wait_for_session`] for a `ready` asked again on each new session.
+///
+/// `ready` runs with no lock held, so it may work out afresh whose session it
+/// wants: the account in front can only be told once its first request is
+/// seen.
+pub fn wait_until_session(mut ready: impl FnMut() -> bool) -> bool {
    let starting = FIRST_SEEN.elapsed() < STARTING;
    let deadline = Instant::now() + SESSION_WAIT;
-   let mut sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
    loop {
-      if sessions.of(account).is_some() {
+      // Read before `ready`, so a session kept while it runs ends the wait.
+      let seen = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).added;
+      if ready() {
          return true;
       }
       let now = Instant::now();
       if !starting || now >= deadline {
          return false;
       }
-      sessions = SESSION_ADDED
-         .wait_timeout(sessions, deadline - now)
-         .unwrap_or_else(PoisonError::into_inner)
-         .0;
+      let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+      if sessions.added == seen {
+         // A spurious wake only asks `ready` once more.
+         drop(
+            SESSION_ADDED
+               .wait_timeout(sessions, deadline - now)
+               .unwrap_or_else(PoisonError::into_inner),
+         );
+      }
    }
 }
 

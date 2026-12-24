@@ -603,6 +603,37 @@ pub unsafe fn capture(target: Target, window: *mut c_void) {
    }
 }
 
+/// Registers the view a render's `Context<V>` belongs to, whose entity id
+/// follows the App pointer (as `read_state::mark_read` reads it). Unlike
+/// [`capture`], this doesn't depend on what tops the Window's rendered-view
+/// stack when the render runs, and is checked live before it is kept.
+///
+/// # Safety
+///
+/// Called on GPUI's UI thread inside the render that owns `cx`, a live
+/// `Context<V>` holding the live `app`, or either null.
+pub unsafe fn capture_context(target: Target, app: *mut c_void, cx: *const c_void) {
+   static SEEN: AtomicBool = AtomicBool::new(false);
+   if app.is_null() || cx.is_null() {
+      return;
+   }
+   // SAFETY: a `Context` is the App pointer followed by its entity's
+   // `WeakEntity`, whose first 8 bytes are the `EntityId`; `cx` is live for
+   // this render.
+   let id = unsafe { cx.cast::<usize>().add(1).cast::<EntityId>() };
+   // SAFETY: `app` is this render's live App on its UI thread; the slot read
+   // is bounds- and generation-checked against the located entity map.
+   if !unsafe { is_entity_live(app, id) } {
+      return;
+   }
+   // SAFETY: checked live above; `EntityId` is plain words.
+   let entity = unsafe { id.read() };
+   if !SEEN.swap(true, Ordering::Relaxed) {
+      log::info!("redraw: {target:?} view learned from its render context: {entity:?} (logged once)");
+   }
+   register(target, entity);
+}
+
 /// Runs `task` with the live `&mut App` on GPUI's UI thread, inside an
 /// update the way a listener runs. False, with `task` dropped unrun, before
 /// Discord has drawn a chat bar or where this build has no transport.

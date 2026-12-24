@@ -52,8 +52,8 @@
     "name": "Oyun Etkinliği Düğmesi",
     "description": "Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.2.3",
-    "sha256": "013a8e3978b172f1e423a9150e1f0eed4f122b6387d6d510aa01c70a91911044"
+    "version": "1.2.5",
+    "sha256": "511871bb434625852fcda2cd85ade96a1a430e92e2c4b00fb910e58abb9babac"
   },
   {
     "id": "keep-current-channel",
@@ -84,8 +84,8 @@
     "name": "İzin Görüntüleyici",
     "description": "Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca \"İzinleri Görüntüle\" seçeneği ekler.",
     "tags": ["Sosyal", "Araç"],
-    "version": "1.4.4",
-    "sha256": "faa970b2d6f62f31503ed9ee17cece5f9d1a129b90a18f702c08b3761cce6d8c"
+    "version": "1.5.0",
+    "sha256": "17795b95e4bc5c6efc995d695f82feb44d37e1e79b54da42ce048e39b7a6c0be"
   },
   {
     "id": "valid-reply",
@@ -100,7 +100,7 @@
     "name": "Geçerli Kullanıcı",
     "description": "Yüklenmemiş kullanıcıların etiketlerinde \"@unknown-user\" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.",
     "tags": ["Sohbet", "Araç"],
-    "version": "1.4.0",
-    "sha256": "28270812d52350e0f7859124dc0df177ce1632ece76c29e15c2527e775f54950"
+    "version": "1.4.2",
+    "sha256": "463a7088918ed768d76967a2cd88d0a7bdb58ce41463c67fec8903816a446053"
   }
 ]

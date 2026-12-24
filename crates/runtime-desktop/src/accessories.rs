@@ -959,6 +959,27 @@ std::thread_local! {
    static BODY_ABOVE: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) };
 }
 
+/// Messages whose body has taken their `above` lines at least once, so their
+/// placement stays put on renders whose body does not.
+static TOOK_ABOVE: LazyLock<RwLock<BoundedCache<()>>> =
+   LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_TOOK_ABOVE)));
+/// A few screens of chat in many channels.
+const MAX_TOOK_ABOVE: usize = 4096;
+
+fn body_took_above(message_id: u64) -> bool {
+   TOOK_ABOVE
+      .read()
+      .is_ok_and(|seen| seen.contains_key(message_id))
+}
+
+fn note_body_took_above(message_id: u64) {
+   if !body_took_above(message_id)
+      && let Ok(mut seen) = TOOK_ABOVE.write()
+   {
+      seen.insert(message_id, ());
+   }
+}
+
 /// Whether `item` is an `above` line, read the same way by the body and the
 /// row wrapper so they agree on what the body drew.
 const fn is_above(item: &RenderedAccessory) -> bool {
@@ -1198,11 +1219,18 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext, bo
    // arrived during this render and go there on the next.
    let above = match body {
       Some(drew) => {
+         note_body_took_above(message_id);
          if !drew && !above.is_empty() {
             render.redraw_tint();
          }
          Vec::new()
       },
+      // A message whose body took its lines before keeps them there: a render
+      // whose body did not (a cached body) leaves them out rather than flip
+      // them under its content for a frame. No redraw: a body Discord did not
+      // rebuild would ask forever. Messages whose body never takes them
+      // (system messages, attachment-only rows) always draw them under it.
+      None if body_took_above(message_id) => Vec::new(),
       None => above,
    };
    let line = |item: RenderedAccessory| {

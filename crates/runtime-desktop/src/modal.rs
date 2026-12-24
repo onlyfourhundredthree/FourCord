@@ -3033,6 +3033,10 @@ unsafe extern "C" fn overlay_render_detour(
       unsafe {
          crate::redraw::observe_app(app);
          crate::read_state::observe_workspace(cx);
+         // The Workspace itself, so a notify re-runs this render (and the
+         // banners in it) from the first frame on, whatever view tops the
+         // Window's render stack here.
+         crate::redraw::capture_context(crate::redraw::Target::Overlays, app, cx);
       }
       app
    };

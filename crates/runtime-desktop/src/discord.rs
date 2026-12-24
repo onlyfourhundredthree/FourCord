@@ -1717,6 +1717,28 @@ fn with_sent(action: RequestAction, sent: Option<Vec<u8>>) -> RequestAction {
    }
 }
 
+/// What account `front`'s own clients sign in with, compared with each
+/// session Discord's requests carried and dropped after; none when
+/// `Client::new` is not hooked.
+fn held_by(front: &str) -> Option<Vec<Vec<u8>>> {
+   clients::kept().then(|| clients::credentials_of(front))
+}
+
+/// Whether `credential` is account `front`'s: one its clients hold, or a
+/// user token naming it, which still finds the front account's session on a
+/// build whose client keeps its credential where `clients` reads none
+/// (101989: it read none, and every plugin request had no session for
+/// hours). Either way, never another account's.
+fn holds(front: &str, held: Option<&[Vec<u8>]>, credential: &str) -> bool {
+   held
+      .into_iter()
+      .flatten()
+      .any(|own| own.as_slice() == credential.as_bytes())
+      || front
+         .parse::<u64>()
+         .is_ok_and(|id| credential_user(credential) == Some(id))
+}
+
 /// The URL and headers of a plugin's request to `path`, with the session of
 /// the account in front.
 fn front_session(
@@ -1729,35 +1751,34 @@ fn front_session(
    // Discord's own record of the account switched to last, the one plugins
    // are told is in front, so a request never goes out as another account
    // than the last switch named.
-   let front = phoenix_runtime::state()
-      .and_then(|state| phoenix_runtime::store::front_account(&state.files_dir()));
-   // What the account's own clients sign in with, compared with each session
-   // Discord's requests carried and dropped when this returns.
-   let held = front
-      .as_deref()
-      .filter(|_| clients::kept())
-      .map(clients::credentials_of);
-   // A user token also names its own account, which still finds the front
-   // account's session on a build whose client keeps its credential where
-   // `clients` reads none (101989: it read none, and every plugin request had
-   // no session for hours). Either way, never another account's.
-   let front_id = front.as_deref().and_then(|id| id.parse::<u64>().ok());
-   let holds = |credential: &str| {
-      held
-         .iter()
-         .flatten()
-         .any(|own| own.as_slice() == credential.as_bytes())
-         || front_id.is_some_and(|id| credential_user(credential) == Some(id))
+   let resolve = || {
+      phoenix_runtime::state().and_then(|state| phoenix_runtime::store::front_account(&state.files_dir()))
    };
+   let mut front = resolve();
+   // At launch a plugin can ask before the front account's first request:
+   // it waits a moment for that session rather than failing at once, and
+   // asks again who is in front as each session comes. Before any named
+   // account ran, the front is a guess (Stable 102170: a stale
+   // `session.json` named an account that never started, and the wait for
+   // it outlived the real one's first request). A bad path fails as such,
+   // without waiting.
+   let ready = front.is_some()
+      && path.starts_with('/')
+      && phoenix_runtime::discord::wait_until_session(|| {
+         front = resolve();
+         front.as_deref().is_some_and(|front| {
+            let held = held_by(front);
+            phoenix_runtime::discord::holds_session(Account::Holding(&|credential: &str| {
+               holds(front, held.as_deref(), credential)
+            }))
+         })
+      });
+   let held = front.as_deref().and_then(held_by);
    // A known front account only ever sends with its own session, even when
    // `Client::new` is not hooked: the latest session may be another account's.
    if let Some(front) = front.as_deref() {
-      // At launch a plugin can ask before the front account's first request:
-      // it waits a moment for that session rather than failing at once.
-      // A bad path fails as such, without waiting.
-      if path.starts_with('/')
-         && !phoenix_runtime::discord::wait_for_session(Account::Holding(&holds))
-      {
+      let own = |credential: &str| holds(front, held.as_deref(), credential);
+      if path.starts_with('/') && !ready {
          // Told on the first plugin call still failing after the wait, so
          // never while Discord is merely starting.
          NONE_TOLD.call_once(|| {
@@ -1773,7 +1794,7 @@ fn front_session(
          });
          return Err(DiscordError::NoSession);
       }
-      return session_request(Account::Holding(&holds), path, headers);
+      return session_request(Account::Holding(&own), path, headers);
    }
    LATEST_TOLD.call_once(|| {
       log::warn!(
