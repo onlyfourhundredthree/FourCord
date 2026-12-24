@@ -3,7 +3,6 @@
 //! Every Phoenix shares the `(k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL)
 //! WITHOUT ROWID` schema, and the platform runs the query.
 
-#[cfg(feature = "sqlite")] use std::time::Duration;
 use std::{
    env,
    fs,
@@ -13,7 +12,13 @@ use std::{
    },
    sync::{
       Mutex,
+      OnceLock,
       PoisonError,
+   },
+   time::{
+      Duration,
+      Instant,
+      SystemTime,
    },
 };
 
@@ -134,15 +139,117 @@ pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
       .ok_or(StoreError::Missing { dir })
 }
 
-/// The account Desktop runs, `session.json`'s user.
+/// How long the accounts `session.json` and the prefs name are kept before
+/// the files are read again, so the many asks a frame makes cost no disk
+/// work.
+const NAMED_TTL: Duration = if cfg!(test) {
+   Duration::ZERO
+} else {
+   Duration::from_secs(2)
+};
+
+/// Whether the platform holds a live client signed in as a user, set once by
+/// a platform that keeps them.
+static LIVE_CLIENT: OnceLock<fn(u64) -> bool> = OnceLock::new();
+
+/// Lets [`front_account`] count `live` as proof an account runs.
+pub fn set_live_client(live: fn(u64) -> bool) {
+   let _ = LIVE_CLIENT.set(live);
+}
+
+/// Whether the account `id` runs now, by what this run saw of it: one of
+/// Discord's API requests signed in as it, or a client the platform holds.
+fn running(id: &str) -> bool {
+   let Ok(user) = id.parse::<u64>() else {
+      return false;
+   };
+   crate::discord::has_session(user) || LIVE_CLIENT.get().is_some_and(|live| live(user))
+}
+
+/// Where Desktop keeps its roaming files: `LIBDISCORD_ROAMING_DIR`, else on
+/// Windows `%APPDATA%\DiscordPhoenix` and `%APPDATA%\<channel>\phoenix` for a
+/// data root `%LOCALAPPDATA%\<channel>\phoenix` (Stable 102170 keeps
+/// `session.json`, `accounts.json` and `roaming_prefs.json` in
+/// `%APPDATA%\discord\phoenix`).
+fn roaming_dirs(files: &Path) -> Vec<PathBuf> {
+   let mut dirs = Vec::new();
+   if let Some(dir) = env::var_os("LIBDISCORD_ROAMING_DIR").filter(|dir| !dir.is_empty()) {
+      dirs.push(PathBuf::from(dir));
+   }
+   if cfg!(windows)
+      && let Some(appdata) = env::var_os("APPDATA").filter(|dir| !dir.is_empty())
+   {
+      let appdata = PathBuf::from(appdata);
+      dirs.push(appdata.join("DiscordPhoenix"));
+      if let Some(channel) = files
+         .file_name()
+         .filter(|name| name.eq_ignore_ascii_case("phoenix"))
+         .and_then(|_| files.parent()?.file_name())
+      {
+         dirs.push(appdata.join(channel).join("phoenix"));
+      }
+   }
+   dirs.retain(|dir| dir.as_path() != files);
+   dirs
+}
+
+/// The account Desktop runs.
 ///
-/// Desktop starts with it and its switcher rewrites it. `desktop.main_account`
-/// in `device_prefs.json` is read only without one, since Desktop leaves it
-/// naming an account it no longer runs, such as one whose token is gone.
-/// Desktop on Windows moves `session.json` into `%APPDATA%\DiscordPhoenix`
-/// and keeps it in the data root on a run that can't, so the newer copy wins.
+/// `session.json`'s user first: Desktop starts with it and its switcher
+/// rewrites it. Then `desktop.main_account` in `roaming_prefs.json` (Stable
+/// 102170) or `device_prefs.json`. Either can name an account Desktop no
+/// longer runs (Stable 102170: `session.json` two days old, naming an account
+/// whose client never started), so `session.json`'s user gives way to the
+/// prefs' one when only the latter has a session or client this run. Desktop
+/// on Windows moves `session.json` into the roaming dir and keeps it in the
+/// data root on a run that can't, so the newer copy goes first.
 #[must_use]
 pub fn front_account(files: &Path) -> Option<String> {
+   front_account_by(files, running)
+}
+
+/// [`front_account`], with `running` telling which accounts run.
+fn front_account_by(files: &Path, running: impl Fn(&str) -> bool) -> Option<String> {
+   // The files are read under no other lock, and `running` runs after.
+   let (sessions, mains) = named_accounts(files);
+   pick_front(&sessions, &mains, running)
+}
+
+/// The front account out of `session.json`'s users and the prefs' main
+/// accounts, each newest first.
+fn pick_front(sessions: &[String], mains: &[String], running: impl Fn(&str) -> bool) -> Option<String> {
+   let session = sessions.first();
+   if let Some(id) = session.filter(|id| running(id)) {
+      return Some(id.clone());
+   }
+   if let Some(id) = mains.iter().find(|id| running(id)) {
+      return Some(id.clone());
+   }
+   session.or_else(|| mains.first()).cloned()
+}
+
+/// The users `session.json` names and the main accounts the prefs name, each
+/// newest copy first, read at most once per [`NAMED_TTL`] for `files`.
+fn named_accounts(files: &Path) -> (Vec<String>, Vec<String>) {
+   type Named = (PathBuf, Instant, Vec<String>, Vec<String>);
+   static NAMED: Mutex<Option<Named>> = Mutex::new(None);
+
+   let fresh = NAMED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .filter(|(dir, at, ..)| dir.as_path() == files && at.elapsed() < NAMED_TTL)
+      .map(|(_, _, sessions, mains)| (sessions.clone(), mains.clone()));
+   if let Some(named) = fresh {
+      return named;
+   }
+   let (sessions, mains) = read_named(files);
+   *NAMED.lock().unwrap_or_else(PoisonError::into_inner) =
+      Some((files.to_path_buf(), Instant::now(), sessions.clone(), mains.clone()));
+   (sessions, mains)
+}
+
+fn read_named(files: &Path) -> (Vec<String>, Vec<String>) {
    #[derive(serde::Deserialize)]
    struct Session {
       user_id: String,
@@ -154,37 +261,37 @@ pub fn front_account(files: &Path) -> Option<String> {
       main_account: Option<String>,
    }
 
-   let roaming = env::var_os("LIBDISCORD_ROAMING_DIR")
-      .filter(|dir| !dir.is_empty())
-      .map(PathBuf::from)
-      .or_else(|| {
-         cfg!(windows)
-            .then(|| env::var_os("APPDATA"))
-            .flatten()
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| PathBuf::from(dir).join("DiscordPhoenix"))
-      });
-   let session = [Some(files.to_path_buf()), roaming]
-      .into_iter()
-      .flatten()
-      .filter_map(|dir| {
-         let path = dir.join("session.json");
-         let written = fs::metadata(&path).ok()?.modified().ok()?;
-         let session = serde_json::from_slice::<Session>(&fs::read(&path).ok()?).ok()?;
-         Some((written, session.user_id))
-      })
-      .max()
-      .map(|(_, id)| id);
-   let main = || {
-      fs::read(files.join("device_prefs.json"))
-         .ok()
-         .and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok())
-         .and_then(|prefs| prefs.main_account)
-   };
+   fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<(SystemTime, T)> {
+      let written = fs::metadata(path).ok()?.modified().ok()?;
+      Some((written, serde_json::from_slice(&fs::read(path).ok()?).ok()?))
+   }
+
+   let dirs = std::iter::once(files.to_path_buf())
+      .chain(roaming_dirs(files))
+      .collect::<Vec<_>>();
+   let mut sessions = dirs
+      .iter()
+      .filter_map(|dir| read::<Session>(&dir.join("session.json")))
+      .map(|(written, session)| (written, session.user_id))
+      .collect::<Vec<_>>();
+   let mut mains = dirs
+      .iter()
+      .flat_map(|dir| [dir.join("roaming_prefs.json"), dir.join("device_prefs.json")])
+      .filter_map(|path| read::<Prefs>(&path))
+      .filter_map(|(written, prefs)| Some((written, prefs.main_account?)))
+      .collect::<Vec<_>>();
+   // Newest copy first within each source.
+   sessions.sort_by_key(|&(written, _)| std::cmp::Reverse(written));
+   mains.sort_by_key(|&(written, _)| std::cmp::Reverse(written));
    // An id, never a path.
-   session
-      .or_else(main)
-      .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+   let ids = |named: Vec<(SystemTime, String)>| {
+      named
+         .into_iter()
+         .map(|(_, id)| id)
+         .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+         .collect::<Vec<_>>()
+   };
+   (ids(sessions), ids(mains))
 }
 
 /// The JSON in row `key` of Phoenix's `meta` table, like `me` or `selected`.
@@ -477,7 +584,38 @@ mod tests {
       )
       .unwrap();
       assert_eq!(database(&files).unwrap(), front);
+      // `session.json` naming an account whose client never started this run
+      // gives way to the running one `roaming_prefs.json` names.
+      let stale = cache("5", 2 * 24 * 60 * 60);
+      fs::write(
+         files.join("session.json"),
+         r#"{"user_id":"5","qos":{}}"#,
+      )
+      .unwrap();
+      fs::write(
+         files.join("roaming_prefs.json"),
+         r#"{"desktop.main_account":"2","other":"1"}"#,
+      )
+      .unwrap();
+      assert_eq!(front_account_by(&files, |id| id == "2").as_deref(), Some("2"));
+      // A running `session.json` account keeps its place.
+      assert_eq!(front_account_by(&files, |_| true).as_deref(), Some("5"));
+      // Without a running account named, `session.json` still wins.
+      assert_eq!(front_account(&files).as_deref(), Some("5"));
+      fs::remove_file(files.join("roaming_prefs.json")).unwrap();
+      fs::remove_file(files.join("device_prefs.json")).unwrap();
+      assert_eq!(database(&files).unwrap(), stale);
       fs::remove_dir_all(&files).unwrap();
+   }
+
+   #[test]
+   fn main_account_with_a_session_beats_a_session_json_one_without() {
+      let ids = |list: &[&str]| list.iter().map(|&id| id.to_owned()).collect::<Vec<_>>();
+      let (sessions, mains) = (ids(&["7"]), ids(&["8", "9"]));
+      let session = |id: &str| id == "9";
+      assert_eq!(pick_front(&sessions, &mains, session).as_deref(), Some("9"));
+      assert_eq!(pick_front(&sessions, &mains, |_| false).as_deref(), Some("7"));
+      assert_eq!(pick_front(&[], &mains, |_| false).as_deref(), Some("8"));
    }
 
    #[test]

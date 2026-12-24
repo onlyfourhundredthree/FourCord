@@ -1,5 +1,5 @@
-// @description Yüklenmemiş kullanıcıların etiketlerinde "@unknown-user" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır.
-// @version 1.3.1
+// @description Yüklenmemiş kullanıcıların etiketlerinde "@unknown-user" yerine gerçek adı gösterir; kullanıcıyı Discord'dan çekip önbelleğe alır. Profil linklerini etikete çevirebilir.
+// @version 1.4.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway rewrite discord-read discord-write http
@@ -15,6 +15,15 @@ const EN = phoenix.language?.() === "en";
 const L = (tr, en) => (EN ? en : tr);
 
 const settings = phoenix.settings.define({
+  profileLinks: {
+    type: "switch",
+    title: L("Profil linklerini etikete çevir", "Turn profile links into mentions"),
+    description: L(
+      "discord.com/users/<id> bağlantılarını etikete çevirir; tıklayınca Discord'un profil penceresi açılır.",
+      "Turns discord.com/users/<id> links into mentions, so clicking opens Discord's profile popout."
+    ),
+    default: true,
+  },
   debug: {
     type: "switch",
     title: L("Hata ayıklama kaydı", "Debug logging"),
@@ -321,9 +330,28 @@ function knownOf(m) {
   return new Set((m.mentions ?? []).map((u) => String(u.id)));
 }
 
+/// Pieces a bare profile link must not be taken from, then the link itself (group 1 = id):
+/// code, masked links, `<...>` (suppressed embeds), and only after those the bare URL.
+const PROFILE_LINK =
+  /```[\s\S]*?(?:```|$)|``[^`]*``|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]*>|https:\/\/(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/users\/(\d{17,20})\/?(?![\w/?#])/g;
+
+/// Turns bare profile links in `m.content` into `<@id>` so Discord's own profile popout opens.
+/// Never touches the signed-in user's own messages: an edit would save the mention into them.
+function linkProfiles(m) {
+  if (!settings.profileLinks || typeof m.content !== "string" || !m.content.includes("/users/")) return;
+  const author = m.author?.id == null ? null : String(m.author.id);
+  let me = null;
+  try {
+    me = phoenix.currentUserId();
+  } catch {}
+  if (!author || !me || author === me) return;
+  m.content = m.content.replace(PROFILE_LINK, (all, id) => (id ? `<@${id}>` : all));
+}
+
 /// Adds cached users for every unknown mention in `m`. Collects the ids still unknown.
 function fill(m, rest) {
   if (!m || typeof m !== "object") return;
+  linkProfiles(m);
   const known = knownOf(m);
   const ids = new Set();
   unknownIds(m.content, known, ids);
@@ -346,7 +374,7 @@ function fillAll(m, rest) {
 }
 
 function mentionsOf(m) {
-  return JSON.stringify([m.mentions, m.referenced_message?.mentions]);
+  return JSON.stringify([m.mentions, m.referenced_message?.mentions, m.content, m.referenced_message?.content]);
 }
 
 /// Every message a history, pins or search reply may hold.

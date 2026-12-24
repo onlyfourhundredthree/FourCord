@@ -511,13 +511,15 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
 /// description and `on_change` and turn it into a `Div`, in that order.
 /// 2.0.101557 moved the Developer Mode row to a new component that builds no
 /// `Switch`. 2.0.101900 moved the startup rows to one too; the accessibility
-/// rows still build a `Switch`.
-const SWITCH_ROWS: [&[u8]; 5] = [
+/// rows still build a `Switch`. 2.0.102200 moved those as well; the overlay's
+/// limited interaction row builds one with the same setters.
+const SWITCH_ROWS: [&[u8]; 6] = [
    b"set-devmode",
    b"system-start-minimized",
    b"a11y-high-contrast",
    b"a11y-desaturate",
    b"a11y-switch-icons",
+   b"overlay-limited-interaction",
 ];
 
 /// The first of [`SWITCH_ROWS`] that builds a `Switch`.

@@ -101,16 +101,19 @@ fn desktop() {
 /// Info lines kept in `fourcord.log` besides every warning and error: start-up
 /// (this crate), patch health, safe mode and the desktop UI crate (taskbar,
 /// webview and window fixes, a dozen rare lines, none per frame), and the
-/// background picture and profile sections, whose few lines say where they
-/// went.
+/// background picture, profile sections and profile badge decorations, whose
+/// few lines say where they went.
 #[cfg(windows)]
 const PERSISTED: &[&str] = &[
    module_path!(),
    "phoenix_ui_desktop",
    "phoenix_runtime_desktop::health",
    "phoenix_runtime_desktop::safe_mode",
+   // DevTools pick mode: a few lines per pick.
+   "phoenix_runtime_desktop::elements::pick",
    "phoenix_runtime_desktop::wallpaper",
    "phoenix_runtime_desktop::profile_section",
+   "phoenix_runtime_desktop::badge_row",
 ];
 
 /// Whether the launcher asked for Discord without patches or plugins.

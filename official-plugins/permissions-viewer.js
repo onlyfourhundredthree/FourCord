@@ -1,8 +1,8 @@
 // @description Profil kartında rollerin altında üyenin sunucu izinlerini ve bunları hangi rollerin verdiğini gösterir; kişilere sağ tıklayınca "İzinleri Görüntüle" seçeneği ekler.
-// @version 1.4.2
+// @version 1.4.4
 // @author 1078973188718993418
 // @platform desktop
-// @permissions discord
+// @permissions gateway discord
 
 "use strict";
 
@@ -290,11 +290,53 @@ const highest = () => settings.permissionsSortOrder !== "Lowest Role";
 const sortRoles = (roles) =>
   [...roles].sort((a, b) => (highest() ? b.position - a.position : a.position - b.position));
 
-const loadGuild = (g) => cached(`g:${g}`, () => api(`/guilds/${g}`), SERVER_TTL);
-const loadRoles = (g) => cached(`r:${g}`, () => api(`/guilds/${g}/roles`), SERVER_TTL);
+// Phoenix's own store first: it holds every server's roles and the members it has seen, so
+// the section needs no API session (which may not exist yet) and costs no request. The API is
+// the fallback for what the store doesn't have.
+const pad = (id) => String(id).padStart(20, "0");
+async function stored(table, key) {
+  const sql = phoenix.stores?.sql;
+  if (!sql) return null;
+  try {
+    const rows = await sql(
+      // The exact key first, then the shortest prefixed one, so the same row wins every time.
+      `SELECT CAST(v AS TEXT) AS v FROM ${table} WHERE k = ? OR k LIKE ? ORDER BY k = ? DESC, length(k), k LIMIT 1`,
+      key,
+      `%:${key}`,
+      key,
+    );
+    const v = rows?.[0]?.v;
+    return typeof v === "string" ? JSON.parse(v) : v ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/// A server as { guild: { id, name, owner_id }, roles: Role[] }, from the store or the API.
+const loadServer = (g) =>
+  cached(`s:${g}`, async () => {
+    const v = await stored("guilds", pad(g));
+    const listed = v?.roles ?? v?.properties?.roles;
+    const roles = Array.isArray(listed) ? listed : listed && typeof listed === "object" ? Object.values(listed) : [];
+    if (roles.length) {
+      const props = v.properties ?? {};
+      return {
+        guild: { id: String(g), name: v.name ?? props.name ?? String(g), owner_id: v.owner_id ?? props.owner_id },
+        roles: roles.map((r) => ({ ...r, id: String(r.id), permissions: String(r.permissions ?? "0"), color: r.colors?.primary_color ?? r.color ?? 0 })),
+      };
+    }
+    const [guild, apiRoles] = await Promise.all([api(`/guilds/${g}`), api(`/guilds/${g}/roles`)]);
+    return { guild, roles: apiRoles };
+  }, SERVER_TTL);
+const loadGuild = async (g) => (await loadServer(g)).guild;
+const loadRoles = async (g) => (await loadServer(g)).roles;
 const loadProfile = (g, u) => {
   const key = `m:${g}:${u}`;
   return cached(key, async () => {
+    const member = await stored("members", `${pad(g)}:${pad(u)}`);
+    if (Array.isArray(member?.roles)) {
+      return { user: member.user ?? { id: String(u) }, guild_member: { ...member, roles: member.roles.map(String) } };
+    }
     await discordsOwn(key);
     const own = cache.get(key);
     if (own && Date.now() - own.at < TTL) return own.value;

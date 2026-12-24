@@ -906,7 +906,7 @@ fn add_badge_decoration<'js>(
    let render = options.get::<_, Function<'js>>("render")?;
    let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
    // `fullProfile: "name"` is kept as `Side::Inline`: by the display name on
-   // the full profile, by the badges elsewhere.
+   // any profile whose name row is found, by the badges elsewhere.
    let side = match options.get::<_, Option<String>>("fullProfile")?.as_deref() {
       Some("name") => Side::Inline,
       _ => Side::Start,

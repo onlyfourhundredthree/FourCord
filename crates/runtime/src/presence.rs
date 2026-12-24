@@ -169,9 +169,34 @@ fn take_member(map: &mut HashMap<u64, Platforms>, member: &Value) {
    }
 }
 
+/// By the address of the store whose gateway delivered it, the account the
+/// last `READY` there named. Desktop keeps one store and one gateway per
+/// account, so a `SESSIONS_REPLACE`, which names no user, belongs to the
+/// account of the store it arrives on.
+static CONNECTIONS: Mutex<Option<HashMap<usize, u64>>> = Mutex::new(None);
+
+fn connections() -> std::sync::MutexGuard<'static, Option<HashMap<usize, u64>>> {
+   CONNECTIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Takes in the platforms an event's `json` carries, for the events that
-/// carry presences.
-pub fn platforms_from(event: &str, json: &str) {
+/// carry presences. `connection` is the address of the store whose gateway
+/// delivered the event, or 0 when it came from elsewhere.
+pub fn platforms_from(connection: usize, event: &str, json: &str) {
+   if event == "SESSIONS_REPLACE" {
+      // Filed under the account whose gateway sent it; a connection no READY
+      // named could be any account's, so its list is dropped rather than
+      // overwrite another account's own platforms.
+      let user = (connection != 0)
+         .then(|| connections().as_ref()?.get(&connection).copied())
+         .flatten();
+      if user.is_some()
+         && let Ok(value) = serde_json::from_str::<Value>(json)
+      {
+         take_sessions(user, &value);
+      }
+      return;
+   }
    let wanted = matches!(
       event,
       "READY"
@@ -184,7 +209,8 @@ pub fn platforms_from(event: &str, json: &str) {
          | "GUILD_MEMBER_ADD"
          | "GUILD_MEMBER_UPDATE"
    );
-   if !wanted || !json.contains("client_status") && event != "PRESENCE_UPDATE" {
+   // READY also carries the account's own sessions, which no presence has.
+   if !wanted || !json.contains("client_status") && !matches!(event, "PRESENCE_UPDATE" | "READY") {
       return;
    }
    let Ok(value) = serde_json::from_str::<Value>(json) else {
@@ -196,6 +222,20 @@ pub fn platforms_from(event: &str, json: &str) {
       "READY" => {
          take_all(map, value.get("presences"));
          take_merged(map, value.get("merged_presences"));
+         let own = value
+            .get("user")
+            .and_then(|user| user.get("id"))
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse().ok());
+         drop(guard);
+         if connection != 0
+            && let Some(own) = own
+         {
+            connections().get_or_insert_with(HashMap::new).insert(connection, own);
+         }
+         if let Some(sessions) = value.get("sessions") {
+            take_sessions(own, sessions);
+         }
       },
       "READY_SUPPLEMENTAL" => take_merged(map, value.get("merged_presences")),
       "PRESENCE_UPDATE" => take(map, &value, None),
@@ -226,10 +266,61 @@ fn take_merged(map: &mut HashMap<u64, Platforms>, merged: Option<&Value>) {
    }
 }
 
-/// The platforms `user` is on, as the gateway last said, or `None`.
+/// By account, the platforms its own sessions are on, from `READY`'s
+/// `sessions` and `SESSIONS_REPLACE`: the gateway sends no presence of the
+/// account itself, so its profile would show none.
+static OWN: Mutex<Option<HashMap<u64, Platforms>>> = Mutex::new(None);
+
+/// Takes the account `user`'s session list in, the way Vencord's
+/// `getOwnStatus` reads it: per platform, online wins over idle and idle over
+/// the rest.
+fn take_sessions(user: Option<u64>, sessions: &Value) {
+   let (Some(user), Some(list)) = (user, sessions.as_array()) else {
+      return;
+   };
+   let rank = |status: &str| match status {
+      "online" => 2,
+      "idle" => 1,
+      _ => 0,
+   };
+   let mut platforms = Platforms::new();
+   for session in list {
+      let client = session
+         .get("client_info")
+         .and_then(|info| info.get("client"))
+         .and_then(Value::as_str);
+      let status = session.get("status").and_then(Value::as_str);
+      let (Some(client), Some(status)) = (client, status) else {
+         continue;
+      };
+      if client == "unknown" || !online(status) {
+         continue;
+      }
+      let better = platforms.get(client).is_none_or(|held| rank(status) > rank(held));
+      if better {
+         platforms.insert(client.to_owned(), status.to_owned());
+      }
+   }
+   let mut guard = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+   let own = guard.get_or_insert_with(HashMap::new);
+   if platforms.is_empty() {
+      own.remove(&user);
+   } else {
+      own.insert(user, platforms);
+   }
+   drop(guard);
+}
+
+/// The platforms `user` is on, as the gateway last said, or `None`. The
+/// account's own sessions come first.
 #[must_use]
 pub fn platforms(user: u64) -> Option<Platforms> {
-   platforms_map().as_ref()?.get(&user).cloned()
+   let own = OWN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .and_then(|own| own.get(&user).cloned());
+   own.or_else(|| platforms_map().as_ref()?.get(&user).cloned())
 }
 
 /// Every user whose platforms are known.
@@ -248,6 +339,7 @@ mod platform_tests {
    #[test]
    fn platforms_come_from_every_presence_source() {
       platforms_from(
+         0,
          "READY_SUPPLEMENTAL",
          r#"{"merged_presences":{"friends":[{"user_id":"11","status":"online","client_status":{"mobile":"online"}}],
             "guilds":[[{"user_id":"12","status":"dnd","client_status":{"desktop":"dnd","web":"dnd"}}]]}}"#,
@@ -255,12 +347,42 @@ mod platform_tests {
       assert_eq!(platforms(11).unwrap().get("mobile").map(String::as_str), Some("online"));
       assert_eq!(platforms(12).unwrap().len(), 2);
       platforms_from(
+         0,
          "GUILD_MEMBER_LIST_UPDATE",
          r#"{"ops":[{"op":"SYNC","items":[{"member":{"user":{"id":"13"},"presence":{"status":"idle","client_status":{"desktop":"idle"}}}}]}]}"#,
       );
       assert_eq!(platforms(13).unwrap().get("desktop").map(String::as_str), Some("idle"));
-      platforms_from("PRESENCE_UPDATE", r#"{"user":{"id":"12"},"status":"offline","client_status":{}}"#);
+      platforms_from(0, "PRESENCE_UPDATE", r#"{"user":{"id":"12"},"status":"offline","client_status":{}}"#);
       assert!(platforms(12).is_none());
       assert!(known_users().contains(&11));
+   }
+
+   #[test]
+   fn own_sessions_give_the_account_its_platforms() {
+      platforms_from(
+         0,
+         "READY",
+         r#"{"user":{"id":"21"},"sessions":[{"status":"idle","client_info":{"client":"desktop"}},
+            {"status":"online","client_info":{"client":"desktop"}},{"status":"dnd","client_info":{"client":"mobile"}},
+            {"status":"online","client_info":{"client":"unknown"}}]}"#,
+      );
+      let own = platforms(21).unwrap();
+      assert_eq!(own.get("desktop").map(String::as_str), Some("online"));
+      assert_eq!(own.get("mobile").map(String::as_str), Some("dnd"));
+      assert_eq!(own.len(), 2);
+   }
+
+   #[test]
+   fn sessions_replace_goes_to_the_account_whose_gateway_sent_it() {
+      platforms_from(0x31, "READY", r#"{"user":{"id":"31"},"sessions":[]}"#);
+      platforms_from(0x32, "READY", r#"{"user":{"id":"32"},"sessions":[]}"#);
+      let mobile = r#"[{"status":"online","client_info":{"client":"mobile"}}]"#;
+      platforms_from(0x32, "SESSIONS_REPLACE", mobile);
+      assert!(platforms(31).is_none());
+      assert_eq!(platforms(32).unwrap().get("mobile").map(String::as_str), Some("online"));
+      // A connection no READY named, or none, is nobody's.
+      platforms_from(0x33, "SESSIONS_REPLACE", mobile);
+      platforms_from(0, "SESSIONS_REPLACE", mobile);
+      assert!(platforms(31).is_none());
    }
 }

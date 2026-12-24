@@ -1932,7 +1932,8 @@ declare namespace Phoenix {
     /// author and the result is kept until `update(userId)`.
     addMessageHeaderDecoration?(options: {
       priority?: number;
-      /// `"start"` (the default) draws right after the author's name; `"end"` after the header
+      /// `"start"` (the default) draws right after the author's name, before its server tag and
+      /// badges; `"end"` after the header
       /// row's last piece: the timestamp in cozy mode, the name's tags and badges in compact mode,
       /// where the timestamp comes before the name. Desktop Phoenix on Windows and x86-64 Linux
       /// only; elsewhere, and on builds where the row's end is not found, `"end"` draws like
@@ -1950,10 +1951,10 @@ declare namespace Phoenix {
     /// where `setProfileBadges` is the fallback.
     addProfileBadgeDecoration?(options: {
       priority?: number;
-      /// Where the full profile draws it: `"badges"` (the default) right of the badge box, or
-      /// `"name"` right after the big display name, on its line. The popout always draws it by
-      /// the badges, as does a full profile whose name row is not found. Absent on runtimes from
-      /// before it, which ignore it.
+      /// Where a profile draws it: `"badges"` (the default) right of the badge box, or `"name"`
+      /// right after the display name, on its line, on every profile (popout, DM side profile,
+      /// full profile) whose name row is found; where it is not, by the badges. The key is named
+      /// for the full profile only for history. Runtimes from before it ignore it.
       fullProfile?: "badges" | "name";
       render(ctx: { userId: string }): ProfileBadgeDecoration | ProfileBadgeDecoration[];
     }): Remover;

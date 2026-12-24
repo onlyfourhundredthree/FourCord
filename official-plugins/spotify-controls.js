@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.1.2
+// @version 1.1.3
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -73,6 +73,7 @@ let seekInFlight = false;
 let seekFraction = null;
 let volumeGen = 0;
 let fallbackDevice = null;
+let lastPoll = 0; // when the player was last read
 
 // Spotify's REST API is called with plain fetch; only the token comes through Discord.
 // A failed lookup (not linked, request error) is not retried for 60 s, doubling up to 5 min, so
@@ -80,9 +81,17 @@ let fallbackDevice = null;
 // share one in-flight lookup.
 const FAIL_BACKOFF_MS = 60 * 1000;
 const FAIL_BACKOFF_MAX_MS = 5 * 60 * 1000;
+// Before the account in front has made a request of its own, Discord has no session for it yet:
+// that is retried after 2 s, doubling up to 30 s, and warned about once.
+const NO_SESSION_BACKOFF_MS = 2000;
+const NO_SESSION_BACKOFF_MAX_MS = 30 * 1000;
 let tokenRetryAt = 0;
 let tokenFailures = 0;
+let noSessionFailures = 0;
+let noSessionTold = false;
 let tokenJob = null;
+
+const isNoSession = (e) => /no session|has not made an API request/i.test(String(e?.message ?? e));
 
 async function fetchToken() {
   if (!accountId) {
@@ -105,23 +114,49 @@ function getToken() {
   if (token && Date.now() < token.expires) return Promise.resolve(token.value);
   if (Date.now() < tokenRetryAt) return Promise.resolve(null);
   tokenJob ??= fetchToken()
-    .catch((e) => {
-      phoenix.log.warn("spotify-controls: token", e);
-      return null;
-    })
-    .then((value) => {
+    .then(
+      (value) => ({ value }),
+      (e) => ({ value: null, error: e }),
+    )
+    .then(({ value, error }) => {
+      tokenJob = null;
       if (value) {
         tokenFailures = 0;
+        noSessionFailures = 0;
         tokenRetryAt = 0;
+      } else if (error && isNoSession(error)) {
+        if (!noSessionTold) {
+          noSessionTold = true;
+          phoenix.log.warn("spotify-controls: no Discord session yet, retrying", error);
+        }
+        tokenRetryAt =
+          Date.now() + Math.min(NO_SESSION_BACKOFF_MS * 2 ** noSessionFailures, NO_SESSION_BACKOFF_MAX_MS);
+        noSessionFailures++;
+      } else if (error?.budget) {
+        // The shared request budget refused it unsent: try again once it allows.
+        tokenRetryAt = Date.now() + Math.max(1000, Number(error.retryAfter) || 0);
       } else {
+        if (error) phoenix.log.warn("spotify-controls: token", error);
         tokenRetryAt = Date.now() + Math.min(FAIL_BACKOFF_MS * 2 ** tokenFailures, FAIL_BACKOFF_MAX_MS);
         tokenFailures++;
       }
-      tokenJob = null;
       return value;
     });
   return tokenJob;
 }
+
+// Another account in front has its own Spotify connection, or none: forget this one's.
+phoenix.onAccountSwitch?.(() => {
+  token = null;
+  accountId = null;
+  state = null;
+  fallbackDevice = null;
+  tokenRetryAt = 0;
+  tokenFailures = 0;
+  noSessionFailures = 0;
+  lastPoll = 0;
+  render();
+});
 
 async function spotify(method, path = "", query = "") {
   const value = await getToken();
@@ -450,12 +485,16 @@ function inFront() {
 // One loop: re-read Spotify every POLL_MS while a track plays (IDLE_POLL_MS when nothing does),
 // only while Discord is in front, and redraw every TICK_MS so the bar moves between reads.
 (async () => {
-  let last = 0;
   while (!stopped) {
-    const every = state?.item && state.is_playing ? POLL_MS : IDLE_POLL_MS;
+    // Waiting on a session for the account in front: try again as soon as its short backoff ends.
+    const every = noSessionFailures
+      ? 0
+      : state?.item && state.is_playing
+        ? POLL_MS
+        : IDLE_POLL_MS;
     // No token and inside the backoff window: don't poll the player, check again afterwards.
-    if (Date.now() - last >= every && inFront() && (token || Date.now() >= tokenRetryAt)) {
-      last = Date.now();
+    if (Date.now() - lastPoll >= every && inFront() && (token || Date.now() >= tokenRetryAt)) {
+      lastPoll = Date.now();
       await refresh();
     }
     render();

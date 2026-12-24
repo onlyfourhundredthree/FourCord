@@ -1,5 +1,5 @@
 // @description Kullanıcıların hangi platformdan (masaüstü, mobil, web...) bağlı olduğunu gösterir.
-// @version 1.5.1
+// @version 1.5.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -259,20 +259,21 @@ function decorate(add, side, render) {
 }
 
 // After the name in the member list ("inline" draws like "start" until the runtime can put it
-// inside the name's box), and after the timestamp in message headers.
+// inside the name's box), and in message headers right after the author's name, before the
+// server tag ("start").
 const members = decorate(phoenix.ui.addMemberDecoration, "inline", ({ userId }) =>
   settings.list ? indicator(userId) : null,
 );
 if (members) removers.push(members);
 
-const headers = decorate(phoenix.ui.addMessageHeaderDecoration, "end", ({ userId }) =>
+const headers = decorate(phoenix.ui.addMessageHeaderDecoration, "start", ({ userId }) =>
   settings.messages ? indicator(userId) : null,
 );
 if (headers) removers.push(headers);
 
 // On profiles, one icon per platform in the colour of its status with the platform's name as
-// the tooltip: right of the badges on the popout, right of the display name on the full
-// profile. Where the runtime can't draw there, they are badges like Vencord's badge API
+// the tooltip: right of the display name on every profile where its row is found, else right
+// of the badges. Where the runtime can't draw there, they are badges like Vencord's badge API
 // (`setProfileBadges`, which paints each icon in its colour).
 const badgeRow = phoenix.ui.addProfileBadgeDecoration?.({
   fullProfile: "name",

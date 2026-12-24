@@ -825,18 +825,14 @@ unsafe fn unveil(window: usize, div: *mut u8) {
       return;
    };
    thread_local! {
-      /// The paths [`unveil`] logged, so each shows once.
-      static CLEARED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+      /// The paths [`unveil`] logged for the picture showing.
+      static CLEARED: RefCell<Cleared> = const { RefCell::new(Cleared::new()) };
    }
-   let path = path_hash(&stack);
+   let key = names_hash(&stack, has_id);
+   let shown = crate::wallpaper::shown();
    let fresh = CLEARED
-      .try_with(|seen| {
-         let mut seen = seen.try_borrow_mut().ok()?;
-         (seen.len() < 16 && !seen.contains(&path)).then(|| seen.push(path))
-      })
-      .ok()
-      .flatten()
-      .is_some();
+      .try_with(|cleared| cleared.try_borrow_mut().is_ok_and(|mut cleared| cleared.first(shown, key)))
+      .unwrap_or(false);
    if fresh {
       log::info!(
          target: WALLPAPER_LOG,
@@ -849,6 +845,67 @@ unsafe fn unveil(window: usize, div: *mut u8) {
 
 /// The alpha from which a frame's background hides the picture.
 const OPAQUE: f32 = 0.99;
+
+/// The frames [`unveil`] logged clearing, each path once per picture shown:
+/// it clears the same frames on every layout.
+struct Cleared {
+   /// The [`crate::wallpaper::shown`] count the paths are of.
+   shown: u64,
+   paths: Vec<u64>,
+}
+
+impl Cleared {
+   /// How many paths are logged per picture shown.
+   const MOST: usize = 32;
+
+   const fn new() -> Self {
+      Self {
+         shown: 0,
+         paths: Vec::new(),
+      }
+   }
+
+   /// Whether the frame at `path` is the first logged for picture `shown`,
+   /// and under the cap. A new picture, or the same one shown again after
+   /// it went off, logs its frames anew.
+   fn first(&mut self, shown: u64, path: u64) -> bool {
+      if self.shown != shown {
+         self.shown = shown;
+         self.paths.clear();
+      }
+      if self.paths.len() >= Self::MOST || self.paths.contains(&path) {
+         return false;
+      }
+      self.paths.push(path);
+      true
+   }
+}
+
+/// A hash of `stack`'s path as [`describe`] shows it, its names and a mark
+/// for each entry without one, and of whether the `Div` has its own ID. Unlike
+/// [`path_hash`] it leaves out what an unnamed entry holds, a view's or a
+/// counter's number, which differs from one layout of the same frame to the
+/// next.
+fn names_hash(stack: &Stack<'_>, has_id: bool) -> u64 {
+   let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+   let mut eat = |bytes: &[u8]| {
+      for &byte in bytes {
+         hash ^= u64::from(byte);
+         hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+      }
+   };
+   for index in 0..stack.len() {
+      match stack.name(index) {
+         Some(name) => {
+            eat(&[0xFE]);
+            eat(name);
+         },
+         None => eat(&[0xFF]),
+      }
+   }
+   eat(&[u8::from(has_id)]);
+   hash
+}
 
 /// Puts the plugins' file preview buttons into `div` when it is the button
 /// row of a text attachment's preview (`chat-row-<id>.….ktext-<n>.1`).
@@ -949,6 +1006,47 @@ thread_local! {
    static AROUND: RefCell<Vec<Around>> = const { RefCell::new(Vec::new()) };
    /// Where the profile sections go, as the last frame found it.
    static ROLES_SLOT: Cell<Option<RolesPlace>> = const { Cell::new(None) };
+   /// By role list host, as `(window, ID stack depth, path hash)`, frames in
+   /// a row it laid out without the sections put after it, most recent
+   /// first, so one surface's misses never move another's sections.
+   static ROLES_MISSES: Cell<[Option<(RolesHost, u32)>; ROLES_HOSTS]> =
+      const { Cell::new([None; ROLES_HOSTS]) };
+}
+
+/// A role list host's window, its parent's ID stack depth and path hash.
+type RolesHost = (usize, usize, u64);
+
+/// Hosts [`ROLES_MISSES`] counts for at once: a profile popout, a full
+/// profile and a DM's side panel can each show one.
+const ROLES_HOSTS: usize = 4;
+
+/// [`ROLES_MISSES`] past which the sections go last inside the host instead:
+/// the first frame only notes the place, the next one inserts.
+const ROLES_MISSES_MAX: u32 = 3;
+
+/// Counts a frame of `host` against [`ROLES_MISSES`], or clears its count
+/// once the sections went in after it. Its misses in a row.
+fn roles_misses(host: RolesHost, inserted: bool) -> u32 {
+   ROLES_MISSES
+      .try_with(|cell| {
+         let mut hosts = cell.get();
+         let at = hosts.iter().position(|entry| entry.is_some_and(|(held, _)| held == host));
+         if inserted {
+            if let Some(at) = at {
+               hosts[at] = None;
+               cell.set(hosts);
+            }
+            return 0;
+         }
+         let misses = at.and_then(|at| hosts[at]).map_or(0, |(_, misses)| misses).saturating_add(1);
+         // Most recent first; the least recent host drops off the end.
+         let end = at.unwrap_or(ROLES_HOSTS - 1);
+         hosts[..=end].rotate_right(1);
+         hosts[0] = Some((host, misses));
+         cell.set(hosts);
+         misses
+      })
+      .unwrap_or(0)
 }
 
 /// Where `id` is within [`ROLES_DEPTH`] entries of the top of `stack`, for
@@ -984,6 +1082,28 @@ fn claim_by(
       .find(|&index| stack.name(index).is_some_and(&wanted))?;
    let _ = held.try_with(|cell| cell.set(Some((window, at))));
    Some(at)
+}
+
+/// Puts the profile sections last inside the role list's host `div`, after
+/// the insert next to it missed `misses` frames in a row.
+///
+/// # Safety
+/// `div` is the live `Div` being laid out, before it lays out its children.
+unsafe fn sections_inside(div: *mut u8, misses: u32) {
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
+   let sections = crate::profile_section::element();
+   let drew = sections.is_some();
+   if let Some(sections) = sections {
+      // SAFETY: as the caller says.
+      unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
+   }
+   if LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
+      log::info!(
+         target: SECTIONS_LOG,
+         "profile sections: not put after the role list for {misses} frames, so last inside it ({})",
+         if drew { "drawn" } else { "nothing to draw yet" }
+      );
+   }
 }
 
 /// Finds the role list's host on a profile: `div` is the first container laid
@@ -1054,7 +1174,16 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
             other.is_none()
          })
          .unwrap_or(false);
-      if logged && !parent.is_some_and(|parent| parent.inserted) {
+      let inserted = parent.is_some_and(|parent| parent.inserted);
+      // Frames in a row the sibling insert did not happen in: past a few,
+      // the sections go last inside the host, so they never stay away.
+      let misses = roles_misses((place.window, place.len, place.path), inserted);
+      if kept && misses > ROLES_MISSES_MAX {
+         // SAFETY: the live `Div` being laid out, before it lays out its
+         // children.
+         unsafe { sections_inside(div, misses) };
+      }
+      if logged && !inserted {
          said = Some(if kept {
             format!(
                "after child {} of {} of its parent (ID stack {})",
@@ -1067,13 +1196,19 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
          });
       }
    } else {
-      if let Some(sections) = crate::profile_section::element() {
+      let sections = crate::profile_section::element();
+      let drew = sections.is_some();
+      if let Some(sections) = sections {
          // SAFETY: the live `Div` being laid out, before it lays out its
          // children.
          unsafe { crate::views::fill(div, Vec::new(), vec![sections], false) };
       }
       if logged {
-         said = Some(format!("last inside it, its parent's children unknown (parent seen: {})", parent.is_some()));
+         said = Some(format!(
+            "last inside it, its parent's children unknown (parent seen: {}, {})",
+            parent.is_some(),
+            if drew { "drawn" } else { "nothing to draw yet" }
+         ));
       }
    }
    if let Some(said) = said {
@@ -1144,7 +1279,7 @@ unsafe fn roles_parent(window: usize, div: *mut u8) -> bool {
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
-   static LOGGED: Once = Once::new();
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
    let Some(found) = FOUND.get() else {
       return false;
    };
@@ -1160,42 +1295,78 @@ unsafe fn badge_row(window: usize, div: *mut u8) -> bool {
    let Some(at) = claim(&BADGES_CLAIM, window, &stack, crate::badge_row::BADGES_ID) else {
       return false;
    };
-   LOGGED.call_once(|| {
-      log::info!("profile badge decorations: badge row found, {} ID(s) under profile-badges", len - 1 - at);
-   });
-   let spot = crate::badge_row::Spot::Badges { full_profile: full_profile(&stack) };
-   if let Some(row) = crate::badge_row::element(spot) {
+   let user = crate::badge_row::current();
+   let by_name = user.is_some_and(|user| crate::badge_row::name_drawn(window, user));
+   let spot = crate::badge_row::Spot::Badges { by_name };
+   let row = crate::badge_row::element(spot);
+   let surface_now = surface(&stack);
+   let said = (surface_now, user, by_name, row.is_some());
+   // Once per change of what is drawn where, a few dozen times a session.
+   if BADGES_SAID.replace(Some(said)) != Some(said) && LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
+      log::info!(
+         target: BADGES_LOG,
+         "profile badge decorations: badge row found on the {} ({} ID(s) under profile-badges), user {}, \
+          name row has its items: {by_name}, drawing here: {}",
+         surface_now,
+         len - 1 - at,
+         user.map_or_else(|| "unknown".to_owned(), |user| user.to_string()),
+         if row.is_some() { "yes" } else { "nothing (no items yet)" },
+      );
+   }
+   if let Some(row) = row {
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, Vec::new(), vec![row], false) };
    }
    true
 }
 
+/// Where the profile decorations' lines are kept in `fourcord.log`.
+const BADGES_LOG: &str = "phoenix_runtime_desktop::badge_row";
+
 thread_local! {
-   /// [`ROLES_CLAIM`] for the full profile's display name row.
+   /// [`ROLES_CLAIM`] for a profile's display name row.
    static NAME_CLAIM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// What the badge row's last log line said: the surface, the user, whether
+   /// the name row had its items and whether it drew any.
+   static BADGES_SAID: Cell<Option<BadgesSaid>> = const { Cell::new(None) };
+   /// [`BADGES_SAID`] for the name row: the surface, the user, whether it drew.
+   static NAME_SAID: Cell<Option<(&'static str, Option<u64>, bool)>> = const { Cell::new(None) };
 }
 
-/// Whether `stack` is inside the full profile, whose IDs start `fp-` or
-/// `full-profile` (2.0.101989); the popout's start `profile-card` or
-/// `user-popout`. Walks the whole stack, so only for a claimed container.
-fn full_profile(stack: &Stack<'_>) -> bool {
-   stack
-      .names(0)
-      .any(|name| name.starts_with(b"fp-") || name.starts_with(b"full-profile"))
+/// [`BADGES_SAID`]'s surface, user, name row having the items, and drawing.
+type BadgesSaid = (&'static str, Option<u64>, bool, bool);
+
+/// Which profile `stack` is in, for the log: the full profile's IDs start
+/// `fp-` or `full-profile` (2.0.101989), the DM side profile is under
+/// `dm-profile-aside`, the popout under `profile-popout`. Walks the whole
+/// stack, so only for a claimed container.
+fn surface(stack: &Stack<'_>) -> &'static str {
+   let mut surface = "profile";
+   for name in stack.names(0) {
+      if name.starts_with(b"fp-") || name.starts_with(b"full-profile") {
+         return "full profile";
+      }
+      if name == b"dm-profile-aside" || name.starts_with(b"side-panel-dm-profile") {
+         surface = "side profile";
+      } else if name == b"profile-popout" && surface == "profile" {
+         surface = "popout";
+      }
+   }
+   surface
 }
 
 /// Puts the plugins' `fullProfile: "name"` badge decorations last in `div`
-/// when it is the outermost container of the full profile's display name row:
-/// the first laid out under [`crate::badge_row::NAME_ROW_ID`], within
-/// [`ROLES_DEPTH`] entries of the top of the ID stack, under a full profile
-/// ID. Elsewhere those decorations stay by the badges.
+/// when it is the outermost container of a profile's display name row: the
+/// first laid out under [`crate::badge_row::NAME_ROW_ID`], within
+/// [`ROLES_DEPTH`] entries of the top of the ID stack, on any profile (popout,
+/// side profile, full profile). Notes that it drew them, so the badge row laid
+/// out after it leaves them out; where no name row draws them, they stay by
+/// the badges.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn profile_name(window: usize, div: *mut u8) {
-   static LOGGED: Once = Once::new();
-   static OUTSIDE: Once = Once::new();
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
    let Some(found) = FOUND.get() else {
       return;
    };
@@ -1210,25 +1381,26 @@ unsafe fn profile_name(window: usize, div: *mut u8) {
    if claim(&NAME_CLAIM, window, &stack, crate::badge_row::NAME_ROW_ID).is_none() {
       return;
    }
-   let path = || {
-      stack
-         .names(0)
-         .map(String::from_utf8_lossy)
-         .collect::<Vec<_>>()
-         .join(" > ")
-   };
-   if !full_profile(&stack) {
-      OUTSIDE.call_once(|| {
-         log::info!("profile badge decorations: display name row outside a full profile: {}", path());
-      });
-      return;
-   }
-   LOGGED.call_once(|| {
-      log::info!("profile badge decorations: full profile display name row found: {}", path());
-   });
-   if let Some(row) = crate::badge_row::element(crate::badge_row::Spot::Name) {
+   let user = crate::badge_row::current();
+   let row = crate::badge_row::element(crate::badge_row::Spot::Name);
+   let drew = row.is_some();
+   if let Some(row) = row {
       // SAFETY: the live `Div` being laid out, before it lays out its children.
       unsafe { crate::views::fill(div, Vec::new(), vec![row], false) };
+      if let Some(user) = user {
+         crate::badge_row::note_name_drawn(window, user);
+      }
+   }
+   let surface_now = surface(&stack);
+   let said = (surface_now, user, drew);
+   if NAME_SAID.replace(Some(said)) != Some(said) && LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
+      log::info!(
+         target: BADGES_LOG,
+         "profile badge decorations: display name row found on the {surface_now}, user {}, drawing here: {} ({})",
+         user.map_or_else(|| "unknown".to_owned(), |user| user.to_string()),
+         if drew { "yes" } else { "nothing (no name items yet), they stay by the badges" },
+         describe(&stack),
+      );
    }
 }
 
@@ -1964,6 +2136,30 @@ mod tests {
       assert_ne!(hash(1, &[Some("app")]), hash(1, &[Some("ppa")]));
       assert_ne!(hash(1, &[Some("app")]), hash(3, &[Some("app")]));
       assert_ne!(hash(1, &[None]), hash(1, &[Some("app")]));
+   }
+
+   #[test]
+   fn a_cleared_frame_is_logged_once_per_picture_whatever_its_views_numbers() {
+      let names = [None, Some("page-language"), Some("root"), None, None];
+      let key = |view: u8, has_id| {
+         let mut bytes = stack(&names);
+         // The unnamed entries carry a number that changes between layouts.
+         bytes[8] = view;
+         bytes[3 * crate::elements::path::tests::ENTRY + 8] = view.wrapping_add(7);
+         names_hash(&Stack::new(&bytes), has_id)
+      };
+      assert_eq!(key(1, false), key(2, false));
+      assert_ne!(key(1, false), key(1, true));
+      let mut cleared = Cleared::new();
+      assert!(cleared.first(1, key(1, false)));
+      assert!(!cleared.first(1, key(2, false)), "the same frame, another view number");
+      assert!(cleared.first(1, key(1, true)));
+      // The picture shown again logs its frames anew.
+      assert!(cleared.first(2, key(1, false)));
+      for path in 0..Cleared::MOST as u64 {
+         cleared.first(3, path);
+      }
+      assert!(!cleared.first(3, u64::MAX), "capped");
    }
 
    /// A block is as large as the allocator rounds its size to.

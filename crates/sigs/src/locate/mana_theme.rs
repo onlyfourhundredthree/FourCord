@@ -636,19 +636,26 @@ fn decode_drop_layout(
       })
       .ok_or_else(|| format!("ManaTheme::theme_ref offset not found in {drop_in_place:#x}"))?;
 
-   // `colors_ref` + `inner_drop`: offset added to `self` before the tail jump.
+   // `colors_ref` + `inner_drop`: the first offset added to `self` past the
+   // `ThemeRef` before a call or the tail jump. 2.0.102200 adds an `Option<Arc>`
+   // field dropped last, so the colors' drop became a call and the tail jump
+   // drops that field.
    let mut last_off: Option<usize> = None;
    let mut colors_and_inner: Option<(usize, usize)> = None;
    for step in &steps {
       match step.op {
          Op::Offset { base, offset, .. } if self_regs.contains(&base) => {
             if let Ok(off) = usize::try_from(offset)
-               && off > theme_ref
+               && off >= theme_ref + 16
                && off < size
                && off.is_multiple_of(8)
             {
                last_off = Some(off);
             }
+         },
+         Op::Call(target) if last_off.is_some() => {
+            colors_and_inner = last_off.map(|off| (off, target));
+            break;
          },
          Op::Jump(target) if !(func.start..func.end).contains(&target) => {
             if let Some(off) = last_off {

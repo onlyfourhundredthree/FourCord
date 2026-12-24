@@ -49,6 +49,7 @@ use phoenix_runtime::{
       log_response_headers,
       observe_request,
       run_response_hooks,
+      session_accounts,
       session_count,
       session_request,
       take_response,
@@ -1750,20 +1751,29 @@ fn front_session(
    };
    // A known front account only ever sends with its own session, even when
    // `Client::new` is not hooked: the latest session may be another account's.
-   if front.is_some() {
-      let found = session_request(Account::Holding(&holds), path, headers);
-      if matches!(found, Err(DiscordError::NoSession)) {
+   if let Some(front) = front.as_deref() {
+      // At launch a plugin can ask before the front account's first request:
+      // it waits a moment for that session rather than failing at once.
+      // A bad path fails as such, without waiting.
+      if path.starts_with('/')
+         && !phoenix_runtime::discord::wait_for_session(Account::Holding(&holds))
+      {
+         // Told on the first plugin call still failing after the wait, so
+         // never while Discord is merely starting.
          NONE_TOLD.call_once(|| {
             log::warn!(
-               "discord desktop: no session for the account in front ({} credential(s) read from \
-                its clients, client hooked: {}, {} session(s) kept)",
+               "discord desktop: no session for the account in front …{} ({} credential(s) read \
+                from its clients, client hooked: {}, {} session(s) kept: {})",
+               front.get(front.len().saturating_sub(4)..).unwrap_or(front),
                held.as_ref().map_or(0, Vec::len),
                clients::kept(),
                session_count(),
+               session_accounts().join(", "),
             );
          });
+         return Err(DiscordError::NoSession);
       }
-      return found;
+      return session_request(Account::Holding(&holds), path, headers);
    }
    LATEST_TOLD.call_once(|| {
       log::warn!(

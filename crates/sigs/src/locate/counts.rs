@@ -429,10 +429,12 @@ fn memo(ix: &Index<'_>, tally: &Func<'_>) -> Option<usize> {
    let steps = memo.steps();
    let calls_tally =
       |step: &Step| matches!(step.op, Op::Call(to) | Op::Jump(to) if to == tally.start);
-   // Each call to the tally passes the memo's own slot and store on.
+   // Each call to the tally passes the memo's own slot and store on. Since
+   // 2.0.102200 an uncached path calls it and returns before the cached one,
+   // whose copies only the branch to it still carries.
    let forwards = |entry: Reg, arg: Reg| {
       let mut all = true;
-      flow::follow(ix.isa, &steps, entry, |step, holds| {
+      flow::follow_paths(ix.isa, &steps, entry, |step, holds| {
          if calls_tally(step) {
             all &= holds(arg);
          }

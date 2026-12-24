@@ -5,9 +5,10 @@
 //! Discord lays out under the `profile-badges` ID, the badge row's host on the
 //! profile popout and the full profile, and adds one row as its last child,
 //! placed absolutely with its left edge on the container's right edge: it sits
-//! on the badges' line, outside their box, and takes no room in it. On the
-//! full profile, decorations with `fullProfile: "name"` go last in the row
-//! holding the display name ([`NAME_ROW_ID`]) instead, in its flow. Whose
+//! on the badges' line, outside their box, and takes no room in it.
+//! Decorations with `fullProfile: "name"` go last in the row holding the
+//! display name ([`NAME_ROW_ID`]) instead, in its flow, on every profile where
+//! that row is found; where it is not, they stay by the badges. Whose
 //! profile it is comes from the profile Discord fetched last. Plugins render on
 //! a worker thread and what they return is kept per user, so the layout never
 //! waits on them.
@@ -25,6 +26,10 @@ use std::{
          Ordering,
       },
       mpsc,
+   },
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -52,10 +57,11 @@ pub const NAME_ROW_ID: &[u8] = b"profile-embed-display-name-row";
 /// Where a row of decorations goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
-   /// Right of the badge box: every decoration on the popout, and on the full
-   /// profile the ones not drawn by the name.
-   Badges { full_profile: bool },
-   /// Right after the full profile's display name, `fullProfile: "name"`.
+   /// Right of the badge box: every decoration, but the `fullProfile: "name"`
+   /// ones while the profile's display name row draws them (`by_name`).
+   Badges { by_name: bool },
+   /// Right after the display name, `fullProfile: "name"`, on any profile
+   /// whose name row is found.
    Name,
 }
 
@@ -63,10 +69,33 @@ impl Spot {
    /// Whether a decoration drawn by the name (`at_name`) goes here.
    const fn takes(self, at_name: bool) -> bool {
       match self {
-         Self::Badges { full_profile } => !(full_profile && at_name),
+         Self::Badges { by_name } => !(by_name && at_name),
          Self::Name => at_name,
       }
    }
+}
+
+/// How long the name row having drawn a user's decorations keeps them off the
+/// badges: a profile lays out every frame it is shown, the name before the
+/// badges, so this only has to outlast a frame or two.
+const NAME_HELD: Duration = Duration::from_millis(1500);
+
+/// The window and user whose name row last drew decorations, and when.
+static NAME_DRAWN: Mutex<Option<(usize, u64, Instant)>> = Mutex::new(None);
+
+/// Notes that the name row in `window` drew `user`'s name decorations.
+pub fn note_name_drawn(window: usize, user: u64) {
+   *NAME_DRAWN.lock().unwrap_or_else(PoisonError::into_inner) = Some((window, user, Instant::now()));
+}
+
+/// Whether the name row in `window` drew `user`'s name decorations just now,
+/// so the badges leave them out. Otherwise they go by the badges, so they never
+/// vanish from both.
+pub fn name_drawn(window: usize, user: u64) -> bool {
+   NAME_DRAWN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .is_some_and(|(at, held, when)| at == window && held == user && when.elapsed() < NAME_HELD)
 }
 
 /// What one plugin's decoration drew for one user.
@@ -298,7 +327,7 @@ mod tests {
       let generation = generation();
       store(user, 2, 5, false, vec![item("late")], generation);
       store(user, 1, -1, false, vec![item("early")], generation);
-      let drawn = lookup(user, Spot::Badges { full_profile: false })
+      let drawn = lookup(user, Spot::Badges { by_name: false })
          .into_iter()
          .map(|(id, item)| (id, item.piece.text))
          .collect::<Vec<_>>();
@@ -307,11 +336,11 @@ mod tests {
       GENERATION.fetch_add(1, Ordering::AcqRel);
       CACHE.lock().unwrap().insert(user, Vec::new());
       store(user, 3, 0, false, vec![item("stale")], generation);
-      assert!(lookup(user, Spot::Badges { full_profile: false }).is_empty());
+      assert!(lookup(user, Spot::Badges { by_name: false }).is_empty());
    }
 
    #[test]
-   fn name_decorations_leave_the_full_profile_badges_only() {
+   fn name_decorations_leave_the_badges_only_while_the_name_draws_them() {
       let user = 0x0BAD_9E01;
       CACHE.lock().unwrap().insert(user, Vec::new());
       let generation = generation();
@@ -323,8 +352,14 @@ mod tests {
             .map(|(_, item)| item.piece.text)
             .collect::<Vec<_>>()
       };
-      assert_eq!(texts(Spot::Badges { full_profile: false }), ["badges", "name"]);
-      assert_eq!(texts(Spot::Badges { full_profile: true }), ["badges"]);
+      assert_eq!(texts(Spot::Badges { by_name: false }), ["badges", "name"]);
+      assert_eq!(texts(Spot::Badges { by_name: true }), ["badges"]);
       assert_eq!(texts(Spot::Name), ["name"]);
+      // Only the window and user whose name row drew them.
+      assert!(!name_drawn(7, user));
+      note_name_drawn(7, user);
+      assert!(name_drawn(7, user));
+      assert!(!name_drawn(8, user));
+      assert!(!name_drawn(7, user + 1));
    }
 }

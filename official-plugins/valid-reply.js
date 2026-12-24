@@ -1,5 +1,5 @@
 // @description Yanıtladığı mesaj yüklü olmadığında "Orijinal mesaj silindi" yazmak yerine mesajı Discord'dan çekip gösterir.
-// @version 1.2.1
+// @version 1.2.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway discord-read discord-write messages
@@ -250,7 +250,14 @@ function lookupFor(m) {
   return lookup(String(ref.channel_id ?? m.channel_id), ref.message_id);
 }
 
+/// A missing session is warned about once; the lookup is retried after FAIL_TTL_MS anyway.
+let noSessionTold = false;
+
 function warnFetch(e) {
+  if (isNoSession(e)) {
+    if (noSessionTold) return debug("no session yet", String(e?.message ?? e));
+    noSessionTold = true;
+  }
   phoenix.log.warn("valid-reply: " + L("mesaj çekilemedi", "could not fetch message"), String(e?.message ?? e));
 }
 

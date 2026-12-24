@@ -505,6 +505,10 @@ impl Sessions {
 }
 
 static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
+/// Notified with [`SESSIONS`] held whenever a credential's session is first kept.
+static SESSION_ADDED: Condvar = Condvar::new();
+/// When the runtime first saw an API request or a plugin asked for a session.
+static FIRST_SEEN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// A request whose response `onResponse` hooks wait for.
 pub struct InFlight {
@@ -562,12 +566,71 @@ fn record_session(url: &str, headers: &[(String, String)]) {
    let new = authorization(&headers)
       .filter(|credential| !sessions.knows(credential))
       .map(account_hint);
+   LazyLock::force(&FIRST_SEEN);
    let recorded = sessions.record(base, headers);
    let kept = sessions.list.len();
+   if recorded && new.is_some() {
+      SESSION_ADDED.notify_all();
+   }
    drop(sessions);
    if recorded && let Some(account) = new {
       log::info!("discord: API session found for account {account} at {base} ({kept} kept)");
    }
+}
+
+/// How long a plugin's request waits for its account's session while
+/// Discord is still starting, and how long starting counts as.
+const SESSION_WAIT: Duration = Duration::from_secs(5);
+const STARTING: Duration = Duration::from_secs(90);
+
+/// Waits up to [`SESSION_WAIT`] for `account`'s session while Discord starts.
+///
+/// Starting is the first [`STARTING`] after the runtime first saw an API
+/// request or a plugin asked, so a plugin calling at launch isn't refused
+/// before its account's first request. True once there is one.
+pub fn wait_for_session(account: Account<'_>) -> bool {
+   let starting = FIRST_SEEN.elapsed() < STARTING;
+   let deadline = Instant::now() + SESSION_WAIT;
+   let mut sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+   loop {
+      if sessions.of(account).is_some() {
+         return true;
+      }
+      let now = Instant::now();
+      if !starting || now >= deadline {
+         return false;
+      }
+      sessions = SESSION_ADDED
+         .wait_timeout(sessions, deadline - now)
+         .unwrap_or_else(PoisonError::into_inner)
+         .0;
+   }
+}
+
+/// The last four digits of each kept session's account, for logs.
+#[must_use]
+pub fn session_accounts() -> Vec<String> {
+   SESSIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .list
+      .iter()
+      .filter_map(Session::authorization)
+      .map(account_hint)
+      .collect()
+}
+
+/// Whether one of Discord's own API requests this run signed in as `user`.
+/// Holds the sessions lock only to compare, never across other work.
+#[must_use]
+pub fn has_session(user: u64) -> bool {
+   SESSIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .list
+      .iter()
+      .filter_map(Session::authorization)
+      .any(|credential| credential_user(credential) == Some(user))
 }
 
 /// How many accounts' sessions Discord's requests have left, for diagnostics.

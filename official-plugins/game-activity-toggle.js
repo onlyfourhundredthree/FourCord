@@ -1,5 +1,5 @@
 // @description Mikrofon ve sağır butonunun yanına oyun etkinliğini açıp kapatan bir buton ekler. Sağ tıklayınca Spotify etkinliği paylaşımı değiştirilir.
-// @version 1.2.2
+// @version 1.2.3
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord
@@ -183,6 +183,7 @@ let showCurrentGame = true;
 // would bring the old value back.
 let trustLocalUntil = 0;
 let refreshing = false;
+let noSessionTold = false;
 
 // Reads the account's real setting, and returns whether it could.
 async function refresh() {
@@ -201,8 +202,13 @@ async function refresh() {
     }
     return true;
   } catch (e) {
-    // The app has not made a request of its own yet; a press or the next switch retries.
-    phoenix.log.warn("game-activity-toggle: ayar okunamadı", e);
+    // The app has not made a request of its own yet; the startup retries, a press or the next
+    // switch try again. Said once, not on every retry.
+    const noSession = /no session|has not made an API request/i.test(String(e?.message ?? e));
+    if (!noSession || !noSessionTold) {
+      if (noSession) noSessionTold = true;
+      phoenix.log.warn("game-activity-toggle: ayar okunamadı", e);
+    }
     return false;
   } finally {
     refreshing = false;
@@ -368,12 +374,16 @@ phoenix.onAccountSwitch(() => {
 
 mountButton();
 
-// The first request waits for the app to make one of its own, so try again for a while,
-// further apart each time (5 s, 10 s, … 80 s); a press or an account switch retries later.
+// The first request waits (up to 5 s in the runtime) for the app to make one of its own, so try
+// again for a while, further apart each time (2 s, 4 s, … 32 s); a press or an account switch
+// retries later.
 (async () => {
-  for (let attempt = 0; attempt < 5 && !unloaded; attempt++) {
-    if (await refresh()) return;
-    await phoenix.sleep(5000 * 2 ** attempt);
+  for (let attempt = 0; attempt < 6 && !unloaded; attempt++) {
+    if (await refresh()) {
+      noSessionTold = false;
+      return;
+    }
+    await phoenix.sleep(2000 * 2 ** attempt);
   }
 })();
 

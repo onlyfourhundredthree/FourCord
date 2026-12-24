@@ -52,6 +52,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Ou
             )
          } {
             let _ = ORIG_CLIENT_POLL.set(orig);
+            // A client signed in as an account says it runs, for picking the
+            // one in front.
+            phoenix_runtime::store::set_live_client(|user| {
+               !credentials_of(&user.to_string()).is_empty()
+            });
          }
          crate::health::hooked(kept(), "Client::new poll")
       },

@@ -49,8 +49,16 @@ pub fn composer_emoji(ix: &Index<'_>, bar: usize) -> Found<Option<usize>> {
          .flat_map(|hit| ix.loads_of(hit.saturating_sub(LITERAL_REACH)..hit + 1))
          .map(|(site, _)| site),
    );
-   wrappers
-      .and(&labels)
+   let found = wrappers.and(&labels);
+   // 2.0.102200 also gives another input's emoji button the tooltip and key,
+   // a builder its parent calls. The bar's is a render, which only its
+   // address reaches.
+   let found = if found.len() > 1 {
+      found.filter(|func| ix.call_sites(func.start).is_empty())
+   } else {
+      found
+   };
+   found
       .one("composer emoji button")
       .map(|func| Some(func.start))
 }

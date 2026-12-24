@@ -226,11 +226,46 @@ pub fn follow(
    isa: Isa,
    steps: &[Step],
    entry: Reg,
+   visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
+) {
+   follow_from(isa, steps, entry, false, visit);
+}
+
+/// [`follow`], joining the copies at branch targets as [`walk`] does.
+///
+/// A target starts from what every branch to it carries, met with the
+/// fall-through unless a jump or return ends it, so code after an early
+/// return keeps the copies its epilogue restored.
+pub fn follow_paths(
+   isa: Isa,
+   steps: &[Step],
+   entry: Reg,
+   visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
+) {
+   follow_from(isa, steps, entry, true, visit);
+}
+
+fn follow_from(
+   isa: Isa,
+   steps: &[Step],
+   entry: Reg,
+   paths: bool,
    mut visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
 ) {
    let mut copies = 1_u32 << entry;
    let mut spills = Vec::<(Reg, isize)>::new();
+   let mut incoming = HashMap::<usize, (u32, Vec<(Reg, isize)>)>::new();
+   let mut ended = false;
    for (index, step) in steps.iter().enumerate() {
+      if paths && let Some((joined, kept)) = incoming.remove(&step.at) {
+         if ended {
+            copies = joined;
+            spills = kept;
+         } else {
+            copies &= joined;
+            spills.retain(|slot| kept.contains(slot));
+         }
+      }
       let holds = |reg: Reg| copies & 1 << reg != 0;
       visit(step, &holds);
       let (spill, alias) = match step.op {
@@ -288,6 +323,29 @@ pub fn follow(
       spills.extend(spill);
       if let Some(dst) = alias {
          copies |= 1 << dst;
+      }
+      if paths {
+         let mut join = |target: usize| {
+            incoming
+               .entry(target)
+               .and_modify(|(joined, kept)| {
+                  *joined &= copies;
+                  kept.retain(|slot| spills.contains(slot));
+               })
+               .or_insert_with(|| (copies, spills.clone()));
+         };
+         ended = match step.op {
+            Op::Branch(target) => {
+               join(target);
+               false
+            },
+            Op::Jump(target) => {
+               join(target);
+               true
+            },
+            Op::Ret => true,
+            _ => jumps_away(step),
+         };
       }
    }
 }

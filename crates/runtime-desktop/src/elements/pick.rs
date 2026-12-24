@@ -58,6 +58,60 @@ static PICKED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static BOUNDS: Mutex<Bounds> = Mutex::new(BTreeMap::new());
 /// How many paths a pick keeps bounds for: some IDs carry a number.
 const MOST_BOUNDS: usize = 8192;
+/// The quads painted since the pick was armed, for the log: all of them,
+/// those without a size, and those under an ID stack without a name.
+static QUADS: AtomicU64 = AtomicU64::new(0);
+static UNSIZED: AtomicU64 = AtomicU64::new(0);
+static NAMELESS: AtomicU64 = AtomicU64::new(0);
+/// Whether the armed pick already let one click go by that found nothing
+/// painted, which it does once.
+static RETRIED: AtomicBool = AtomicBool::new(false);
+/// Whether the next flush puts the quad paint hook in again and redraws
+/// everything, for a pick whose click found nothing painted.
+static REDRAW: AtomicBool = AtomicBool::new(false);
+
+/// What the quad paint hook saw while a pick was armed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tally {
+   quads:    u64,
+   sizeless: u64,
+   nameless: u64,
+}
+
+impl Tally {
+   /// Takes the counts, which start again from zero.
+   fn take() -> Self {
+      Self {
+         quads:    QUADS.swap(0, Ordering::AcqRel),
+         sizeless: UNSIZED.swap(0, Ordering::AcqRel),
+         nameless: NAMELESS.swap(0, Ordering::AcqRel),
+      }
+   }
+
+   /// The log line of a pick whose bounds hold `paths` paths.
+   fn line(self, paths: usize) -> String {
+      format!(
+         "pick: recorded {paths} paths in {} quads ({} without a size, {} under no ID name)",
+         self.quads, self.sizeless, self.nameless,
+      )
+   }
+}
+
+/// Whether the next flush must put the quad paint hook in again and redraw
+/// everything. Takes the request.
+pub(super) fn take_redraw() -> bool {
+   REDRAW.swap(false, Ordering::AcqRel)
+}
+
+/// Logs where the quad paint hook stands after a flush that armed or
+/// disarmed a pick, or retried one.
+pub(super) fn synced(picking: bool, hooked: bool) {
+   log::info!(
+      "pick: {}, the quad paint hook is {}",
+      if picking { "armed" } else { "off" },
+      if hooked { "in" } else { "out" },
+   );
+}
 
 /// Whether a pick is armed and not yet timed out, which needs the quad paint
 /// hook. Called per quad painted, so it only reads.
@@ -74,8 +128,8 @@ fn expired(armed_at: Option<Instant>, now: Instant) -> bool {
 /// timed out first, so the debug shell's poll sees it is no longer picking.
 pub(super) fn picks() -> (u64, Option<Vec<String>>) {
    if PICKING.load(Ordering::Acquire) && !picking() && PICKING.swap(false, Ordering::AcqRel) {
-      log::info!("devtools: pick timed out");
-      BOUNDS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+      let paths = std::mem::take(&mut *BOUNDS.lock().unwrap_or_else(PoisonError::into_inner)).len();
+      log::info!("devtools: pick timed out; {}", Tally::take().line(paths));
       #[cfg(windows)]
       phoenix_ui_desktop::pick_click(false);
       crate::mana_theme::request_apply();
@@ -94,6 +148,8 @@ pub fn pick(on: bool) -> Recorded {
       && FOUND.get().is_some()
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none();
    BOUNDS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+   let _ = Tally::take();
+   RETRIED.store(false, Ordering::Release);
    *ARMED_AT.lock().unwrap_or_else(PoisonError::into_inner) = on.then(Instant::now);
    PICKING.store(on, Ordering::Release);
    #[cfg(windows)]
@@ -111,11 +167,24 @@ pub fn pick(on: bool) -> Recorded {
 fn picked(at: Option<[f32; 2]>) {
    PICKING.store(false, Ordering::Release);
    let bounds = std::mem::take(&mut *BOUNDS.lock().unwrap_or_else(PoisonError::into_inner));
+   let tally = Tally::take();
+   log::info!("{}", tally.line(bounds.len()));
    let Some(at) = at else {
       log::info!("devtools: pick called off");
       crate::mana_theme::request_apply();
       return;
    };
+   // Nothing painted was seen: the hook went in after the last frame, or no
+   // frame was painted since. The click is let go once, the pick stays armed
+   // (its timeout running on), and the next flush hooks and redraws again.
+   if bounds.is_empty() && !RETRIED.swap(true, Ordering::AcqRel) && picking_again() {
+      log::info!(
+         "devtools: picked at {:.0},{:.0} before anything painted was recorded; click again",
+         at[0],
+         at[1],
+      );
+      return;
+   }
    let path = smallest(&bounds, at).map(|path| {
       path
          .iter()
@@ -144,6 +213,23 @@ fn picked(at: Option<[f32; 2]>) {
    }
 }
 
+/// Arms the pick again for one more click, unless it timed out meanwhile,
+/// and asks the next flush to put the quad paint hook in and redraw. Whether
+/// it did.
+#[cfg_attr(not(windows), expect(dead_code, reason = "only Windows takes the click"))]
+fn picking_again() -> bool {
+   PICKING.store(true, Ordering::Release);
+   if !picking() {
+      PICKING.store(false, Ordering::Release);
+      return false;
+   }
+   REDRAW.store(true, Ordering::Release);
+   #[cfg(windows)]
+   phoenix_ui_desktop::pick_click(true);
+   crate::mana_theme::request_apply();
+   true
+}
+
 /// Grows the bounds of each ID path on the window's stack by the quad
 /// Discord paints, while a pick is armed.
 ///
@@ -157,6 +243,7 @@ pub(super) unsafe fn quad(window: usize, quad: usize) {
    if quad == 0 {
       return;
    }
+   QUADS.fetch_add(1, Ordering::Relaxed);
    let shape = &found.paints.shape;
    // SAFETY: the caller's quad, whose `Bounds<Pixels>` (origin, then size,
    // four `f32`s) the locator found at `shape.bounds` and checked fits
@@ -164,13 +251,19 @@ pub(super) unsafe fn quad(window: usize, quad: usize) {
    let [left, top, width, height] =
       unsafe { (quad as *const u8).add(shape.bounds).cast::<[f32; 4]>().read_unaligned() };
    if !(left.is_finite() && top.is_finite() && width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+      UNSIZED.fetch_add(1, Ordering::Relaxed);
       return;
    }
    // SAFETY: the caller's window, being painted.
    let Some(stack) = (unsafe { found.stack(window) }) else {
+      NAMELESS.fetch_add(1, Ordering::Relaxed);
       return;
    };
    let names = stack.names(0).take(DEEPEST).map(Box::from).collect::<Vec<_>>();
+   if names.is_empty() {
+      NAMELESS.fetch_add(1, Ordering::Relaxed);
+      return;
+   }
    let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
    grow(&mut bounds, &names, [left, top, left + width, top + height]);
 }
@@ -235,6 +328,19 @@ mod tests {
       assert!(!expired(None, at));
       assert!(!expired(Some(at), at + PICK_TIMEOUT - Duration::from_millis(1)));
       assert!(expired(Some(at), at + PICK_TIMEOUT));
+   }
+
+   #[test]
+   fn the_log_says_what_the_quads_came_to() {
+      let tally = Tally {
+         quads:    12,
+         sizeless: 2,
+         nameless: 3,
+      };
+      assert_eq!(
+         tally.line(7),
+         "pick: recorded 7 paths in 12 quads (2 without a size, 3 under no ID name)"
+      );
    }
 
    #[test]

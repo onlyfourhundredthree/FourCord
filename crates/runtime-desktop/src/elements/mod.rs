@@ -676,10 +676,12 @@ impl Flushed {
       let inspected = inspecting != self.inspecting;
       self.inspecting = inspecting;
       // A pick that was just armed sees bounds only once everything paints
-      // again, cached views too.
+      // again, cached views too, as does one whose click found none painted.
       let picking = pick::picking();
-      let armed = picking != self.picking;
+      let armed = (picking != self.picking) | pick::take_redraw();
       self.picking = picking;
+      let [.., quad_hook] = &paint::HOOKS;
+      let quad_hooked = || quad_hook.is_in();
       if same {
          let toggled = recording != self.recording;
          if toggled {
@@ -687,6 +689,9 @@ impl Flushed {
          }
          if toggled || armed {
             sync(sheet(|_| true).as_deref().map(Deref::deref));
+         }
+         if armed {
+            pick::synced(picking, quad_hooked());
          }
          return fonts || lit || toggled || inspected || armed;
       }
@@ -705,6 +710,9 @@ impl Flushed {
       // Cloned, since a hook that does not go in takes it.
       let now = sheet(|_| true);
       sync(now.as_deref().map(Deref::deref));
+      if armed {
+         pick::synced(picking, quad_hooked());
+      }
       repaint || armed
    }
 
@@ -874,6 +882,11 @@ impl Hook {
       let original = unsafe { std::mem::transmute::<*mut c_void, PassFn>(original) };
       // SAFETY: forwarded from the caller.
       unsafe { call.invoke(original) }
+   }
+
+   /// Whether the hook is in.
+   fn is_in(&self) -> bool {
+      self.inline.lock().unwrap_or_else(PoisonError::into_inner).is_some()
    }
 
    /// Puts the hook on `target` in or takes it out: whether that changed it.

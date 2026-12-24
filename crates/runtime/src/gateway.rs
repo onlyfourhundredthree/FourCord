@@ -912,7 +912,7 @@ unsafe fn run_detour(
       _ => {},
    }
    if let Some(json) = data() {
-      crate::presence::platforms_from(name, json);
+      crate::presence::platforms_from(store as usize, name, json);
    }
 
    let owners = gateway.owners(id);
