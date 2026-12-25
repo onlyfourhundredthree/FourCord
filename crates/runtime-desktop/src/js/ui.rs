@@ -933,7 +933,6 @@ fn render_badge_decorations_in(ctx: &Ctx<'_>, user: u64) {
          user,
          decoration.id,
          decoration.priority,
-         decoration.side == Side::Inline,
          items,
          generation,
       );
@@ -950,12 +949,8 @@ fn add_badge_decoration<'js>(
 
    let render = options.get::<_, Function<'js>>("render")?;
    let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
-   // `fullProfile: "name"` is kept as `Side::Inline`: by the display name on
-   // any profile whose name row is found, by the badges elsewhere.
-   let side = match options.get::<_, Option<String>>("fullProfile")?.as_deref() {
-      Some("name") => Side::Inline,
-      _ => Side::Start,
-   };
+   // `fullProfile` ("badges" or "name") is accepted and ignored: every
+   // decoration ends the badge row.
    if granted(ctx, plugin).is_none() {
       return noop_handle(ctx);
    }
@@ -970,7 +965,7 @@ fn add_badge_decoration<'js>(
          plugin: plugin.to_owned(),
          priority,
          render,
-         side,
+         side: Side::Start,
       });
       list.len()
    };
@@ -2518,6 +2513,9 @@ fn read_style(panel: &Object<'_>) -> crate::user_panel::Style {
       subtitle_size: number(&style, "subtitleSize"),
       padding: number(&style, "padding"),
       radius: number(&style, "radius"),
+      image_size: number(&style, "imageSize"),
+      icon_size: number(&style, "iconSize"),
+      gap: number(&style, "gap"),
       background: text(&style, "background"),
       hover: text(&style, "hoverBackground"),
       accent: text(&style, "accent"),

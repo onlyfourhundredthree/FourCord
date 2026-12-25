@@ -5,6 +5,8 @@ use std::{
    ffi::c_void,
    io,
    ptr,
+   sync::OnceLock,
+   time::Instant,
 };
 
 use phoenix_runtime::fetch::{
@@ -144,6 +146,55 @@ impl Drop for Handle {
    }
 }
 
+/// Opens a configured WinHTTP session (automatic proxy, shared timeouts).
+fn open_session() -> Handle {
+   let agent = wide("FourCord");
+   // SAFETY: `agent` is NUL-terminated UTF-16; the result is owned by `Handle`.
+   let session = Handle(unsafe {
+      WinHttpOpen(
+         agent.as_ptr(),
+         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+         ptr::null(),
+         ptr::null(),
+         0,
+      )
+   });
+   if session.0.is_null() {
+      return session;
+   }
+   // SAFETY: `session.0` is a live session handle.
+   unsafe {
+      WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+   }
+   let fast_fallback = 1u32;
+   // Older Windows rejects the option, so the result is ignored.
+   // SAFETY: `session.0` is a live session handle and `fast_fallback` is a 4-byte BOOL.
+   unsafe {
+      WinHttpSetOption(
+         session.0,
+         WINHTTP_OPTION_IPV6_FAST_FALLBACK,
+         (&raw const fast_fallback).cast(),
+         4,
+      );
+   }
+   session
+}
+
+/// Process-wide session handle (null if creation failed). WinHTTP session
+/// handles are thread-safe and pool connections, so sharing skips repeated
+/// proxy auto-detection and TLS handshakes. Intentionally never closed: it
+/// lives for the whole process.
+fn shared_session() -> *mut c_void {
+   static SESSION: OnceLock<usize> = OnceLock::new();
+   let raw = *SESSION.get_or_init(|| {
+      let handle = open_session();
+      let raw = handle.0 as usize;
+      std::mem::forget(handle);
+      raw
+   });
+   raw as *mut c_void
+}
+
 fn wide(text: &str) -> Vec<u16> {
    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -246,38 +297,23 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    full_path.extend_from_slice(&extra_buf[..parts.extra_info_len as usize]);
    full_path.push(0);
 
-   let agent = wide("FourCord");
-   // SAFETY: WinHTTP session lifecycle managed by RAII `Handle`.
-   let session = Handle(unsafe {
-      WinHttpOpen(
-         agent.as_ptr(),
-         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-         ptr::null(),
-         ptr::null(),
-         0,
-      )
-   });
-   if session.0.is_null() {
-      return Err(os_err(url, "WinHttpOpen"));
-   }
-   // SAFETY: `session.0` is a live session handle.
-   unsafe {
-      WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-   }
-   let fast_fallback = 1u32;
-   // Older Windows rejects the option, so the result is ignored.
-   // SAFETY: `session.0` is a live session handle and `fast_fallback` is a 4-byte BOOL.
-   unsafe {
-      WinHttpSetOption(
-         session.0,
-         WINHTTP_OPTION_IPV6_FAST_FALLBACK,
-         (&raw const fast_fallback).cast(),
-         4,
-      );
-   }
+   let started = Instant::now();
+   // Prefer the process-wide session so proxy detection and pooled TLS
+   // connections are reused; fall back to a private one if that failed.
+   let shared = shared_session();
+   let owned = if shared.is_null() {
+      let handle = open_session();
+      if handle.0.is_null() {
+         return Err(os_err(url, "WinHttpOpen"));
+      }
+      Some(handle)
+   } else {
+      None
+   };
+   let session = owned.as_ref().map_or(shared, |handle| handle.0);
 
    // SAFETY: `host_buf` is NUL-terminated UTF-16.
-   let conn = Handle(unsafe { WinHttpConnect(session.0, host_buf.as_ptr(), parts.port, 0) });
+   let conn = Handle(unsafe { WinHttpConnect(session, host_buf.as_ptr(), parts.port, 0) });
    if conn.0.is_null() {
       return Err(os_err(url, "WinHttpConnect"));
    }
@@ -351,6 +387,7 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    if unsafe { WinHttpReceiveResponse(req.0, ptr::null_mut()) } == 0 {
       return Err(os_err(url, "WinHttpReceiveResponse"));
    }
+   let first_byte = started.elapsed();
 
    let mut status = 0u32;
    let mut status_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
@@ -443,6 +480,13 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       }
    }
 
+   log::debug!(
+      "winhttp {} {url}: headers after {first_byte:?} (connect+TLS+wait), total {:?}, shared \
+       session: {}",
+      request.method,
+      started.elapsed(),
+      owned.is_none()
+   );
    Ok(Response {
       status: i32::try_from(status).unwrap_or(0),
       headers,

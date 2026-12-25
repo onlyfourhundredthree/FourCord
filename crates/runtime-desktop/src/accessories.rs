@@ -973,6 +973,8 @@ fn install_body_tint(
       .map(|column| {
          let _ = BODY_COLUMN.set(column);
          log::info!("desktop accessories: above lines go inside message bodies");
+         #[cfg(x86_desktop)]
+         install_cozy_header(image, ix);
       })
       .inspect_err(|why| {
          log::warn!("desktop accessories: {why}, above lines stay under header rows");
@@ -997,6 +999,11 @@ unsafe extern "C" fn build_body_detour(
    let Some(orig) = ORIG_BUILD_BODY.get().copied() else {
       return ptr::null_mut();
    };
+   // The cozy header the builder adds takes the row's lines only while the
+   // builder builds the row's own body, not a reply's inside it.
+   // SAFETY: `msg` is the builder's live message.
+   let own = unsafe { own_body(msg) };
+   let saved = (BUILDING.replace(own), HEADER_TOOK.replace(false));
    // SAFETY: these are the body builder's own arguments, forwarded verbatim,
    // its eighth (`&mut App`) included; words past the ones the caller passed
    // are mapped stack of the caller's frame, which the builder never reads.
@@ -1005,9 +1012,186 @@ unsafe extern "C" fn build_body_detour(
          orig(msg, config, a2, a3, s0, s1, s2, s3, s4, s5, s6, s7)
       })
    };
+   let under_header = HEADER_TOOK.replace(saved.1);
+   BUILDING.set(saved.0);
    // SAFETY: `msg` is the builder's live message and `body` the node handle
    // it returned, on the render thread that built it.
-   unsafe { above_body(msg, body) }
+   unsafe { above_body(msg, body, under_header) }
+}
+
+std::thread_local! {
+   /// The message whose own body (`MessageRow::render`'s row's) the body
+   /// builder is building on this thread, 0 outside one or in a reply's.
+   static BUILDING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+   /// Whether the cozy header that body added took its `above` lines.
+   static HEADER_TOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The id of the message `msg` views when it is the row rendering, else 0.
+///
+/// # Safety
+///
+/// `msg` is the body builder's live `&MessageViewData`, or null.
+unsafe fn own_body(msg: *const c_void) -> u64 {
+   if msg.is_null() || BODY_COLUMN.get().is_none() {
+      return 0;
+   }
+   let msg_off = BODY_MSG_ID_OFFSET.load(Ordering::Relaxed);
+   // SAFETY: `msg` is Discord's live `&MessageViewData` and `msg_off` was
+   // decoded from `build_message_body`'s own `message_id` read.
+   let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
+   if message_id != 0 && message_id == current_rendering_message_id() { message_id } else { 0 }
+}
+
+/// `builder(..) -> node`, the cozy header builder
+/// ([`phoenix_sigs::locate::header::CozyHeader`]),
+/// all of whose integer arguments the detour forwards in place: four in
+/// registers and sixteen stack words on Win64.
+#[cfg(x86_desktop)]
+type CozyHeaderFn = unsafe extern "C" fn(
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+) -> *mut c_void;
+
+/// The arguments [`CozyHeaderFn`] has, registers and stack words together.
+#[cfg(x86_desktop)]
+const COZY_HEADER_ARGS: usize = 20;
+
+#[cfg(x86_desktop)]
+static ORIG_COZY_HEADER: OnceLock<CozyHeaderFn> = OnceLock::new();
+
+/// Hooks the cozy header builder so the `above` lines of a row starting a
+/// group go under its header row, over its content. Where it is not found or
+/// hooked, they stay over the whole body, header included, as before.
+#[cfg(x86_desktop)]
+fn install_cozy_header(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let skip = |why: &str| {
+      log::info!("desktop accessories: above lines stay over the cozy header: {why}");
+   };
+   // System V passes float arguments apart from the integer ones, which the
+   // detour does not forward; the builder was only read on Win64.
+   if !cfg!(windows) {
+      return skip("only Win64 builders are known");
+   }
+   let cozy = match crate::located::COZY_HEADER.get(ix) {
+      Ok(cozy) => cozy,
+      Err(err) => return skip(&err),
+   };
+   // Win64 passes four in registers.
+   let forwarded = COZY_HEADER_ARGS - 4;
+   if cozy.stack_args > forwarded {
+      return skip(&format!(
+         "the cozy header builder reads {} stack arguments, more than the {forwarded} forwarded",
+         cozy.stack_args
+      ));
+   }
+   // SAFETY: runs from `prepare` before Discord threads execute;
+   // `cozy_header_detour` forwards every integer argument of the builder,
+   // whose stack ones were counted above, in place, and stores its original
+   // before the builder can reach the detour.
+   let Some(orig) = (unsafe {
+      crate::hook::<CozyHeaderFn>(
+         image,
+         cozy.func,
+         cozy_header_detour as *const () as usize,
+         "desktop accessories: cozy header hook failed",
+      )
+   }) else {
+      return skip("the cozy header builder is not hooked");
+   };
+   let _ = ORIG_COZY_HEADER.set(orig);
+   log::info!(
+      "desktop accessories: hooked the cozy header @ {:#x} ({} stack args): above lines go under \
+       it",
+      cozy.func,
+      cozy.stack_args
+   );
+}
+
+#[cfg(x86_desktop)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn cozy_header_detour(
+   a0: usize,
+   a1: usize,
+   a2: usize,
+   a3: usize,
+   s0: usize,
+   s1: usize,
+   s2: usize,
+   s3: usize,
+   s4: usize,
+   s5: usize,
+   s6: usize,
+   s7: usize,
+   s8: usize,
+   s9: usize,
+   s10: usize,
+   s11: usize,
+   s12: usize,
+   s13: usize,
+   s14: usize,
+   s15: usize,
+) -> *mut c_void {
+   let Some(orig) = ORIG_COZY_HEADER.get().copied() else {
+      return ptr::null_mut();
+   };
+   // SAFETY: the builder's own arguments, forwarded in place; words past the
+   // ones its caller passed are mapped stack of the caller's frame, which the
+   // builder never reads.
+   let header = unsafe {
+      orig(
+         a0, a1, a2, a3, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
+      )
+   };
+   std::panic::catch_unwind(|| {
+      // SAFETY: `header` is the node handle the builder just returned, on the
+      // render thread building the body it goes into.
+      unsafe { under_header(header) }
+   })
+   .unwrap_or(header)
+}
+
+/// `header` with the `above` lines of the row whose own body is building
+/// under it, or `header` as it is.
+///
+/// # Safety
+///
+/// `header` is the live node handle the cozy header builder returned, on the
+/// render thread.
+unsafe fn under_header(header: *mut c_void) -> *mut c_void {
+   let message_id = BUILDING.get();
+   let Some(column) = BODY_COLUMN.get().copied() else {
+      return header;
+   };
+   if message_id == 0 || header.is_null() || !active() || placed_in_row(message_id) {
+      return header;
+   }
+   let Some(lines) = above_lines(message_id).filter(|lines| !lines.is_empty()) else {
+      return header;
+   };
+   // SAFETY: forwarded from the caller; `column` was located on this build.
+   unsafe { crate::headers::column_below(header, &lines, column) }.map_or(header, |node| {
+      HEADER_TOOK.set(true);
+      node
+   })
 }
 
 /// What the body builder did with the `above` lines of the row rendering.
@@ -1015,6 +1199,8 @@ unsafe extern "C" fn build_body_detour(
 enum BodyAbove {
    /// Drew them before its content, or they were only blanks.
    Drew,
+   /// Its cozy header drew them under the header row, before the content.
+   UnderHeader,
    /// None were cached yet: they go there on the next render.
    Pending,
    /// The column builders handed back no node.
@@ -1107,7 +1293,12 @@ fn settle(message_id: u64, body: Option<BodyAbove>) -> (Placement, bool) {
          let held = map.get(&message_id).copied();
          let next = match (held, body) {
             (Some(settled @ (Placement::Body | Placement::Row)), _) => settled,
-            (_, Some(BodyAbove::Drew | BodyAbove::Pending | BodyAbove::Failed)) => Placement::Body,
+            (
+               _,
+               Some(
+                  BodyAbove::Drew | BodyAbove::UnderHeader | BodyAbove::Pending | BodyAbove::Failed,
+               ),
+            ) => Placement::Body,
             (Some(Placement::Unsettled(renders)), None | Some(BodyAbove::Other(_))) => {
                let renders = renders.saturating_add(1);
                if renders >= NO_BODY_RENDERS { Placement::Row } else { Placement::Unsettled(renders) }
@@ -1140,7 +1331,7 @@ fn note_above_missed(message_id: u64, body: Option<BodyAbove>) {
       None => (0, "no message body built during the row render".to_owned()),
       Some(BodyAbove::Failed) => (1, "the body column builders returned no node".to_owned()),
       Some(BodyAbove::Other(other)) => (2, format!("only message {other}'s body was built")),
-      Some(BodyAbove::Drew | BodyAbove::Pending) => return,
+      Some(BodyAbove::Drew | BodyAbove::UnderHeader | BodyAbove::Pending) => return,
    };
    if !LOGGED[kind].swap(true, Ordering::Relaxed) {
       log::info!(
@@ -1227,13 +1418,15 @@ fn plain_lines(items: &[RenderedAccessory], now: i64) -> AboveLines {
 /// `body` with the `above` lines of the row rendering it drawn first, before
 /// its content, where the column setters were found
 /// ([`BODY_COLUMN`]). Only the body of the row `MessageRow::render` is
-/// drawing takes them; replies and other views keep theirs bare.
+/// drawing takes them; replies and other views keep theirs bare. A body whose
+/// cozy header already took them (`under_header`, [`under_header`]) keeps
+/// them there: over the whole body they sat over its author's name.
 ///
 /// # Safety
 ///
 /// `msg` is the body builder's live message and `body` the node handle it
 /// returned, on the render thread.
-unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
+unsafe fn above_body(msg: *const c_void, body: *mut c_void, under_header: bool) -> *mut c_void {
    let Some(column) = BODY_COLUMN.get().copied() else {
       return body;
    };
@@ -1258,6 +1451,11 @@ unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
       return body;
    }
    let set = |what| BODY_ABOVE.with(|slot| slot.set(Some((message_id, what))));
+   if under_header {
+      set(BodyAbove::UnderHeader);
+      note_spot(message_id, AboveSpot::UnderHeader);
+      return body;
+   }
    let Ok(lines) = std::panic::catch_unwind(|| above_lines(message_id)) else {
       set(BodyAbove::Failed);
       return body;
@@ -1287,9 +1485,65 @@ unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
       },
       |node| {
          set(BodyAbove::Drew);
+         note_spot(message_id, AboveSpot::AboveContent);
          node
       },
    )
+}
+
+/// Where a body drew a message's `above` lines, for [`note_spot`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AboveSpot {
+   /// Under its cozy header row, before its content.
+   UnderHeader,
+   /// Over the whole body: its content, or a compact row's one line.
+   AboveContent,
+}
+
+impl AboveSpot {
+   const fn describe(self) -> &'static str {
+      match self {
+         Self::UnderHeader => "under the header",
+         Self::AboveContent => "above content",
+      }
+   }
+}
+
+/// Messages [`note_spot`] logged a spot for, so the next live test shows
+/// where each edited message's lines went once rather than every frame.
+const MOST_SPOT_LOGS: usize = 64;
+
+std::thread_local! {
+   /// Where [`note_spot`] last logged each message's lines.
+   static SPOTS: std::cell::RefCell<std::collections::HashMap<u64, AboveSpot>> =
+      std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Whether `message_id`'s lines going to `spot` are news: the first spot
+/// seen for it, or a different one than last time.
+fn spot_changed(message_id: u64, spot: AboveSpot) -> bool {
+   SPOTS
+      .try_with(|spots| {
+         spots.try_borrow_mut().is_ok_and(|mut spots| {
+            if spots.len() >= MOST_PLACED && !spots.contains_key(&message_id) {
+               spots.clear();
+            }
+            spots.insert(message_id, spot) != Some(spot)
+         })
+      })
+      .unwrap_or(false)
+}
+
+/// Logs once per message (and again when it moves) where a body drew its
+/// `above` lines.
+fn note_spot(message_id: u64, spot: AboveSpot) {
+   static LOGGED: AtomicUsize = AtomicUsize::new(0);
+   if spot_changed(message_id, spot) && LOGGED.fetch_add(1, Ordering::Relaxed) < MOST_SPOT_LOGS {
+      log::info!(
+         "desktop accessories: message {message_id}'s above line placed {}",
+         spot.describe()
+      );
+   }
 }
 
 /// Runs `build` with the body text colors plugins asked for the message
@@ -1747,6 +2001,30 @@ mod tests {
       // A bodiless row starting a group keeps its lines off its author's name.
       assert_eq!(row_spot(true), RowSpot::UnderContent);
       assert_eq!(row_spot(false), RowSpot::Top);
+   }
+
+   #[test]
+   fn lines_under_the_cozy_header_settle_in_the_body() {
+      // The header took them: the row draws none of its own, and a later
+      // render without a header (a continuation) keeps them in the body.
+      let grouped = 0xA0_0005;
+      assert_eq!(settle(grouped, Some(BodyAbove::UnderHeader)), (Placement::Body, true));
+      assert_eq!(placement(grouped, Some(BodyAbove::Drew)), Placement::Body);
+      assert_eq!(placement(grouped, None), Placement::Body);
+      assert!(!placed_in_row(grouped));
+   }
+
+   #[test]
+   fn spots_log_once_per_message_and_again_when_they_move() {
+      let message = 0xA0_0006;
+      assert!(spot_changed(message, AboveSpot::UnderHeader));
+      assert!(!spot_changed(message, AboveSpot::UnderHeader));
+      // A row that stopped starting a group draws them over its content.
+      assert!(spot_changed(message, AboveSpot::AboveContent));
+      assert!(!spot_changed(message, AboveSpot::AboveContent));
+      assert!(spot_changed(0xA0_0007, AboveSpot::AboveContent));
+      assert_eq!(AboveSpot::UnderHeader.describe(), "under the header");
+      assert_eq!(AboveSpot::AboveContent.describe(), "above content");
    }
 }
 

@@ -566,6 +566,10 @@ impl Engine {
             None
          },
          Err(err) => {
+            if self.budget.spent() {
+               // The interrupt handler stopped its top-level code.
+               log::warn!("plugin {name} took over {BUDGET:?} to load and was stopped");
+            }
             log::error!("plugin {name} failed to load: {err}");
             loaded.state = PluginState::Failed(err.to_string());
             Some(err)
@@ -1397,9 +1401,11 @@ pub fn load_plugins(
    crate::STAFF.store(false, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
    if let Some(platform) = crate::platform() {
+      crate::startup::step("locating the staff flag");
       platform.staff(&state.image);
    }
 
+   crate::startup::step("reading and verifying the plugin files");
    let mut plugins = bundled
       .into_iter()
       .map(|(name, source)| (name, Loaded::new(source, Origin::Bundled)))
@@ -1429,6 +1435,7 @@ pub fn load_plugins(
       loaded.state = loaded.header.initial_state(enabled && !crate::safe_mode());
    }
 
+   crate::startup::step("waiting for the plugin engine lock");
    let mut engine = state
       .js
       .lock()
@@ -1446,6 +1453,7 @@ pub fn load_plugins(
       .map(|(name, _)| name.clone())
       .collect::<Vec<String>>();
    for name in &enabled {
+      crate::startup::step(&format!("evaluating plugin {name}"));
       engine.eval(name);
    }
    Ok(enabled
@@ -1536,6 +1544,19 @@ mod tests {
          .install("p", "throw new Error('disabled code ran');".into(), true)
          .unwrap();
       assert!(matches!(engine.plugins["p"].state, PluginState::Off));
+   }
+
+   #[test]
+   fn code_that_spins_in_the_engine_is_stopped_and_the_next_runs() {
+      // `Engine::eval` runs a plugin's top-level code inside `with`, which
+      // this exercises without the started runtime its `phoenix` object needs.
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      let started = Instant::now();
+      let spun = engine.with(|ctx| ctx.eval::<(), _>("while (true) {}").is_err());
+      assert!(spun, "the spin was stopped with an error");
+      assert!(started.elapsed() < BUDGET * 3, "stopped near its budget");
+      let next = engine.with(|ctx| ctx.eval::<i32, _>("1 + 1").ok());
+      assert_eq!(next, Some(2), "the engine still runs the next code");
    }
 
    #[test]

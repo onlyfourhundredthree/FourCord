@@ -93,9 +93,12 @@ fn desktop() {
    }
    phoenix_runtime::native::load_early(&home());
    log::info!("hooked Discord in {:?}", started.elapsed());
-   let _ = std::thread::Builder::new()
+   if let Err(err) = std::thread::Builder::new()
       .name("fourcord-init".to_owned())
-      .spawn(run);
+      .spawn(run)
+   {
+      log::error!("fourcord could not start its init thread: {err}");
+   }
 }
 
 /// Info lines kept in `fourcord.log` besides every warning and error: start-up
@@ -119,6 +122,8 @@ const PERSISTED: &[&str] = &[
    "phoenix_runtime_desktop::accessories",
    "phoenix_runtime_desktop::headers",
    "phoenix_runtime::account",
+   // Each step of the start, about twenty lines once per launch.
+   "phoenix_runtime::startup",
    // Registering signed-in accounts with the site: one line per send.
    "phoenix_runtime::seen",
    // Overlays (notices, views, modals) redraws: install lines, one-shot
@@ -129,6 +134,13 @@ const PERSISTED: &[&str] = &[
    "phoenix_runtime_desktop::modal",
    // GIF picker opened on Favorites: one line per picker opened.
    "phoenix_runtime_desktop::gif_favorites",
+   // Plugin text recolors: table sizes when they fill or empty and one-shot
+   // "matched path" lines from the glyph hook, none per frame.
+   "phoenix_runtime_desktop::elements::recolor",
+   "phoenix_runtime_desktop::js::text_recolor",
+   // The theme creator's open and save lines, a few per dialog: its native
+   // crash left none, since these never reached the file.
+   "phoenix_runtime_desktop::gpui::themes",
 ];
 
 /// Whether the launcher asked for Discord without patches or plugins.
@@ -139,11 +151,13 @@ fn gate_only() -> bool {
 
 #[cfg(windows)]
 fn run() {
+   // A start that never returns would otherwise leave no line at all.
+   phoenix_runtime::startup::watch();
    // Unwinding out of a constructor aborts the host, so a bug here costs
    // plugins, not the app.
-   match panic::catch_unwind(AssertUnwindSafe(|| {
-      start(home(), Vec::new())
-   })) {
+   let outcome = panic::catch_unwind(AssertUnwindSafe(|| start(home(), Vec::new())));
+   phoenix_runtime::startup::finish();
+   match outcome {
       Ok(Ok(started)) => {
          log::info!(
             "fourcord started on {} ({}), plugins: {:?}",

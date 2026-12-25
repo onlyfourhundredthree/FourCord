@@ -102,7 +102,15 @@ pub fn add<'js>(ctx: &Ctx<'js>, plugin: &str, options: &Object<'js>) -> rquickjs
       Some("any") => Inner::Any,
       _ => Inner::Named(node_match(ctx, &inner, "inner")?),
    };
-   if granted(ctx, plugin).is_none() || !crate::elements::found() {
+   let dead = if granted(ctx, plugin).is_none() {
+      Some("the plugin is not loaded")
+   } else if !crate::elements::found() {
+      Some("the element hooks were not found on this build")
+   } else {
+      None
+   };
+   if let Some(why) = dead {
+      log::warn!("text recolor: {plugin}'s recolor does nothing: {why}");
       return handle(ctx, None);
    }
    handle(ctx, Some(recolor::add(plugin, matcher, inner)))

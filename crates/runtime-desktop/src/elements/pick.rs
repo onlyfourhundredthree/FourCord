@@ -118,9 +118,27 @@ impl Painted {
       }
    }
 
-   /// The topmost quad under `at`, the last painted, and its path.
+   /// The quad a click at `at` picks, and its path: the topmost under it (the
+   /// last painted), or the smallest quad under it lying wholly inside that
+   /// one. A quad covering a smaller one painted before it is a background
+   /// painted again: live 102170 (06:37) picked the theme's full-window
+   /// `GradientBackground`, which a later frame painted again over the chat
+   /// it replayed from cache, at DPI 96, so not a scaling miss. A popover
+   /// painted last over part of a row keeps the pick, as it does not hold
+   /// the row's whole quad.
    fn topmost(&self, at: [f32; 2]) -> Option<(&Hit, &Vec<Box<[u8]>>)> {
-      let hit = self.hits.iter().rev().find(|hit| hit.holds(at))?;
+      let top = self.hits.iter().rev().find(|hit| hit.holds(at))?;
+      let area = |rect: &Rect| (rect[2] - rect[0]) * (rect[3] - rect[1]);
+      let inside = |rect: &Rect| {
+         top.rect[0] <= rect[0] && top.rect[1] <= rect[1] && rect[2] <= top.rect[2] && rect[3] <= top.rect[3]
+      };
+      // Latest first, so of two the same size the later painted wins.
+      let hit = self
+         .hits
+         .iter()
+         .rev()
+         .filter(|hit| hit.holds(at) && inside(&hit.rect))
+         .fold(top, |best, hit| if area(&hit.rect) < area(&best.rect) { hit } else { best });
       let path = self.paths.iter().find(|&(_, &path)| path == hit.path)?.0;
       Some((hit, path))
    }
@@ -519,6 +537,19 @@ mod tests {
       painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
       assert_eq!(painted.hits.len(), 2);
       assert_eq!(picked(&painted, [5.0, 5.0]), Some(names(&["app", "row"])));
+   }
+
+   #[test]
+   fn a_background_painted_over_content_does_not_take_the_pick() {
+      // Live 102170: a frame after the chat's painted the theme's background
+      // again, last, over all of it.
+      let mut painted = Painted::new();
+      painted.add(&names(&["app", "chat", "row"]), [400.0, 800.0, 1900.0, 900.0], None);
+      painted.add(&names(&["app", "chat", "row", "name"]), [800.0, 840.0, 900.0, 860.0], None);
+      painted.add(&names(&["app", "SurfaceFill", "GradientBackground"]), [338.0, 29.0, 1920.0, 1032.0], None);
+      assert_eq!(picked(&painted, [882.0, 855.0]), Some(names(&["app", "chat", "row", "name"])));
+      assert_eq!(picked(&painted, [500.0, 855.0]), Some(names(&["app", "chat", "row"])));
+      assert_eq!(picked(&painted, [500.0, 100.0]), Some(names(&["app", "SurfaceFill", "GradientBackground"])));
    }
 
    #[test]

@@ -729,11 +729,16 @@ fn once<R>(name: &'static str, install: impl FnOnce() -> R) -> Option<R> {
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   use phoenix_runtime::startup::step;
    // Before anything reads the settings, so a home that lost them has them back.
+   step("adopting durable settings");
    durable::adopt(&home);
    config::init(&home);
+   step("safe mode check");
    safe_mode::begin(&home);
+   step("loading the saved theme");
    mana_theme::load_persisted(&home);
+   step("adopting staged plugins");
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
    let prepared = PREPARED
@@ -743,6 +748,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    if let Some((image, registry)) = prepared {
       return phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled);
    }
+   step("hooking Discord late (prepare left nothing)");
    let started = (|| {
       let image = phoenix_runtime::target()?;
       let registry = phoenix_runtime::hook(&image)?;
@@ -1451,8 +1457,10 @@ impl Platform for Desktop {
    }
 
    fn started(&self, _first_run: bool, _plugins: &[String]) {
+      use phoenix_runtime::startup::step;
       // The start thread usually gets here before Discord's first frame, so a
       // hidden saved theme doesn't flash.
+      step("following theme plugins");
       looks::follow_theme_plugins();
       let Some(state) = phoenix_runtime::state() else {
          return;
@@ -1465,6 +1473,7 @@ impl Platform for Desktop {
       if std::env::var_os("FOURCORD_DEVTOOLS").is_some() {
          start_shell();
       }
+      step("starting the tray");
       phoenix_ui_desktop::start_tray(phoenix_ui_desktop::TrayConfig {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),
@@ -1472,6 +1481,7 @@ impl Platform for Desktop {
          on_check_updates: Some(Arc::new(phoenix_runtime::update::check_now)),
          on_safe_restart:  Some(Arc::new(safe_mode::restart_without_plugins)),
       });
+      step("showing the ready notice");
       if let Some(reason) = safe_mode::reason() {
          let why = match reason {
             safe_mode::Reason::Asked => t("Eklentisiz yeniden başladınız."),
@@ -1499,9 +1509,11 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      step("starting durable settings");
       durable::start(state.home.clone());
       #[cfg(any(windows, target_os = "linux"))]
       std::thread::spawn(discord_version::check_latest);
+      step("claiming links and startup");
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1510,6 +1522,7 @@ impl Platform for Desktop {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord startup stays with Discord: {err}"),
       }
+      step("reading the managed state");
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
       let config = config::load();

@@ -448,6 +448,13 @@ pub static HEADER_END: Locator<Vec<Option<usize>>> =
    Locator::new("header::header_ends", |ix| {
       locate::header::header_ends(ix, &HEADER.get(ix)?)
    });
+/// The cozy header builder, under whose header row message bodies put their
+/// `above` lines.
+#[cfg(x86_desktop)]
+pub static COZY_HEADER: Locator<locate::header::CozyHeader> =
+   Locator::new("header::cozy_header", |ix| {
+      locate::header::cozy_header(ix, &HEADER.get(ix)?)
+   });
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 /// The node setters the message body builder lays its column out with.
@@ -476,6 +483,7 @@ pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
 /// them saved. Run serially they took most of a 3.3 s cold start on Linux.
 /// The ones reading only the image follow the access gate, which builds the
 /// index, so they run while it builds.
+#[allow(clippy::too_many_lines, reason = "one line per locator")]
 pub fn prefetch(ix: &LazyIndex<'_>) {
    let locators: &[&dyn Prefetch] = &[
       #[cfg(any(x86_desktop, arm64_desktop))]
@@ -539,6 +547,9 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MESSAGE_ROW,
       #[cfg(x86_desktop)]
       &BODY_COLUMN,
+      // Reads the cozy header builder `accessories` hooks.
+      #[cfg(x86_desktop)]
+      &COZY_HEADER,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &HEADER_TEXT,
       #[cfg(x86_desktop)]

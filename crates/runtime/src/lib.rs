@@ -74,6 +74,7 @@ mod plugin_platform;
 pub mod presence;
 pub mod remote;
 mod seen;
+pub mod startup;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -1354,6 +1355,7 @@ pub fn start_hooked(
    bundled: Vec<Plugin>,
 ) -> Result<Started, Error> {
    set_platform(platform);
+   startup::step("creating the JS engine");
    let engine = js::Engine::new(registry)?;
    let state = State {
       image,
@@ -1364,6 +1366,7 @@ pub fn start_hooked(
    let state = STATE.get().expect("STATE was set above");
 
    let first_run = !state.choices_path().exists();
+   startup::step("before plugins");
    platform.before_plugins(&state.home);
    let (mut js, mut components) = (Vec::new(), BTreeMap::new());
    for Plugin { name, code } in bundled {
@@ -1376,7 +1379,9 @@ pub fn start_hooked(
    }
    js.retain(|(name, _)| !components.contains_key(name));
    #[allow(unused_mut, reason = "iOS has no wasm plugins to add")]
+   startup::step("loading JS plugins");
    let mut plugins = js::load_plugins(state, js)?;
+   startup::step("starting the wasm host");
    match wasm::start(&state.home) {
       Ok(host) => {
          plugins.extend(host.load_installed(
@@ -1387,7 +1392,9 @@ pub fn start_hooked(
       },
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
+   startup::step("platform start (tray, notices, links, updates)");
    platform.started(first_run, &plugins);
+   startup::step("refreshing official/community plugins and badges");
    // Re-downloads official plugins whose file did not match the index.
    official::reinstall_marked();
    // Brings community plugins in line with the maintainers' approved list.
@@ -1398,6 +1405,7 @@ pub fn start_hooked(
    if !drafts::list().is_empty() {
       drafts::refresh_reviews();
    }
+   startup::finish();
    Ok(Started {
       target: state.image.path.clone(),
       build: state.image.build_id,

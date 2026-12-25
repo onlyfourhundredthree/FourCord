@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.4.0
+// @version 1.5.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -79,8 +79,18 @@ const TICK_MS = 1000;
 const AUTO_HIDE_MS = 5 * 60 * 1000;
 const DEBOUNCE_MS = 300;
 const VOLUME_DEBOUNCE_MS = 150;
-/// Wait before re-reading the player after a command, so the panel catches up quickly.
-const REPOLL_MS = 300;
+/// Re-reads of the player after a command (ms after it was answered), until Spotify confirms it.
+const REPOLL_MS = [250, 600, 1200, 2000];
+/// How long a command's optimistic state outlives reads that don't show it yet. Spotify's
+/// player state lags a command by up to about a second, and a read already in flight when the
+/// button was pressed answers with the state before it: either used to flip the panel back
+/// until the next poll, 5 s later.
+const PIN_MS = 3000;
+/// A token is renewed in the background this long before it runs out, so no press waits on
+/// Discord (whose request budget pauses plugin requests for ~5 s after any 429).
+const RENEW_AHEAD_MS = 10 * 60 * 1000;
+/// A press or request slower than this is logged as a warning (fourcord.log), else at debug.
+const SLOW_MS = 800;
 const SPOTIFY_GREEN = "#1db954";
 
 const icon = (d) =>
@@ -157,8 +167,17 @@ async function fetchToken() {
 }
 
 function getToken() {
-  if (token && Date.now() < token.expires) return Promise.resolve(token.value);
-  if (Date.now() < tokenRetryAt) return Promise.resolve(null);
+  const now = Date.now();
+  if (token && now < token.expires) {
+    if (now > token.expires - RENEW_AHEAD_MS && now >= tokenRetryAt) renewToken();
+    return Promise.resolve(token.value);
+  }
+  if (now < tokenRetryAt) return Promise.resolve(null);
+  return renewToken();
+}
+
+// One lookup at a time; a failed early renewal keeps the token that still works.
+function renewToken() {
   tokenJob ??= fetchToken()
     .then(
       (value) => ({ value }),
@@ -197,6 +216,7 @@ phoenix.onAccountSwitch?.(() => {
   accountId = null;
   state = null;
   fallbackDevice = null;
+  pinned = null;
   tokenRetryAt = 0;
   tokenFailures = 0;
   noSessionFailures = 0;
@@ -238,12 +258,18 @@ async function deviceQuery(query) {
   return `${query}${query ? "&" : "?"}device_id=${encodeURIComponent(id)}`;
 }
 
+// The last command's guess while Spotify has not confirmed it: `{ confirmed(read), until }`.
+let pinned = null;
+
 async function refresh() {
   try {
     const res = await spotify("GET");
     // 204: nothing is playing on any device.
     const volume = state?.device?.volume_percent;
-    state = res.status === 200 ? { ...res.json(), at: Date.now() } : null;
+    const read = res.status === 200 ? { ...res.json(), at: Date.now() } : null;
+    if (pinned && read && Date.now() < pinned.until && !pinned.confirmed(read)) return;
+    pinned = null;
+    state = read;
     // A slider/button change not yet sent would jump back to the old level.
     if (volumePending && state?.device && volume != null) state.device.volume_percent = volume;
     fallbackDevice = null;
@@ -258,16 +284,27 @@ async function refresh() {
 }
 
 // Optimistic: `patch` is merged into the local state and drawn at once, before the request
-// goes out; a quick re-read (REPOLL_MS later) then replaces the guess with Spotify's answer
-// (and a failed command is undone by it). `again` adds a second read for a track change.
-async function act(method, path, query, patch, again = false) {
+// goes out. Until a read shows `confirmed` (or PIN_MS pass) reads leave the guess alone; the
+// player is re-read a few times after the answer so the confirmation comes quickly, and a
+// failed command drops the guess at once.
+async function act(method, path, query, patch, confirmed) {
+  const pressed = Date.now();
   if (state && patch) {
     const progress = state.item ? currentProgress() : state.progress_ms;
     state = { ...state, progress_ms: progress, ...patch, at: Date.now() };
+    pinned = confirmed ? { confirmed, until: Date.now() + PIN_MS } : null;
     render();
   }
+  const drawn = Date.now() - pressed;
+  let sent = Date.now();
+  let request = 0;
+  let ok = false;
   try {
-    const res = await spotify(method, path, await deviceQuery(query));
+    const q = await deviceQuery(query);
+    sent = Date.now();
+    const res = await spotify(method, path, q);
+    request = Date.now() - sent;
+    ok = res.ok;
     if (!res.ok) {
       phoenix.ui.toast(
         res.status === 403
@@ -276,15 +313,30 @@ async function act(method, path, query, patch, again = false) {
       );
     }
   } catch (_) {
+    request = Date.now() - sent;
     phoenix.ui.toast(L("Spotify'a ulaşılamadı", "Could not reach Spotify"));
   }
-  for (const wait of again ? [REPOLL_MS, 700] : [REPOLL_MS]) {
-    await phoenix.sleep(wait);
+  if (!ok) pinned = null;
+  const answered = Date.now();
+  let confirmedAfter = null;
+  for (const at of REPOLL_MS) {
+    const wait = answered + at - Date.now();
+    if (wait > 0) await phoenix.sleep(wait);
     if (stopped) return;
     lastPoll = Date.now();
     await refresh();
     render();
+    if (!pinned) {
+      confirmedAfter = Date.now() - pressed;
+      break;
+    }
   }
+  const line =
+    `spotify: ${path} click→render ${drawn} ms, request ${request} ms` +
+    (sent - pressed > 50 ? ` (after ${sent - pressed} ms for the token/device)` : "") +
+    `, confirmed ${confirmedAfter == null ? "not yet" : `after ${confirmedAfter} ms`}`;
+  if (drawn > 100 || request > SLOW_MS || sent - pressed > SLOW_MS) phoenix.log.warn(line);
+  else phoenix.log.debug(line);
 }
 
 const fmt = (ms) => {
@@ -420,14 +472,20 @@ function onSeek(fraction) {
   })();
 }
 
+// A track change is confirmed once Spotify reports another item.
+const trackChanged = () => {
+  const was = state?.item?.id;
+  return (read) => read.item?.id !== was;
+};
+
 function previous() {
   if (settings.previousButtonRestartsTrack && currentProgress() > 3000) {
-    return act("PUT", "/seek", "?position_ms=0", { progress_ms: 0 });
+    return act("PUT", "/seek", "?position_ms=0", { progress_ms: 0 }, (read) => (read.progress_ms ?? 0) < 3000);
   }
-  return act("POST", "/previous", "", { progress_ms: 0, is_playing: true }, true);
+  return act("POST", "/previous", "", { progress_ms: 0, is_playing: true }, trackChanged());
 }
 
-const next = () => act("POST", "/next", "", { progress_ms: 0, is_playing: true }, true);
+const next = () => act("POST", "/next", "", { progress_ms: 0, is_playing: true }, trackChanged());
 
 function buildPanel() {
   const item = state?.item;
@@ -435,8 +493,10 @@ function buildPanel() {
   const playing = !!state.is_playing;
   if (!playing && Date.now() - playingSince > AUTO_HIDE_MS) return null;
   const progress = seekFraction == null ? currentProgress() : seekFraction * item.duration_ms;
+  // Spotify lists the covers largest first (640, 300, 64 px).
   const images = item.album?.images ?? item.images ?? [];
   const cover = images.length ? images[images.length - 1].url : undefined;
+  const medium = images.length ? images[Math.min(1, images.length - 1)].url : undefined;
   const big = images.length ? images[0].url : undefined;
   const repeat = state.repeat_state ?? "off";
   const nextRepeat = { off: "context", context: "track", track: "off" }[repeat];
@@ -472,7 +532,8 @@ function buildPanel() {
   const playButton = {
     label: playing ? L("Duraklat", "Pause") : L("Oynat", "Play"),
     icon: playing ? ICONS.pause : ICONS.play,
-    onPress: () => act("PUT", playing ? "/pause" : "/play", "", { is_playing: !playing }),
+    onPress: () =>
+      act("PUT", playing ? "/pause" : "/play", "", { is_playing: !playing }, (read) => !!read.is_playing === !playing),
   };
   const volume = state.device.volume_percent;
   const canVolume = settings.showVolume && volume != null && state.device.supports_volume !== false;
@@ -492,9 +553,9 @@ function buildPanel() {
       ]
     : [];
   const panel = {
-    // Minimized only shrinks the cover to the small one beside the text; every control stays.
-    image: settings.showArt ? (minimized ? cover : (big ?? cover)) : undefined,
-    imageExpanded: !minimized && !!settings.showArt,
+    // The same card in both modes, cover beside the text; minimized only makes it smaller
+    // (cover, fonts, room, icons). Every control, the seek bar and the volume slider stay.
+    image: settings.showArt ? (minimized ? cover : (medium ?? cover)) : undefined,
     onImagePress: () => album?.id && open("album", album.id),
     onImageContextMenu: () => coverMenu(album, big ?? cover),
     background: big ?? cover,
@@ -502,10 +563,11 @@ function buildPanel() {
     style: {
       titleWeight: "bold",
       subtitleColor: "muted",
-      padding: 10,
-      radius: 12,
       accent: SPOTIFY_GREEN,
       hoverBackground: "#ffffff1a",
+      ...(minimized
+        ? { imageSize: 32, titleSize: 13, subtitleSize: 11, padding: 6, gap: 3, radius: 8, iconSize: 16 }
+        : { imageSize: 56, titleSize: 14, subtitleSize: 12, padding: 10, gap: 6, radius: 12 }),
     },
     volume: canVolume && volumeOpen ? { value: volume / 100, onChange: (f) => { setVolume(Math.round(f * 100)); render(); } } : undefined,
     title: [piece(type, item.id, item.name)],
@@ -522,10 +584,10 @@ function buildPanel() {
         label: L("Karıştır", "Shuffle"),
         icon: ICONS.shuffle,
         active: !!state.shuffle_state,
-        onPress: () =>
-          act("PUT", "/shuffle", `?state=${!state.shuffle_state}`, {
-            shuffle_state: !state.shuffle_state,
-          }),
+        onPress: () => {
+          const on = !state.shuffle_state;
+          return act("PUT", "/shuffle", `?state=${on}`, { shuffle_state: on }, (read) => !!read.shuffle_state === on);
+        },
       },
       { label: L("Önceki", "Previous"), icon: ICONS.prev, onPress: previous },
       playButton,
@@ -535,7 +597,8 @@ function buildPanel() {
         icon: ICONS.repeat,
         active: repeat !== "off",
         badge: repeat === "track" ? "1" : undefined,
-        onPress: () => act("PUT", "/repeat", `?state=${nextRepeat}`, { repeat_state: nextRepeat }),
+        onPress: () =>
+          act("PUT", "/repeat", `?state=${nextRepeat}`, { repeat_state: nextRepeat }, (read) => read.repeat_state === nextRepeat),
       },
       ...volumeButtons,
       toggle,

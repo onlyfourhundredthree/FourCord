@@ -9,6 +9,7 @@
 
 use std::{
    collections::{
+      BTreeMap,
       BTreeSet,
       HashMap,
    },
@@ -83,6 +84,7 @@ use phoenix_sigs::{
          Dismiss,
          ListenerPush,
          ModalLayout,
+         OverlayBranch,
       },
       scale_fade::ScaleFadeLayout,
       settings,
@@ -2646,6 +2648,11 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> Outcome {
       return Outcome::Failed("the Workspace::render_overlays hook failed".to_owned());
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
+   if let Some(branch) = found.overlay_branch
+      && !hook_overlay_branch(image, branch)
+   {
+      degraded.push("overlays draw only while Settings or the overlay list is drawn".to_owned());
+   }
    degraded.extend(install_settings_layer(image, ix));
    install_transitions(ix);
    crate::notices::enable(ANIMATION_FRAME.get().is_some());
@@ -2701,6 +2708,78 @@ fn hook_overlay_render(
          "desktop modal: overlay render hook failed",
       )
    }
+}
+
+/// `(out: &mut Vec<AnyElement>, parts)`, the window root's other way to its
+/// overlays' `Vec`, and the window and context the island adds after them.
+type OverlayBranchFn = unsafe extern "C" fn(*mut RawVecAny, *mut c_void) -> *mut RawVecAny;
+
+static ORIG_OVERLAY_BRANCH: OnceLock<OverlayBranchFn> = OnceLock::new();
+
+/// Hooks the window root's call at `branch.site`, which fills the overlays'
+/// `Vec` instead of the hooked list on frames where the root skips the list,
+/// with an island handing the detour the window and context from the root's
+/// callee-saved registers. Whether it went in.
+fn hook_overlay_branch(image: &Image<'static>, branch: OverlayBranch) -> bool {
+   #[cfg(x86_desktop)]
+   {
+      let abi = phoenix_hook::x86::Abi::of(image);
+      let mut island = branch.window.island(abi.arg(2));
+      island.extend(branch.cx.island(abi.arg(3)));
+      // SAFETY: runs from `prepare` before Discord threads execute; the
+      // island only sets the third and fourth argument registers, which the
+      // two-argument callee does not read, from registers the locator
+      // checked hold the window and context at this call, and the detour
+      // takes the callee's two arguments plus those.
+      match unsafe { image.hook_call(branch.site, &island, overlay_branch_detour as *const () as usize) } {
+         Ok(target) => {
+            // SAFETY: `target` is the call's own callee, of the two-argument
+            // sret shape `OverlayBranchFn` mirrors, stored before the call
+            // can reach the detour on Discord's UI thread.
+            let _ = ORIG_OVERLAY_BRANCH.set(unsafe { std::mem::transmute::<usize, OverlayBranchFn>(target) });
+            log::info!("desktop modal: hooked the window root's other overlays call @ {:#x}", branch.site);
+            true
+         },
+         Err(err) => {
+            log::warn!("desktop modal: the window root's other overlays call @ {:#x} failed: {err}", branch.site);
+            false
+         },
+      }
+   }
+   #[cfg(not(x86_desktop))]
+   {
+      let _ = (image, branch);
+      false
+   }
+}
+
+/// Which overlay detours have logged that they ran, a bit each.
+static DETOUR_RAN: AtomicUsize = AtomicUsize::new(0);
+
+/// Logs once per session, written to the file at once, that the overlay
+/// detour `bit` ran, `via` what.
+fn detour_ran(bit: usize, via: &str) {
+   if DETOUR_RAN.fetch_or(1 << bit, Ordering::AcqRel) & 1 << bit == 0 {
+      log::info!("overlay detour ran via {via}");
+   }
+}
+
+unsafe extern "C" fn overlay_branch_detour(
+   sret: *mut RawVecAny,
+   parts: *mut c_void,
+   window: *mut c_void,
+   cx: *mut c_void,
+) -> *mut RawVecAny {
+   detour_ran(1, "the window root's layer call (no overlay list this frame)");
+   let Some(orig) = ORIG_OVERLAY_BRANCH.get().copied() else {
+      return sret;
+   };
+   // SAFETY: the window root's live `Context<Workspace>` on the UI thread.
+   let app = unsafe { overlays_frame(window, cx) };
+   // SAFETY: Discord's own call first, with its own two arguments.
+   let out = unsafe { orig(sret, parts) };
+   overlays_built(sret, window, cx, app);
+   out
 }
 
 /// Hooks the Settings layer's render, so modals opened over Settings draw
@@ -3107,11 +3186,32 @@ unsafe extern "C" fn overlay_render_detour(
       // SAFETY: another window's overlays, forwarded to Discord unchanged.
       return unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
    }
-   #[cfg(any(x86_desktop, target_os = "macos"))]
-   crate::redraw::overlays_drawn();
+   detour_ran(0, "the overlay list");
    let args = OVERLAY_ARGS.load(Ordering::Acquire);
    let window = ptr::with_exposed_provenance_mut::<c_void>(all[args - 2]);
    let cx = ptr::with_exposed_provenance_mut::<c_void>(all[args - 1]);
+   // SAFETY: the render's own window and live `Context<Workspace>` on the UI
+   // thread.
+   let app = unsafe { overlays_frame(window, cx) };
+   let Some(orig) = ORIG_OVERLAY_RENDER.get().copied() else {
+      return sret;
+   };
+   // SAFETY: always render Discord's own overlay stack first.
+   let out = unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
+   overlays_built(sret, window, cx, app);
+   out
+}
+
+/// What a main window overlays frame notes before Discord builds the
+/// overlays: the frame, the app and the views to redraw. The live `App`, or
+/// null.
+///
+/// # Safety
+/// `window` is the frame's live `Window` and `cx` null or its live
+/// `Context<Workspace>`, on GPUI's UI thread.
+unsafe fn overlays_frame(window: *mut c_void, cx: *mut c_void) -> *mut c_void {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::overlays_drawn();
    let app = if cx.is_null() {
       ptr::null_mut()
    } else {
@@ -3135,11 +3235,12 @@ unsafe extern "C" fn overlay_render_detour(
    #[cfg(any(x86_desktop, target_os = "macos"))]
    // SAFETY: the workspace overlay receives the live Window on GPUI's UI thread.
    unsafe { crate::redraw::capture(crate::redraw::Target::Overlays, window) };
-   let Some(orig) = ORIG_OVERLAY_RENDER.get().copied() else {
-      return sret;
-   };
-   // SAFETY: always render Discord's own overlay stack first.
-   let out = unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
+   app
+}
+
+/// Adds our modal, popup menu and banners to the overlays Discord
+/// just built into `sret` for the main window.
+fn overlays_built(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void, app: *mut c_void) {
    WINDOW_SEEN.store(true, Ordering::Release);
    if !holds_vec(sret) {
       if !NOT_A_VEC.swap(true, Ordering::AcqRel) {
@@ -3148,7 +3249,7 @@ unsafe extern "C" fn overlay_render_detour(
              banners on such frames"
          );
       }
-      return out;
+      return;
    }
    gpui::with_app(app, || {
       push_modal(sret, window, cx);
@@ -3175,7 +3276,6 @@ unsafe extern "C" fn overlay_render_detour(
          });
       }
    });
-   out
 }
 
 static NOT_A_VEC: AtomicBool = AtomicBool::new(false);
@@ -3264,6 +3364,7 @@ unsafe extern "C" fn settings_layer_detour(
    window: *mut c_void,
    cx: *mut c_void,
 ) -> *mut RawAnyElement {
+   detour_ran(2, "the Settings layer");
    let app = if cx.is_null() {
       ptr::null_mut()
    } else {
@@ -3929,8 +4030,12 @@ fn build_page_body(
                on_event,
                window,
                app,
+               trace: page_trace(*page),
             };
             if let Some(div) = tree.build(root) {
+               if let Some(label) = tree.trace {
+                  log::info!("{label}: page {} built every node, drawing it", tree.page);
+               }
                body = gpui::push_div(body, div);
             } else {
                warn_once("page tree", "its root node drew nothing");
@@ -4075,6 +4180,64 @@ struct Tree<'a> {
    on_event: &'a Arc<dyn Fn(PageEvent) + Send + Sync>,
    window:   *mut c_void,
    app:      *mut c_void,
+   /// The log prefix naming each node before it is built, on a traced
+   /// page's first frame.
+   trace:    Option<&'static str>,
+}
+
+/// A page whose first frames are logged node by node, so a native crash
+/// drawing it leaves the last node it reached in the log.
+struct PageTrace {
+   label:    &'static str,
+   /// Frames built so far.
+   frames:   u8,
+   /// Runs once a second frame builds, the first having drawn without a crash.
+   survived: Option<Box<dyn FnOnce() + Send>>,
+}
+
+static PAGE_TRACES: Mutex<BTreeMap<u64, PageTrace>> = Mutex::new(BTreeMap::new());
+
+/// Logs each node of `page` under `label` (one of the console's urgent
+/// prefixes, so the lines reach the file before a crash can end Discord) as
+/// its first frame builds them, and runs `survived` once a second frame
+/// builds.
+pub fn trace_page(page: u64, label: &'static str, survived: Box<dyn FnOnce() + Send>) {
+   PAGE_TRACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(page, PageTrace {
+         label,
+         frames: 0,
+         survived: Some(survived),
+      });
+}
+
+/// The trace label for `page`'s frame now being built, when it is traced and
+/// this is its first frame; a second frame ends the trace.
+fn page_trace(page: u64) -> Option<&'static str> {
+   let mut traces = PAGE_TRACES.lock().unwrap_or_else(PoisonError::into_inner);
+   let trace = traces.get_mut(&page)?;
+   trace.frames = trace.frames.saturating_add(1);
+   if trace.frames == 1 {
+      return Some(trace.label);
+   }
+   let done = traces.remove(&page)?;
+   drop(traces);
+   log::info!("{}: page {page} drew its first frame, now drawing another", done.label);
+   if let Some(survived) = done.survived {
+      survived();
+   }
+   None
+}
+
+/// The variant name of `kind`, for trace lines.
+fn kind_name(kind: &PageKind) -> String {
+   let full = format!("{kind:?}");
+   full
+      .split([' ', '{', '('])
+      .next()
+      .unwrap_or_default()
+      .to_owned()
 }
 
 impl Tree<'_> {
@@ -4093,6 +4256,9 @@ impl Tree<'_> {
 
    #[expect(clippy::too_many_lines, reason = "one arm per node kind")]
    fn build(&self, node: &PageNode) -> Option<RawDiv> {
+      if let Some(label) = self.trace {
+         log::info!("{label}: page {} builds {} #{}", self.page, kind_name(&node.kind), node.key);
+      }
       match &node.kind {
          PageKind::Row { gap, align, wrap } => {
             let mut row = gpui::h_row(gap.px(), false)?;

@@ -6,12 +6,9 @@
 //! profile popout and the full profile, and adds one row as its last child,
 //! placed absolutely with its left edge on the container's right edge: it sits
 //! on the badges' line, outside their box, and takes no room in it.
-//! Decorations with `fullProfile: "name"` go last in the row holding the
-//! display name ([`NAME_ROW_ID`]) instead, in its flow, on every profile where
-//! that row is found; where it is not, they stay by the badges. On 2.0.102170
-//! the badge row is the first `Div` under `Hosted<…profile_badges::RowMsg>`
-//! and the name is `profile-open-name` ([`is_row_msg_host`], [`OPEN_NAME_ID`]),
-//! made a row so they follow the name. Whose profile it is comes from its own
+//! On 2.0.102170 the badge row is the first `Div` under
+//! `Hosted<…profile_badges::RowMsg>` ([`is_row_msg_host`]), and they go last in
+//! its flow, sized and spaced like the badges. Whose profile it is comes from its own
 //! `profile-open-username-<id>` ID, per profile ([`Root`]) and window, never
 //! another profile's; the full profile, without one, takes the profile
 //! Discord fetched last. Plugins render on
@@ -69,13 +66,6 @@ pub fn is_row_msg_host(name: &[u8]) -> bool {
    const ROW: &[u8] = b"profile_badges::RowMsg>";
    name.ends_with(ROW) && name.windows(HOSTED.len()).any(|part| part == HOSTED)
 }
-
-/// The clickable around the display name on 2.0.102170's popout, holding
-/// `SelectableAtom > DisplayName > profile-name` ([`NAME_TEXT_ID`]).
-pub const OPEN_NAME_ID: &[u8] = b"profile-open-name";
-
-/// The display name's own `Div` inside [`OPEN_NAME_ID`] on 2.0.102170.
-pub const NAME_TEXT_ID: &[u8] = b"profile-name";
 
 /// The start of the username's ID on 2.0.102170's popout,
 /// `profile-open-username-<user id>`: whose profile it is.
@@ -221,95 +211,11 @@ pub struct Item {
    pub tooltip: Option<String>,
 }
 
-/// The ID of the row holding the big display name on the full profile
-/// (`profile_info_embed.rs`), a host string on 2.0.101989.
-pub const NAME_ROW_ID: &[u8] = b"profile-embed-display-name-row";
-
-/// Where a row of decorations goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Spot {
-   /// Right of the badge box: every decoration, but the `fullProfile: "name"`
-   /// ones while the profile's display name row draws them (`by_name`).
-   /// `inline` puts them in the row's flow, after the badges (2.0.102170's
-   /// `RowMsg` row, whose box may be as wide as the profile), rather than
-   /// absolutely right of the box.
-   Badges { by_name: bool, inline: bool },
-   /// Right after the display name, `fullProfile: "name"`, on any profile
-   /// whose name row is found.
-   Name,
-}
-
-impl Spot {
-   /// Whether a decoration drawn by the name (`at_name`) goes here.
-   const fn takes(self, at_name: bool) -> bool {
-      match self {
-         Self::Badges { by_name, .. } => !(by_name && at_name),
-         Self::Name => at_name,
-      }
-   }
-
-   /// Whether the row goes in its container's flow.
-   const fn inline(self) -> bool {
-      matches!(self, Self::Name | Self::Badges { inline: true, .. })
-   }
-}
-
-/// How long the name row having drawn a user's decorations keeps them off the
-/// badges: the name lays out before the badges, but a profile only lays out
-/// again when something in it changes, and its badge row may lay out alone
-/// (its own view), long after the name did.
-const NAME_HELD: Duration = Duration::from_secs(30);
-
-/// One profile's name row having drawn a user's decorations.
-#[derive(Clone, Copy)]
-struct NameDrawn {
-   window: usize,
-   root:   Option<Root>,
-   user:   u64,
-   when:   Instant,
-}
-
-/// By window and [`Root`], the user whose decorations the name row drew last,
-/// and when: two profiles showing at once each keep their own.
-static NAME_DRAWN: Mutex<[Option<NameDrawn>; SEEN_SLOTS]> = Mutex::new([None; SEEN_SLOTS]);
-
-/// Notes that the name row of the profile `root` in `window` drew `user`'s
-/// name decorations.
-pub fn note_name_drawn(window: usize, root: Option<Root>, user: u64) {
-   let mut drawn = NAME_DRAWN.lock().unwrap_or_else(PoisonError::into_inner);
-   let at = drawn
-      .iter()
-      .position(|slot| slot.is_some_and(|slot| slot.window == window && slot.root == root))
-      .or_else(|| {
-         drawn
-            .iter()
-            .position(|slot| slot.is_none_or(|slot| slot.when.elapsed() >= NAME_HELD))
-      })
-      .unwrap_or(0);
-   drawn[at] = Some(NameDrawn { window, root, user, when: Instant::now() });
-}
-
-/// Whether the name row of the profile `root` in `window` drew `user`'s name
-/// decorations just now, so its badges leave them out. Otherwise they go by
-/// the badges, so they never vanish from both.
-pub fn name_drawn(window: usize, root: Option<Root>, user: u64) -> bool {
-   NAME_DRAWN
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .iter()
-      .flatten()
-      .any(|slot| {
-         slot.window == window && slot.root == root && slot.user == user && slot.when.elapsed() < NAME_HELD
-      })
-}
-
 /// What one plugin's decoration drew for one user.
 #[derive(Clone)]
 struct Drawn {
    id:       u64,
    priority: i32,
-   /// `fullProfile: "name"`.
-   at_name:  bool,
    items:    Vec<Item>,
 }
 
@@ -319,8 +225,6 @@ const MAX_CACHE_ENTRIES: usize = 256;
 const MAX_ITEMS: usize = 16;
 /// The text size the icons follow, in px at 100% zoom, as Discord's badges.
 const ITEM_PX: f32 = 15.0;
-/// [`ITEM_PX`] by the full profile's display name, which is larger.
-const NAME_ITEM_PX: f32 = 18.0;
 const ALIGN_CENTER: u8 = 4;
 /// `Position::Absolute`.
 const POSITION_ABSOLUTE: u8 = 1;
@@ -386,11 +290,10 @@ pub fn clear(user: Option<u64>) {
    }
 }
 
-/// Keeps `items` for `user` from decoration `id`, drawn by the full profile's
-/// name when `at_name`, or takes that decoration away there when there are
-/// none, unless the cache was dropped since `generation`. Redraws when that
-/// profile is open.
-pub fn store(user: u64, id: u64, priority: i32, at_name: bool, items: Vec<Item>, generation: u64) {
+/// Keeps `items` for `user` from decoration `id`, or takes that decoration
+/// away when there are none, unless the cache was dropped since `generation`.
+/// Redraws when that profile is open.
+pub fn store(user: u64, id: u64, priority: i32, items: Vec<Item>, generation: u64) {
    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
    if GENERATION.load(Ordering::Acquire) != generation {
       return;
@@ -400,7 +303,7 @@ pub fn store(user: u64, id: u64, priority: i32, at_name: bool, items: Vec<Item>,
    };
    drawn.retain(|held| held.id != id);
    if !items.is_empty() {
-      drawn.push(Drawn { id, priority, at_name, items });
+      drawn.push(Drawn { id, priority, items });
       drawn.sort_by_key(|held| held.priority);
    }
    drop(cache);
@@ -409,14 +312,13 @@ pub fn store(user: u64, id: u64, priority: i32, at_name: bool, items: Vec<Item>,
    }
 }
 
-/// What the plugins returned for `user` that goes at `spot`, with the
-/// decoration each item came from, asking them when it is unknown.
-fn lookup(user: u64, spot: Spot) -> Vec<(u64, Item)> {
+/// What the plugins returned for `user`, with the decoration each item came
+/// from, asking them when it is unknown.
+fn lookup(user: u64) -> Vec<(u64, Item)> {
    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(drawn) = cache.get(&user) {
       return drawn
          .iter()
-         .filter(|held| spot.takes(held.at_name))
          .flat_map(|held| held.items.iter().map(|item| (held.id, item.clone())))
          .take(MAX_ITEMS)
          .collect();
@@ -465,18 +367,18 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
    }
 }
 
-/// The row to put last in the container at `spot` of `user`'s profile, or
-/// `None` while nothing draws there. By the badges it is placed absolutely,
-/// right of the container, unless `inline`; by the name (and inline) it
-/// follows the container's other children in its flow and does not shrink.
-pub fn element(user: u64, spot: Spot) -> Option<RawAnyElement> {
-   let items = lookup(user, spot);
+/// The row to put last in `user`'s badge row, or `None` while nothing draws
+/// there. Placed absolutely right of the container, unless `inline` (2.0.102170's
+/// `RowMsg` row), where it follows the container's other children in its flow
+/// and does not shrink.
+pub fn element(user: u64, inline: bool) -> Option<RawAnyElement> {
+   let items = lookup(user);
    if items.is_empty() {
       return None;
    }
    let mut row = gpui::h_row(0.0, false)?;
    gpui::style_div(&mut row, |s| {
-      if spot.inline() {
+      if inline {
          s.float(s.at.flex_shrink, 0.0);
       } else {
          s.set(s.at.position, POSITION_ABSOLUTE);
@@ -489,9 +391,8 @@ pub fn element(user: u64, spot: Spot) -> Option<RawAnyElement> {
       s.lengths(&s.at.gap, gpui::zoomed(4.0));
       s.length(s.at.padding[3], gpui::zoomed(6.0));
    });
-   let px = if spot == Spot::Name { NAME_ITEM_PX } else { ITEM_PX };
    for (index, (id, item)) in items.iter().enumerate() {
-      let Some(cell) = gpui::pieces_row(std::slice::from_ref(&item.piece), px) else {
+      let Some(cell) = gpui::pieces_row(std::slice::from_ref(&item.piece), ITEM_PX) else {
          continue;
       };
       let element = match &item.tooltip {
@@ -568,27 +469,14 @@ mod tests {
    }
 
    #[test]
-   fn the_name_rows_of_two_profiles_keep_apart() {
-      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-      let window = 0x5EE0_0003;
-      note_name_drawn(window, Some(Root::Side), 11);
-      note_name_drawn(window, Some(Root::Popout), 22);
-      assert!(name_drawn(window, Some(Root::Side), 11));
-      assert!(name_drawn(window, Some(Root::Popout), 22));
-      assert!(!name_drawn(window, Some(Root::Popout), 11));
-      assert!(!name_drawn(window, Some(Root::Full), 22));
-      *NAME_DRAWN.lock().unwrap() = [None; SEEN_SLOTS];
-   }
-
-   #[test]
    fn keeps_renders_in_priority_order_and_drops_stale_ones() {
       let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
       let user = 0x0BAD_9E00;
       CACHE.lock().unwrap().insert(user, Vec::new());
       let generation = generation();
-      store(user, 2, 5, false, vec![item("late")], generation);
-      store(user, 1, -1, false, vec![item("early")], generation);
-      let drawn = lookup(user, Spot::Badges { by_name: false, inline: false })
+      store(user, 2, 5, vec![item("late")], generation);
+      store(user, 1, -1, vec![item("early")], generation);
+      let drawn = lookup(user)
          .into_iter()
          .map(|(id, item)| (id, item.piece.text))
          .collect::<Vec<_>>();
@@ -596,33 +484,8 @@ mod tests {
       // A render from before the cache was dropped is not kept.
       GENERATION.fetch_add(1, Ordering::AcqRel);
       CACHE.lock().unwrap().insert(user, Vec::new());
-      store(user, 3, 0, false, vec![item("stale")], generation);
-      assert!(lookup(user, Spot::Badges { by_name: false, inline: false }).is_empty());
-   }
-
-   #[test]
-   fn name_decorations_leave_the_badges_only_while_the_name_draws_them() {
-      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-      let user = 0x0BAD_9E01;
-      CACHE.lock().unwrap().insert(user, Vec::new());
-      let generation = generation();
-      store(user, 1, 0, false, vec![item("badges")], generation);
-      store(user, 2, 0, true, vec![item("name")], generation);
-      let texts = |spot| {
-         lookup(user, spot)
-            .into_iter()
-            .map(|(_, item)| item.piece.text)
-            .collect::<Vec<_>>()
-      };
-      assert_eq!(texts(Spot::Badges { by_name: false, inline: false }), ["badges", "name"]);
-      assert_eq!(texts(Spot::Badges { by_name: true, inline: true }), ["badges"]);
-      assert_eq!(texts(Spot::Name), ["name"]);
-      // Only the window and user whose name row drew them.
-      assert!(!name_drawn(7, None, user));
-      note_name_drawn(7, None, user);
-      assert!(name_drawn(7, None, user));
-      assert!(!name_drawn(8, None, user));
-      assert!(!name_drawn(7, None, user + 1));
+      store(user, 3, 0, vec![item("stale")], generation);
+      assert!(lookup(user).is_empty());
    }
 
    #[test]

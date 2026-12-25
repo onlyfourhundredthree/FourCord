@@ -132,43 +132,65 @@ pub const LOG_LIMIT: u64 = 1024 * 1024;
 /// Where [`Tee`] also sends lines, once [`persist`] set it up.
 struct Persist {
    lines:        mpsc::Sender<String>,
+   /// The file both the writer thread and [`URGENT`] lines write to.
+   file:         std::sync::Arc<Mutex<LogFile>>,
    info_targets: &'static [&'static str],
 }
 
 static PERSIST: OnceLock<Persist> = OnceLock::new();
 
+/// Info lines starting with one of these are written before `log` returns,
+/// like warnings and errors, since they lead up to native crashes that end
+/// the process before the writer thread gets to its queue.
+const URGENT: &[&str] = &["theme creator:", "overlay detour ran", "pick:"];
+
 /// Also appends every later warning and error to `path`, scrubbed like the
 /// kept lines.
 ///
 /// Info lines go too when their target starts with one of `info_targets`. A
-/// thread of its own writes them, so logging never waits on the disk. The
-/// file moves to `<path>.1` past [`LOG_LIMIT`].
+/// thread of its own writes them, so logging never waits on the disk, except
+/// for warnings, errors and [`URGENT`] lines, which are on disk (in the OS's
+/// cache, which outlives a crash) once `log` returns. The file moves to
+/// `<path>.1` past [`LOG_LIMIT`].
 pub fn persist(path: PathBuf, info_targets: &'static [&'static str]) {
    if PERSIST.get().is_some() {
       return;
    }
+   if let Some(dir) = path.parent() {
+      let _ = fs::create_dir_all(dir);
+   }
+   let file = std::sync::Arc::new(Mutex::new(LogFile::new(path, LOG_LIMIT)));
+   let opened = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map_or(0, |since| since.as_secs());
+   file
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .write(&format!("--- {} log opened, unix time {opened} ---\n", clock()));
    let (lines, written) = mpsc::channel::<String>();
+   let writer = std::sync::Arc::clone(&file);
    let spawned = std::thread::Builder::new()
       .name("fourcord-log".to_owned())
       .spawn(move || {
-         if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-         }
-         let mut file = LogFile::new(path, LOG_LIMIT);
-         let opened = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-         file.write(&format!("--- {} log opened, unix time {opened} ---\n", clock()));
          for line in written {
-            file.write(&line);
+            writer
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .write(&line);
          }
       });
    if spawned.is_ok() {
       let _ = PERSIST.set(Persist {
          lines,
+         file,
          info_targets,
       });
    }
+}
+
+/// Whether a line at `level` reading `text` is written before `log` returns.
+fn urgent(level: log::Level, text: &str) -> bool {
+   level <= log::Level::Warn || URGENT.iter().any(|prefix| text.starts_with(prefix))
 }
 
 /// A log file that moves to `<path>.1`, replacing the one before, once the
@@ -252,10 +274,18 @@ impl<L: Log> Log for Tee<L> {
                .iter()
                .any(|target| record.target().starts_with(target)))
       {
-         // Unbounded, so it never waits on the writer thread or the disk.
-         let _ = persist
-            .lines
-            .send(format!("{time} {:<5} {text}\n", record.level()));
+         let line = format!("{time} {:<5} {text}\n", record.level());
+         if urgent(record.level(), &text) {
+            // Lines queued before it may land after it; a crash loses none.
+            persist
+               .file
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .write(&line);
+         } else {
+            // Unbounded, so it never waits on the writer thread or the disk.
+            let _ = persist.lines.send(line);
+         }
       }
       self.0.log(
          &Record::builder()
@@ -372,6 +402,14 @@ mod tests {
 
       redact(Owner::Wasm("translate".to_owned()), []);
       assert_eq!(scrub("xabcx wasm key".to_owned()), "x[redacted]x wasm key");
+   }
+
+   #[test]
+   fn crash_leads_are_written_at_once() {
+      assert!(urgent(log::Level::Warn, "anything"));
+      assert!(urgent(log::Level::Info, "theme creator: opening"));
+      assert!(urgent(log::Level::Info, "overlay detour ran via the Settings layer"));
+      assert!(!urgent(log::Level::Info, "redraw: overlays changed"));
    }
 
    #[test]

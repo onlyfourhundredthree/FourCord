@@ -406,10 +406,18 @@ pub struct FrontTiles {
 /// to a byte store of the Favorites view, and Trending stores view 3 as a word.
 /// Windows 2.0.101505 through 102201 build it this way.
 pub fn front_tiles(ix: &Index<'_>) -> Found<FrontTiles> {
+   front_tiles_at(ix, gif_picker(ix)?.render)
+}
+
+/// [`front_tiles`] for the render [`gif_picker`] found.
+///
+/// In the process that is the result read before the search bar hook: [`gif_picker`] itself needs
+/// the bar builder's unpatched head, and with it hooked (builds without a
+/// header row, 2.0.102170) it falls back to every `gif-search` loader.
+pub fn front_tiles_at(ix: &Index<'_>, render: usize) -> Found<FrontTiles> {
    if !matches!(ix.isa, Isa::X86_64 { .. }) {
       return Err("the GIF picker's front tiles are read on x86-64 only".to_owned());
    }
-   let render = gif_picker(ix)?.render;
    let alt = alt_layout(ix, render).ok_or("no layout check at the GIF picker render's start")?;
    let found = ix
       .heads(32, |head| {

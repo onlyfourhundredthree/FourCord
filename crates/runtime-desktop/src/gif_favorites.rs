@@ -71,7 +71,13 @@ static ALT_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Hooks the picker's render from [`crate::prepare`], before Discord's threads
 /// run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Outcome {
-   let found = match crate::located::get("gif_picker::front_tiles", || gif_picker::front_tiles(ix)) {
+   // The render comes from the result `gif_picker::install` read before it
+   // hooked the search bar (saved under the same name): locating it again here
+   // reads the hooked bar and matches every `gif-search` loader (102170).
+   let found = match crate::located::get("gif_picker::front_tiles_at", || {
+      let render = crate::located::get("gif_picker::gif_picker", || gif_picker::gif_picker(ix))?.render;
+      gif_picker::front_tiles_at(ix, render)
+   }) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gif favorites first: {err}");

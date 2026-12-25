@@ -28,6 +28,10 @@ use std::{
       PoisonError,
       mpsc,
    },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_hook::image::Image;
@@ -103,11 +107,18 @@ pub struct Style {
    pub subtitle_color: Option<String>,
    /// Font weight of the title (400 to 900); 600 when unset.
    pub title_weight:   Option<f32>,
+   /// Font sizes in px; each line is 6 px taller than its font.
    pub title_size:     Option<f32>,
    pub subtitle_size:  Option<f32>,
    /// The card's padding and corner radius, in px.
    pub padding:        Option<f32>,
    pub radius:         Option<f32>,
+   /// The side of the image beside the text, in px (the text's height when unset).
+   pub image_size:     Option<f32>,
+   /// The buttons' icon size, in px (1.25rem when unset).
+   pub icon_size:      Option<f32>,
+   /// The room between the card's parts, in px.
+   pub gap:            Option<f32>,
    /// The card's own background, and the one behind a hovered button.
    pub background:     Option<String>,
    pub hover:          Option<String>,
@@ -234,29 +245,75 @@ const CARD_PADDING_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
+   let gap = gap(panel);
+   let mut px = FRAME_PX + heading_px(panel);
+   if panel.image_expanded && panel.image.is_some() {
+      px += EXPANDED_PX + gap;
+   }
+   if let Some(progress) = &panel.progress {
+      px += gap + if progress.seek.is_some() && seekable() { SEEK_PX } else { PROGRESS_PX };
+   }
+   if panel.volume.is_some() && seekable() {
+      px += gap + SLIDER_PX;
+   }
+   if !panel.buttons.is_empty() {
+      px += gap + buttons_px(panel);
+   }
+   // The frame counts the default 8 px padding on each side.
+   2.0f32.mul_add(padding(panel) - CARD_PADDING_PX, px)
+}
+
+/// The title over the subtitle and the extra lines, as tall as their lines.
+fn text_px(panel: &Panel) -> f32 {
    let extra =
       |text: &str| f32::from(u16::try_from(text.matches('\n').count()).unwrap_or(u16::MAX));
    let title = if panel.title_pieces.is_empty() { extra(&panel.title) } else { 0.0 };
    let subtitle = if panel.subtitle_pieces.is_empty() { extra(&panel.subtitle) } else { 0.0 };
    let lines = f32::from(u16::try_from(panel.lines.len()).unwrap_or(u16::MAX));
-   let mut px = (subtitle + lines).mul_add(
-      SUBTITLE_LINE_PX,
-      title.mul_add(TITLE_LINE_PX, FRAME_PX + TEXT_PX),
-   );
-   if panel.image_expanded && panel.image.is_some() {
-      px += EXPANDED_PX + GAP_PX;
+   let (title_line, subtitle_line) = line_px(&panel.style);
+   (1.0 + subtitle + lines).mul_add(subtitle_line, title.mul_add(title_line, title_line))
+}
+
+/// The heading row: the text, or the image beside it when that is taller.
+fn heading_px(panel: &Panel) -> f32 {
+   let text = text_px(panel);
+   if panel.image.is_some() && !panel.image_expanded {
+      text.max(image_px(panel))
+   } else {
+      text
    }
-   if let Some(progress) = &panel.progress {
-      px += GAP_PX + if progress.seek.is_some() && seekable() { SEEK_PX } else { PROGRESS_PX };
-   }
-   if panel.volume.is_some() && seekable() {
-      px += GAP_PX + SLIDER_PX;
-   }
-   if !panel.buttons.is_empty() {
-      px += GAP_PX + BUTTONS_PX;
-   }
-   // The frame counts the default 8 px padding on each side.
-   px + 2.0 * (padding(panel) - CARD_PADDING_PX)
+}
+
+/// The title's and the subtitle's font sizes (14 and 12 px when unset).
+fn font_px(style: &Style) -> (f32, f32) {
+   let size = |wanted: Option<f32>, default: f32| wanted.map_or(default, |px| px.clamp(10.0, 18.0));
+   (size(style.title_size, 14.0), size(style.subtitle_size, 12.0))
+}
+
+/// The title's and the subtitle's line heights, 6 px over their fonts (20 and 18 by default,
+/// Mana's text block's).
+fn line_px(style: &Style) -> (f32, f32) {
+   let (title, subtitle) = font_px(style);
+   (title + TITLE_LINE_PX - 14.0, subtitle + SUBTITLE_LINE_PX - 12.0)
+}
+
+/// The side of the image beside the text.
+fn image_px(panel: &Panel) -> f32 {
+   panel.style.image_size.map_or(TEXT_PX, |px| px.clamp(16.0, 96.0))
+}
+
+fn gap(panel: &Panel) -> f32 {
+   panel.style.gap.map_or(GAP_PX, |px| px.clamp(0.0, 12.0))
+}
+
+/// The icon size in px when the plugin set one.
+fn icon_px(panel: &Panel) -> Option<f32> {
+   panel.style.icon_size.map(|px| px.clamp(12.0, 24.0))
+}
+
+/// The buttons row: an icon and the cell's 4 px padding on each side.
+fn buttons_px(panel: &Panel) -> f32 {
+   icon_px(panel).map_or(BUTTONS_PX, |icon| icon + 8.0)
 }
 
 fn padding(panel: &Panel) -> f32 {
@@ -507,6 +564,7 @@ pub fn join(stack: *mut RawDiv) {
          }
       }
       drop(panels);
+      note_drawn();
       // An account row button's popup menu, last, so it sits right above the
       // account row like one of Discord's own settings menus.
       if let Some((px, menu)) = crate::popup_menu::account_card()
@@ -575,7 +633,7 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       .unwrap_or_else(|| mana_theme::color_to_hsla(palette.bg_surface, Some(1.0)));
    let radius = style.radius.map_or(CARD_RADIUS_PX, |px| px.clamp(0.0, 32.0));
    let hover = resolve(style.hover.as_deref(), &palette);
-   let mut card = v_stack(GAP_PX)?;
+   let mut card = v_stack(gap(panel))?;
    style_div(&mut card, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
       s.length(s.at.inset[0], gpui_px(top));
@@ -614,13 +672,15 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       let mut row = h_row(0.0, true)?;
       style_div(&mut row, |s| {
          s.length(s.at.size[0], W_FULL);
-         s.length(s.at.size[1], gpui_px(BUTTONS_PX));
+         s.length(s.at.size[1], gpui_px(buttons_px(panel)));
          s.float(s.at.flex_shrink, 0.0);
          s.set(s.at.align_items, ALIGN_CENTER);
       });
+      let icon_size = icon_px(panel).map_or_else(|| gpui_rems(ICON_REMS), gpui_px);
       for (at, button) in panel.buttons.iter().enumerate() {
          let color = if button.active { accent } else { icon };
-         if let Some(cell) = button_cell(button, color, accent, hover.map(|hover| (hover, panel.id, at))) {
+         let hover = hover.map(|hover| (hover, panel.id, at));
+         if let Some(cell) = button_cell(button, icon_size, color, accent, hover) {
             row = push_div(row, cell);
          }
       }
@@ -770,7 +830,8 @@ fn text_lines(panel: &Panel) -> Option<RawDiv> {
       .unwrap_or_else(|| mana_theme::color_to_hsla(palette.text, None));
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
    let sub = resolve(style.subtitle_color.as_deref(), &palette).unwrap_or(muted);
-   let size = |wanted: Option<f32>, default: f32| wanted.map_or(default, |px| px.clamp(10.0, 18.0));
+   let (title_size, small) = font_px(style);
+   let (title_line, small_line) = line_px(style);
    let plain = |text: &str| {
       vec![Piece {
          text: text.to_owned(),
@@ -786,14 +847,13 @@ fn text_lines(panel: &Panel) -> Option<RawDiv> {
    let weight = Some(style.title_weight.map_or(600.0, |w| w.clamp(100.0, 900.0)));
    block = push_div(
       block,
-      piece_line(title, size(style.title_size, 14.0), TITLE_LINE_PX, text, weight)?,
+      piece_line(title, title_size, title_line, text, weight)?,
    );
    let subtitle =
       if panel.subtitle_pieces.is_empty() { &plain(&panel.subtitle) } else { &panel.subtitle_pieces };
-   let small = size(style.subtitle_size, 12.0);
-   block = push_div(block, piece_line(subtitle, small, SUBTITLE_LINE_PX, sub, None)?);
+   block = push_div(block, piece_line(subtitle, small, small_line, sub, None)?);
    for line in &panel.lines {
-      block = push_div(block, piece_line(line, small, SUBTITLE_LINE_PX, sub, None)?);
+      block = push_div(block, piece_line(line, small, small_line, sub, None)?);
    }
    Some(block)
 }
@@ -805,8 +865,12 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
       return Some(text);
    };
    let mut row = h_row(IMAGE_GAP_PX, false)?;
-   style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
-   if let Some(frame) = image_frame(url, TEXT_PX, panel.image_id) {
+   style_div(&mut row, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.size[1], gpui_px(heading_px(panel)));
+      s.set(s.at.align_items, ALIGN_CENTER);
+   });
+   if let Some(frame) = image_frame(url, image_px(panel), panel.image_id) {
       row = push_div(row, frame);
    }
    Some(push_div(row, text))
@@ -921,6 +985,7 @@ fn progress_bar(
 /// color, or its label in that color without one.
 fn button_cell(
    button: &Button,
+   icon_size: u64,
    color: [f32; 4],
    accent: [f32; 4],
    hover: Option<([f32; 4], u64, usize)>,
@@ -945,7 +1010,7 @@ fn button_cell(
    let _ = hover;
    if let Some(mut icon) = button
       .icon
-      .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
+      .and_then(|path| svg_any(path, icon_size, color))
    {
       push_any(&mut cell, &mut icon);
    } else {
@@ -1017,26 +1082,72 @@ unsafe fn mouse_press(
 /// Hands what happened to part `id` to the one worker that calls into the
 /// plugins.
 fn send(id: u64, what: Press) {
-   static WORKER: OnceLock<mpsc::Sender<(u64, Press)>> = OnceLock::new();
+   static WORKER: OnceLock<mpsc::Sender<(u64, Press, Instant)>> = OnceLock::new();
    let worker = WORKER.get_or_init(|| {
-      let (tx, rx) = mpsc::channel::<(u64, Press)>();
+      let (tx, rx) = mpsc::channel::<(u64, Press, Instant)>();
       let _ = std::thread::Builder::new()
          .name("fourcord-user-panel".to_owned())
          .spawn(move || {
-            while let Ok((id, what)) = rx.recv() {
+            while let Ok((id, what, pressed)) = rx.recv() {
                if id & phoenix_runtime::wasm::OWNED != 0 {
                   // Wasm panels only take presses.
                   if matches!(what, Press::Click) {
                      phoenix_runtime::wasm_button_pressed(id);
                   }
                } else if let Some(engine) = phoenix_runtime::engine() {
+                  let reached = pressed.elapsed();
                   js::ui::press_user_panel_button(&engine, id, what);
+                  drop(engine);
+                  if !matches!(what, Press::Seek(_)) {
+                     note_press(reached, pressed.elapsed());
+                  }
                }
             }
          });
       tx
    });
-   let _ = worker.send((id, what));
+   let _ = worker.send((id, what, Instant::now()));
+}
+
+/// A press slower than this to reach the plugin and run its handler is a warning, so it shows
+/// in `fourcord.log`; quicker ones log at debug.
+const SLOW_PRESS: Duration = Duration::from_millis(150);
+
+/// Logs where a press's time went: the queue and the wait for the engine (another plugin's
+/// callback, a promise settling), then the handler, which ends after its optimistic
+/// `update`.
+fn note_press(reached: Duration, done: Duration) {
+   let handler = done.saturating_sub(reached);
+   if done >= SLOW_PRESS {
+      log::warn!(
+         "user panel: a press took {} ms to reach the plugin (engine busy) and its handler {} ms",
+         reached.as_millis(),
+         handler.as_millis()
+      );
+   } else {
+      log::debug!(
+         "user panel: press reached the plugin in {} ms, handler {} ms",
+         reached.as_millis(),
+         handler.as_millis()
+      );
+   }
+   *PRESSED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// When the last press's handler returned, so [`join`] can tell how long its frame took.
+static PRESSED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Logs how long the frame after a press took to draw the panels (the redraw's share).
+fn note_drawn() {
+   let Some(at) = PRESSED.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+      return;
+   };
+   let took = at.elapsed();
+   if took >= SLOW_PRESS {
+      log::warn!("user panel: drawn {} ms after a press's update", took.as_millis());
+   } else {
+      log::debug!("user panel: drawn {} ms after a press's update", took.as_millis());
+   }
 }
 
 #[cfg(test)]
@@ -1067,6 +1178,35 @@ mod tests {
       };
       let text = 2.0f32.mul_add(SUBTITLE_LINE_PX, TEXT_PX);
       let want = FRAME_PX + text + GAP_PX + PROGRESS_PX + GAP_PX + BUTTONS_PX;
+      assert!((height(&panel) - want).abs() < f32::EPSILON);
+   }
+
+   /// A cover taller than the text sets the heading's height; smaller fonts, gap and icons
+   /// shrink the rest.
+   #[test]
+   fn sizes_follow_the_style() {
+      let panel = Panel {
+         image: Some("https://i.scdn.co/x".to_owned()),
+         title: "t".to_owned(),
+         buttons: vec![Button {
+            id:     1,
+            label:  String::new(),
+            icon:   None,
+            active: false,
+            badge:  None,
+         }],
+         style: Style {
+            image_size: Some(56.0),
+            title_size: Some(13.0),
+            subtitle_size: Some(11.0),
+            gap: Some(3.0),
+            icon_size: Some(16.0),
+            ..Style::default()
+         },
+         ..Panel::default()
+      };
+      assert!((text_px(&panel) - 36.0).abs() < f32::EPSILON);
+      let want = FRAME_PX + 56.0 + 3.0 + 24.0;
       assert!((height(&panel) - want).abs() < f32::EPSILON);
    }
 }

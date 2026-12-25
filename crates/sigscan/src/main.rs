@@ -718,6 +718,13 @@ fn check(
                         .join(", ")
                   })
             });
+            checks.report("cozy header", || {
+               header
+                  .as_ref()
+                  .map_err(|_| "needs the message header".to_owned())
+                  .and_then(|header| locate::header::cozy_header(ix, header))
+                  .map(|cozy| format!("{} ({} stack args)", at(cozy.func), cozy.stack_args))
+            });
             // The badge row's host ID `addProfileBadgeDecoration` finds at
             // layout, with no code locator of its own.
             checks.report("profile badges id", || {
@@ -1340,12 +1347,13 @@ impl Tools<'_> {
 
 fn modal_line(found: &locate::modal::Modal) -> String {
    format!(
-      "overlay {:#x} ({} args, scope {:x?}, site {:x?}), push {:x?}, new {:#x}, into_any {:#x}, \
-       child {:#x}, footer {:#x}, div_id {:#x}, {:x?}, {:x?}",
+      "overlay {:#x} ({} args, scope {:x?}, site {:x?}, branch {:x?}), push {:x?}, new {:#x}, \
+       into_any {:#x}, child {:#x}, footer {:#x}, div_id {:#x}, {:x?}, {:x?}",
       found.overlay_render,
       found.overlay_args,
       found.overlay_scope,
       found.overlay_site,
+      found.overlay_branch,
       found.vec_push_any,
       found.modal_new,
       found.modal_into_any,

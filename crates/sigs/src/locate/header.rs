@@ -892,6 +892,79 @@ fn sets_style_flag(ix: &Index<'_>, start: usize, offset: usize) -> bool {
          if base == ret && at == offset && flow::imm_of(value, before) == Some(1))
 }
 
+/// The cozy display mode's header builder, put over the message's content.
+///
+/// The message body builder calls it through its table of builders (Win64
+/// 2.0.102170: table `0x154971700`, slot `+0x50`; the compact one is `+0x58`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CozyHeader {
+   /// `builder(..) -> node`: the header row in a column of its own, the
+   /// result of its last `child_node`.
+   pub func:       usize,
+   /// Words of arguments it reads off the stack past the register ones, per
+   /// [`crate::locate::stack_arity`]: 0 when it reads none it can see.
+   pub stack_args: usize,
+}
+
+/// The compact timestamp's brackets, `[05:43]`: the compact header builder
+/// formats each as a one-byte piece, the second loaded right after the first.
+const COMPACT_BRACKETS: &[u8; 2] = b"[]";
+
+/// Locates [`CozyHeader`] among the header builders: the one builder that
+/// formats no compact timestamp brackets, while another does, and returns
+/// what its last call, a `child_node`, returned.
+///
+/// Win64 2.0.102170: cozy `0x145f0dbe0` (15 stack words), compact
+/// `0x145f0bb40` (loads `[` at `0x15490f3a6` and `]` at `0x15490f3a7`).
+pub fn cozy_header(ix: &Index<'_>, header: &MessageHeader) -> Found<CozyHeader> {
+   let brackets = |func: &Func<'_>| {
+      let loads = func
+         .flat_steps()
+         .iter()
+         .filter_map(|step| {
+            match step.op {
+               Op::Addr { target, .. } => Some(target),
+               _ => None,
+            }
+         })
+         .collect::<Vec<_>>();
+      loads.iter().any(|&open| {
+         ix.image.read(open, 1) == Some(&COMPACT_BRACKETS[..1])
+            && loads.contains(&(open + 1))
+            && ix.image.read(open + 1, 1) == Some(&COMPACT_BRACKETS[1..])
+      })
+   };
+   let funcs = builders(header)
+      .into_iter()
+      .map(|start| ix.func(start))
+      .collect::<Found<Vec<_>>>()?;
+   let (compact, cozy): (Vec<_>, Vec<_>) = funcs.into_iter().partition(|func| brackets(func));
+   if compact.is_empty() {
+      return Err("no header builder formats the compact timestamp brackets".to_owned());
+   }
+   let [cozy] = cozy.as_slice() else {
+      return Err(format!(
+         "{} header builders format no compact timestamp brackets",
+         cozy.len()
+      ));
+   };
+   let steps = cozy.flat_steps();
+   let ret = steps
+      .iter()
+      .position(|step| matches!(step.op, Op::Ret))
+      .ok_or("the cozy header builder never returns")?;
+   let last = steps[..ret].iter().rev().find(|step| flow::calls(step));
+   if !last.is_some_and(|step| step.op == Op::Call(header.child_node)) {
+      return Err("the cozy header builder does not return a child_node result".to_owned());
+   }
+   let registers = (0..16).take_while(|&n| ix.isa.arg(n).is_some()).count();
+   Ok(CozyHeader {
+      func:       cozy.start,
+      stack_args: crate::locate::stack_arity(ix, cozy)
+         .map_or(0, |args| args.saturating_sub(registers)),
+   })
+}
+
 /// The functions holding the header name calls.
 fn builders(header: &MessageHeader) -> Vec<usize> {
    let mut builders = header

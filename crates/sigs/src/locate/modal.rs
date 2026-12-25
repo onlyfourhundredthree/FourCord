@@ -66,6 +66,10 @@ pub struct Modal {
    /// the list itself and the one small thunk left is the call pop-out's.
    #[serde(default)]
    pub overlay_site:        Option<usize>,
+   /// The window root's other call filling the overlays' `Vec<AnyElement>`,
+   /// which runs instead of the list on most frames.
+   #[serde(default)]
+   pub overlay_branch:      Option<OverlayBranch>,
    pub vec_push_any:        VecPush,
    pub modal_new:           usize,
    pub modal_into_any:      usize,
@@ -89,6 +93,23 @@ pub struct ModalLayout {
    pub on_close: usize,
    /// The `ModalSize` byte.
    pub scale:    usize,
+}
+
+/// The x86 window root's other call filling the overlay list's slot.
+///
+/// From 102170 the list runs only while
+/// `[workspace+0x1080]` (102213: `+0x1098`) is `-1`, and otherwise this call
+/// (`(out: &mut Vec<AnyElement>, parts)`, 102170 0x148a52ea0, 102213
+/// 0x148d27741) builds the `Vec` from two layer views, so a hook on the list
+/// call alone never ran on a normal frame.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct OverlayBranch {
+   pub site:   usize,
+   /// The root's callee-saved register holding the `Window` at the call, as
+   /// the list call passes it.
+   pub window: crate::locate::Frame,
+   /// The one holding the `Context<Workspace>`.
+   pub cx:     crate::locate::Frame,
 }
 
 /// The scope argument the main window's overlay thunk passes the overlay list.
@@ -170,6 +191,7 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
       args: overlay_args,
       scope: overlay_scope,
       site: overlay_site,
+      branch: overlay_branch,
    } = overlay_render(ix)?;
    if !OVERLAY_ARGS.contains(&overlay_args) {
       return Err(format!(
@@ -187,6 +209,7 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
       overlay_args,
       overlay_scope,
       overlay_site,
+      overlay_branch,
       vec_push_any,
       modal_new,
       modal_into_any,
@@ -345,10 +368,11 @@ fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<OverlayRender<'ix>> {
       .ok_or("overlay list render's arguments did not decode")?;
    if let Some(site) = window_root_call(ix, &list)? {
       return Ok(OverlayRender {
-         func:  list,
-         args:  args + 1,
-         scope: None,
-         site:  Some(site),
+         func:   list,
+         args:   args + 1,
+         scope:  None,
+         site:   Some(site),
+         branch: overlay_branch(ix, site)?,
       });
    }
    let thunk = thunk?;
@@ -364,10 +388,11 @@ fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<OverlayRender<'ix>> {
 /// the main window's scope when the render is shared, and the one call to
 /// hook instead of the render's entry.
 struct OverlayRender<'ix> {
-   func:  Func<'ix>,
-   args:  usize,
-   scope: Option<Scope>,
-   site:  Option<usize>,
+   func:   Func<'ix>,
+   args:   usize,
+   scope:  Option<Scope>,
+   site:   Option<usize>,
+   branch: Option<OverlayBranch>,
 }
 
 impl<'ix> OverlayRender<'ix> {
@@ -377,8 +402,114 @@ impl<'ix> OverlayRender<'ix> {
          args,
          scope,
          site: None,
+         branch: None,
       }
    }
+}
+
+/// [`OverlayBranch`] in the root around the list call at `site`: the one
+/// other call whose first argument is the list's return slot, a frame
+/// address, with the window and context still in the callee-saved registers
+/// the list call stores as its fifth and sixth arguments. `None` where the
+/// root has no such call, as on builds before 102170 or System V ones,
+/// where the list call alone is hooked; an error when it is ambiguous.
+fn overlay_branch(ix: &Index<'_>, site: usize) -> Found<Option<OverlayBranch>> {
+   use iced_x86::Register;
+   /// `rsp`.
+   const RSP: Reg = 4;
+   /// The Win64 callee-saved registers but `rbp`, the frame's base.
+   const SAVED: [(Reg, Register); 7] = [
+      (3, Register::RBX),
+      (6, Register::RSI),
+      (7, Register::RDI),
+      (12, Register::R12),
+      (13, Register::R13),
+      (14, Register::R14),
+      (15, Register::R15),
+   ];
+   /// How far before a call its argument set-up is looked for.
+   const SETUP: usize = 12;
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Ok(None);
+   }
+   let Some(root) = ix.function(site) else {
+      return Ok(None);
+   };
+   let steps = root.steps();
+   let Some(at) = steps.iter().position(|step| step.at == site) else {
+      return Ok(None);
+   };
+   let first = ix.isa.arg(0).ok_or("no argument registers")?;
+   // The last write of the first argument register before the call at `at`,
+   // when it takes a frame address: the base and offset.
+   let slot_of = |at: usize| {
+      steps[at.saturating_sub(SETUP)..at]
+         .iter()
+         .rev()
+         .find(|step| step.writes & 1 << first != 0)
+         .and_then(|step| {
+            match step.op {
+               Op::Offset { reg, base, offset } if reg == first => Some((base, offset)),
+               _ => None,
+            }
+         })
+   };
+   let Some(slot) = slot_of(at) else {
+      return Ok(None);
+   };
+   // `mov [rsp+off], reg`: the list's stack arguments, `+0x20` the window
+   // and `+0x28` its context on Win64.
+   let stored = |offset: isize| {
+      steps[at.saturating_sub(SETUP)..at].iter().rev().find_map(|step| {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base: RSP,
+               offset: put,
+               size: 8,
+            } if put == offset => SAVED.iter().find(|&&(saved, _)| saved == reg).copied(),
+            _ => None,
+         }
+      })
+   };
+   let (Some(window), Some(cx)) = (stored(0x20), stored(0x28)) else {
+      return Ok(None);
+   };
+   let Op::Call(list) = steps[at].op else {
+      return Ok(None);
+   };
+   let calls = steps
+      .iter()
+      .enumerate()
+      .filter(|&(other, step)| {
+         other != at
+            && matches!(step.op, Op::Call(callee) if callee != list)
+            && slot_of(other) == Some(slot)
+      })
+      .map(|(other, _)| other)
+      .collect::<Vec<_>>();
+   let branch = match calls[..] {
+      [] => return Ok(None),
+      [branch] => branch,
+      _ => {
+         return Err(format!(
+            "the window root fills the overlay list's slot from {} other calls",
+            calls.len()
+         ));
+      },
+   };
+   // Both registers hold what they held at the list call: written once, by
+   // the prologue's load, before the later of the two calls.
+   let end = branch.max(at);
+   let written = |reg: Reg| steps[..end].iter().filter(|step| step.writes & 1 << reg != 0).count();
+   if written(window.0) != 1 || written(cx.0) != 1 {
+      return Err("the window root's window or context register changes before its overlay calls".to_owned());
+   }
+   Ok(Some(OverlayBranch {
+      site:   steps[branch].at,
+      window: crate::locate::Frame::Reg(window.1),
+      cx:     crate::locate::Frame::Reg(cx.1),
+   }))
 }
 
 /// The x86 window root's direct call of the overlay list, from a function

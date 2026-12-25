@@ -45,6 +45,23 @@ impl Match {
          Self::Prefix(prefix) => name.starts_with(prefix),
       }
    }
+
+   /// For the log: `user-mention:*` for a prefix.
+   fn label(&self) -> String {
+      match self {
+         Self::Exact(exact) => String::from_utf8_lossy(exact).into_owned(),
+         Self::Prefix(prefix) => format!("{}*", String::from_utf8_lossy(prefix)),
+      }
+   }
+}
+
+/// An ID path for the log, the root's first.
+fn path(names: &[Box<[u8]>]) -> String {
+   names
+      .iter()
+      .map(|name| String::from_utf8_lossy(name))
+      .collect::<Vec<_>>()
+      .join(" > ")
 }
 
 /// Which text under the matched ID is recolored.
@@ -68,6 +85,8 @@ struct Recolor {
    /// The ID's number to the color its text takes, as HSL. Shared with the
    /// snapshots, replaced whole by `set`.
    colors:  Arc<HashMap<u64, [f32; 3]>>,
+   /// The log told this recolor's table size once.
+   told:    bool,
 }
 
 static RECOLORS: Mutex<Vec<Recolor>> = Mutex::new(Vec::new());
@@ -92,7 +111,26 @@ struct Snapshot {
    /// one run of text come one after another under the same stack.
    names:      Vec<Box<[u8]>>,
    answer:     Option<[f32; 3]>,
+   /// What the log already told, once per run: that the glyph hook asks, the
+   /// matchers whose first match was logged, and a first path naming a
+   /// mention, for when the matcher's ID is never over the text, and the
+   /// voice row's raw entries.
+   asked:      bool,
+   logged:     Vec<String>,
+   mention:    bool,
+   voice:      bool,
+   /// Stacks [`diagnose`] has looked at since the recolors last changed; past
+   /// [`DIAGNOSE_STACKS`] it stops, so a recolor that never matches (its miss
+   /// is the sample) does not cost every glyph run forever.
+   probes:     u16,
 }
+
+/// How many stacks [`diagnose`] samples per set of recolors.
+const DIAGNOSE_STACKS: u16 = 4000;
+
+/// Set once the voice row's entries were logged, by any thread: they are
+/// logged once per run, so the hot path stops looking afterwards.
+static VOICE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
    static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
@@ -112,6 +150,7 @@ pub fn add(plugin: &str, matcher: Match, inner: Inner) -> u64 {
       matcher,
       inner,
       colors: Arc::default(),
+      told: false,
    });
    handle
 }
@@ -125,7 +164,20 @@ pub fn set(handle: u64, colors: impl IntoIterator<Item = (u64, u32)>) {
       recolors
          .iter_mut()
          .find(|recolor| recolor.handle == handle)
-         .map(|recolor| recolor.colors = Arc::new(colors))
+         .map(|recolor| {
+            // Logged on the first set and when the table fills or empties,
+            // not on every refresh.
+            if !recolor.told || recolor.colors.is_empty() != colors.is_empty() {
+               recolor.told = true;
+               log::info!(
+                  "text recolor: {} {} table {} ids",
+                  recolor.plugin,
+                  recolor.matcher.label(),
+                  colors.len()
+               );
+            }
+            recolor.colors = Arc::new(colors);
+         })
          .is_some()
    });
 }
@@ -162,6 +214,8 @@ fn changed(change: impl FnOnce(&mut Vec<Recolor>) -> bool) {
    if WANTED.swap(wanted, Ordering::AcqRel) == wanted {
       crate::accessories::invalidate_discord_windows();
    } else {
+      let way = if wanted { "in" } else { "out" };
+      log::info!("text recolor: glyph paint hook wanted {way}");
       super::flush_soon();
    }
 }
@@ -202,15 +256,96 @@ pub fn color(stack: Stack<'_>) -> Option<[f32; 3]> {
                })
                .collect();
             snapshot.generation = generation;
+            snapshot.probes = 0;
          }
          snapshot.names.clear();
          snapshot.names.extend(names().map(Box::from));
          let answer = answer(&snapshot.recolors, &snapshot.names);
          snapshot.answer = answer;
+         diagnose(&mut snapshot);
+         voice_entries(&mut snapshot, stack);
          answer
       })
       .ok()
       .flatten()
+}
+
+/// Logs, once per run each: that the glyph hook asks, each recolor's first
+/// stack with its ID and what became of it, and the first stack naming a
+/// mention (for an ID that is never over the text it should color).
+fn diagnose(snapshot: &mut Snapshot) {
+   let finished = snapshot.asked
+      && snapshot.mention
+      && snapshot
+         .recolors
+         .iter()
+         .all(|recolor| snapshot.logged.contains(&recolor.matcher.label()));
+   if finished || snapshot.probes >= DIAGNOSE_STACKS {
+      return;
+   }
+   snapshot.probes += 1;
+   if !snapshot.asked {
+      snapshot.asked = true;
+      log::info!(
+         "text recolor: glyph paint hook asks, {} recolors with colors",
+         snapshot.recolors.len()
+      );
+   }
+   if !snapshot.mention
+      && snapshot
+         .names
+         .iter()
+         .any(|name| name.windows(7).any(|part| part == b"mention"))
+   {
+      snapshot.mention = true;
+      log::info!("text recolor: first text under a mention: {}", path(&snapshot.names));
+   }
+   for recolor in &snapshot.recolors {
+      let label = recolor.matcher.label();
+      if snapshot.logged.contains(&label) {
+         continue;
+      }
+      let Some(at) = snapshot.names.iter().rposition(|name| recolor.matcher.matches(name)) else {
+         continue;
+      };
+      let outcome = match trailing_number(&snapshot.names[at]) {
+         None => "no number ends the ID".to_owned(),
+         Some(id) if !recolor.colors.contains_key(&id) => {
+            format!("{id} is not among the table's {} ids", recolor.colors.len())
+         },
+         Some(_) if snapshot.answer.is_some() => "colored".to_owned(),
+         Some(_) => "the text under it is not the recolor's inner".to_owned(),
+      };
+      log::info!("text recolor: {label} matched {}: {outcome}", path(&snapshot.names));
+      snapshot.logged.push(label);
+   }
+}
+
+/// Logs, once per run, the raw ID stack entries from the first `voice-user`
+/// name on: 102170's sidebar voice row names its name text
+/// `("voice-user-name-leaf", n)`, an ID with an integer the names do not show,
+/// and whether `n` is the user's is not known yet.
+fn voice_entries(snapshot: &mut Snapshot, stack: Stack<'_>) {
+   const SHOWN: usize = 6;
+   if snapshot.voice || VOICE_LOGGED.load(Ordering::Relaxed) {
+      return;
+   }
+   let Some(first) = (0..stack.len()).find(|&index| {
+      stack
+         .name(index)
+         .is_some_and(|name| name.starts_with(b"voice-user"))
+   }) else {
+      return;
+   };
+   snapshot.voice = true;
+   VOICE_LOGGED.store(true, Ordering::Relaxed);
+   let entries = (first..stack.len().min(first + SHOWN))
+      .filter_map(|index| {
+         let name = stack.name(index).map(String::from_utf8_lossy);
+         Some(format!("{name:?} {:02x?}", stack.entry(index)?))
+      })
+      .collect::<Vec<_>>();
+   log::info!("text recolor: voice user ID entries: {}", entries.join(" | "));
 }
 
 /// The color the last matching recolor gives text under `names`, the root's

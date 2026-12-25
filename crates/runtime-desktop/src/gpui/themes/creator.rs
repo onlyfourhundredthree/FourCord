@@ -16,7 +16,10 @@ use std::{
       Arc,
       Mutex,
       PoisonError,
-      atomic::Ordering,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
    time::{
       Duration,
@@ -618,6 +621,75 @@ const SWATCH: u32 = 3000;
 /// Section headings and layout from here.
 const LAYOUT: u32 = 5000;
 
+/// Set while the dialog draws number fields instead of Discord's sliders and
+/// select: a dialog before it never drew a second frame, which a native
+/// crash in one of those controls would explain (2.0.102170 crashed opening
+/// it over Settings, unexplained when this was written).
+static CAREFUL: AtomicBool = AtomicBool::new(false);
+
+/// Written before a dialog's first frame and removed once a second frame
+/// builds or it closes: found when opening, the dialog before it crashed
+/// Discord, and [`CAREFUL_FILE`] keeps that.
+const DRAWING_FILE: &str = "theme-creator.drawing";
+/// `version opens`: the version of this crate whose creator crashed and how
+/// many more dialogs stay careful; it runs out after [`CAREFUL_OPENS`].
+const CAREFUL_FILE: &str = "theme-creator.careful";
+/// How many dialogs after a suspected crash draw careful.
+const CAREFUL_OPENS: u32 = 3;
+/// Seconds after opening at which a dialog that is still alive counts as
+/// drawn: a normal Discord quit with it open must not read as a crash.
+const SAFE_AFTER_SECS: u64 = 3;
+
+fn home_file(name: &str) -> Option<PathBuf> {
+   phoenix_runtime::state().map(|state| state.home.join(name))
+}
+
+/// Whether this dialog draws fields only, after learning from
+/// [`DRAWING_FILE`] that the one before it crashed.
+fn careful_now() -> bool {
+   let version = env!("CARGO_PKG_VERSION");
+   if let Some(drawing) = home_file(DRAWING_FILE)
+      && drawing.exists()
+   {
+      let _ = std::fs::remove_file(&drawing);
+      if let Some(careful) = home_file(CAREFUL_FILE) {
+         let _ = std::fs::write(careful, format!("{version} {CAREFUL_OPENS}"));
+      }
+      log::warn!(
+         "theme creator: the last dialog never reached safety (Discord likely crashed drawing \
+          it), so the next {CAREFUL_OPENS} use number fields for sliders and select"
+      );
+   }
+   let Some(careful) = home_file(CAREFUL_FILE) else {
+      return false;
+   };
+   let Ok(text) = std::fs::read_to_string(&careful) else {
+      return false;
+   };
+   let mut parts = text.split_whitespace();
+   let left = match (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok())) {
+      (Some(saved), Some(left)) if saved == version => left,
+      _ => return false,
+   };
+   if left == 0 {
+      let _ = std::fs::remove_file(&careful);
+      log::info!("theme creator: careful mode expired");
+      return false;
+   }
+   let left = left - 1;
+   let _ = std::fs::write(&careful, format!("{version} {left}"));
+   log::info!("theme creator: careful mode in use, {left} more opens after this");
+   if left == 0 {
+      log::info!("theme creator: careful mode expires after this dialog");
+   }
+   true
+}
+
+/// Whether the dialog draws Discord's sliders.
+fn native_sliders() -> bool {
+   !CAREFUL.load(Ordering::Acquire) && drawn(PageControl::Slider)
+}
+
 /// Opens the dialog for a new theme, or for `file`, one it made, prefilled
 /// from it and what its gear set.
 pub(super) fn open(file: Option<String>) {
@@ -666,10 +738,28 @@ fn open_now(file: Option<String>) {
          busy: false,
       };
       crate::modal::refill_page_fields();
+      let careful = careful_now();
+      CAREFUL.store(careful, Ordering::Release);
+      if let Some(drawing) = home_file(DRAWING_FILE) {
+         let _ = std::fs::write(drawing, tree.to_string());
+      }
+      // Each node of the first frame is logged before it is built, written
+      // to the file at once, so a crash names the last one reached.
+      crate::modal::trace_page(tree, "theme creator", Box::new(drawn_safely));
+      // No paint signal exists, so a dialog alive this long drew its first
+      // frame; only its own marker is removed, not a newer dialog's.
+      std::thread::spawn(move || {
+         std::thread::sleep(std::time::Duration::from_secs(SAFE_AFTER_SECS));
+         if let Some(drawing) = home_file(DRAWING_FILE)
+            && std::fs::read_to_string(&drawing).is_ok_and(|text| text == tree.to_string())
+         {
+            let _ = std::fs::remove_file(drawing);
+         }
+      });
       let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || close(tree));
       creator.shown = crate::modal::open_page_closing(dialog(&creator), Some(closed));
       log::info!(
-         "theme creator: opened as page {} for {:?}",
+         "theme creator: opened as page {} (tree {tree}, careful: {careful}) for {:?}",
          creator.shown,
          creator.file.as_deref().unwrap_or("a new theme"),
       );
@@ -685,8 +775,16 @@ fn open_now(file: Option<String>) {
    }
 }
 
+/// The dialog drew a frame and Discord lived to build the next one.
+fn drawn_safely() {
+   if let Some(drawing) = home_file(DRAWING_FILE) {
+      let _ = std::fs::remove_file(drawing);
+   }
+}
+
 /// Forgets the dialog drawn as `tree` once it closed.
 fn close(tree: u64) {
+   drawn_safely();
    let mut slot = CREATOR.lock().unwrap_or_else(PoisonError::into_inner);
    if slot.as_ref().is_some_and(|creator| creator.tree == tree) {
       *slot = None;
@@ -764,7 +862,7 @@ fn typed(draft: &mut Draft, key: u32, text: &str) -> Effect {
          };
          draft.surfaces = [all.clamp(0.0, 1.0); 4];
          // Fields where sliders aren't drawn show what they were made with.
-         if drawn(PageControl::Slider) {
+         if native_sliders() {
             Effect::Redraw
          } else {
             Effect::Refill
@@ -955,7 +1053,7 @@ fn labeled(label: String, control: PageNode) -> PageNode {
 
 /// A slider over `min..=max`, or a field where this build draws none.
 fn slider(key: u32, min: f64, max: f64, step: f64, value: f64) -> PageNode {
-   if slides(min, max) {
+   if slides(min, max) && !CAREFUL.load(Ordering::Acquire) {
       node(key, PageKind::Slider {
          min:   single(min),
          max:   single(max),
@@ -988,6 +1086,10 @@ fn button(key: u32, label: &str) -> PageNode {
 }
 
 fn select(key: u32, options: &[&str], labels: &[&str], picked: &str) -> PageNode {
+   if CAREFUL.load(Ordering::Acquire) {
+      // `typed` takes an option's value typed into the field.
+      return field(key, picked.to_owned(), options.join(" / "));
+   }
    node(key, PageKind::Select {
       entries:  options
          .iter()

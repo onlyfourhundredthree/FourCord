@@ -462,7 +462,18 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
 
 /// Whether a plugin recolor needs the glyph paint hook, element rules being on.
 fn recolor_wanted() -> bool {
-   recolor::wanted() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+   static TOLD: AtomicBool = AtomicBool::new(false);
+   if !recolor::wanted() {
+      return false;
+   }
+   let off = OFF.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   if let Some(why) = off {
+      if !TOLD.swap(true, Ordering::Relaxed) {
+         log::warn!("text recolor: the glyph paint hook stays out, element rules are off: {why}");
+      }
+      return false;
+   }
+   true
 }
 
 /// Puts in the hooks `sheet` needs and takes out the others. On the UI thread

@@ -1,5 +1,5 @@
 // @description Üyenin en üst renkli rolünün rengini mümkün olan her yere ekler: mesajlardaki etiketler, tepki verenler, anket oyları ve isteğe bağlı olarak mesaj metni.
-// @version 1.2.0
+// @version 1.2.1
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -122,6 +122,8 @@ function topColor(memberRoles, roles, gradients) {
   return { primary: best.primary, secondary: gradients ? best.secondary : null };
 }
 
+const told = new Set(); // servers whose store contents were logged
+
 async function loadGuild(g) {
   const [guildRow] = await sql(
     "SELECT CAST(v AS TEXT) AS v FROM guilds WHERE k = ? OR k LIKE ? ORDER BY k = ? DESC, length(k), k LIMIT 1",
@@ -148,6 +150,14 @@ async function loadGuild(g) {
     if (!/^\d+$/.test(String(user ?? ""))) continue;
     const color = topColor(member?.roles, roles, gradients);
     if (color) next.set(String(BigInt(user)), color);
+  }
+  // Once per server: what the store held, for when nothing gets colored.
+  if (!told.has(g)) {
+    told.add(g);
+    // A warning when nothing got a color, so it reaches fourcord.log.
+    (next.size ? phoenix.log?.info : phoenix.log?.warn)?.(
+      `server ${g}: guild row ${guildRow ? "found" : "missing"}, ${roles.size} roles, ${rows.length} members stored, ${next.size} with a role color`,
+    );
   }
   return next;
 }

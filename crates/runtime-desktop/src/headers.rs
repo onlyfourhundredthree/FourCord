@@ -875,15 +875,47 @@ pub unsafe fn column_above(
    lines: &[(SmolStr, Option<u32>)],
    column: Column,
 ) -> Option<*mut c_void> {
+   // SAFETY: forwarded from the caller.
+   unsafe { column_with(body, lines, column, false) }
+}
+
+/// `header` in a column over `lines`, as [`column_above`] does under them:
+/// the cozy header row, so the lines sit between it and the content.
+///
+/// # Safety
+///
+/// Runs on the render thread inside Discord's cozy header builder's caller;
+/// `header` is the live node handle the builder returned and `column` was
+/// located on this build.
+pub unsafe fn column_below(
+   header: *mut c_void,
+   lines: &[(SmolStr, Option<u32>)],
+   column: Column,
+) -> Option<*mut c_void> {
+   // SAFETY: forwarded from the caller.
+   unsafe { column_with(header, lines, column, true) }
+}
+
+/// `node` in a column with `lines`, first (`first`) or last.
+///
+/// # Safety
+///
+/// As [`column_above`].
+unsafe fn column_with(
+   node_in: *mut c_void,
+   lines: &[(SmolStr, Option<u32>)],
+   column: Column,
+   first: bool,
+) -> Option<*mut c_void> {
    let symbols = SYMBOLS.get()?;
    let fns = symbols.nodes.text.as_ref()?;
-   if body.is_null() || lines.is_empty() {
+   if node_in.is_null() || lines.is_empty() {
       return None;
    }
    // SAFETY: each builder takes a live handle and returns one, as Discord's
    // own body wrapper chains `node_new`, `flex` and `flex_col`; `push_text`
    // moves the 24 bytes of a `SmolStr` that owns nothing, and `child_node`
-   // moves `body` into the column, which then owns it.
+   // moves `node_in` into the column, which then owns it.
    unsafe {
       let mut node = (fns.new)();
       if !node.is_null() {
@@ -891,6 +923,14 @@ pub unsafe fn column_above(
       }
       if !node.is_null() {
          node = (column.flex_col)(node);
+      }
+      if node.is_null() {
+         return None;
+      }
+      if first {
+         // `node_in` is the column's now: past here the column goes back
+         // with what it holds, as it does after the last `child_node` below.
+         node = (symbols.nodes.child_node)(node, node_in);
       }
       for &(text, color) in lines {
          if node.is_null() {
@@ -909,11 +949,14 @@ pub unsafe fn column_above(
             node = (symbols.nodes.child_node)(node, piece);
          }
       }
+      if first {
+         return Some(node);
+      }
       if node.is_null() {
          return None;
       }
-      // `body` is the column's now, so the column goes back as it is.
-      Some((symbols.nodes.child_node)(node, body))
+      // `node_in` is the column's now, so the column goes back as it is.
+      Some((symbols.nodes.child_node)(node, node_in))
    }
 }
 

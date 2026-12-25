@@ -1780,12 +1780,19 @@ declare namespace Phoenix {
     subtitleColor?: string;
     /// 100 to 900, or `normal`, `medium`, `semibold`, `bold`. Default `semibold`.
     titleWeight?: number | "normal" | "medium" | "semibold" | "bold";
-    /// Px, 10 to 18; the line height stays fixed.
+    /// Px, 10 to 18 (default 14 and 12); each line is 6 px taller than its font.
     titleSize?: number;
     subtitleSize?: number;
     /// Px, 0 to 24 (default 8), and the corner radius, 0 to 32 (default 8).
     padding?: number;
     radius?: number;
+    /// Side of the image beside the text, px 16 to 96 (default: the title and subtitle's height,
+    /// 38); the heading row is as tall as the image or the text, whichever is taller.
+    imageSize?: number;
+    /// The buttons' icon size, px 12 to 24 (default 1.25rem); the row is 8 px taller.
+    iconSize?: number;
+    /// Room between the card's parts, px 0 to 12 (default 6).
+    gap?: number;
     /// The card's own background, and the one behind a hovered button.
     background?: string;
     hoverBackground?: string;
@@ -2016,10 +2023,9 @@ declare namespace Phoenix {
     /// where `setProfileBadges` is the fallback.
     addProfileBadgeDecoration?(options: {
       priority?: number;
-      /// Where a profile draws it: `"badges"` (the default) right of the badge box, or `"name"`
-      /// right after the display name, on its line, on every profile (popout, DM side profile,
-      /// full profile) whose name row is found; where it is not, by the badges. The key is named
-      /// for the full profile only for history. Runtimes from before it ignore it.
+      /// Accepted for compatibility: `"badges"` and `"name"` both draw at the end of the badge
+      /// row (popout, DM side profile, full profile), in its flow, sized like the badges.
+      /// Runtimes from before it ignore it.
       fullProfile?: "badges" | "name";
       render(ctx: { userId: string }): ProfileBadgeDecoration | ProfileBadgeDecoration[];
     }): Remover;
