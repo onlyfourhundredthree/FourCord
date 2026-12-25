@@ -1,6 +1,7 @@
 //! Discord's own Stable, PTB and Canary installs on Windows, shared by the
-//! launcher, `crates/loader` and `crates/runtime-desktop` (which include this
-//! file), so all three pick the same install and the same FourCord home.
+//! launcher (through `crates/shortcuts`), `crates/loader` and
+//! `crates/runtime-desktop` (which include this file), so all three pick the
+//! same install and the same FourCord home.
 //!
 //! Discord's updater unpacks each build into `<root>\phoenix-<version>` beside
 //! `<root>\Update.exe`, and Phoenix keeps that install's data in

@@ -27,6 +27,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicU32,
          AtomicU64,
          Ordering,
@@ -267,8 +268,30 @@ fn show(file: Option<String>) -> bool {
       SHOWN.fetch_add(1, Ordering::Relaxed);
       log::info!("wallpaper: {}", next.file);
    }
+   PICTURE.store(next.is_some(), Ordering::Relaxed);
    *showing = next;
    true
+}
+
+/// Whether a picture shows: [`wanted`] without its lock.
+static PICTURE: AtomicBool = AtomicBool::new(false);
+/// Whether the theme showing has a background shader a native library draws.
+static SHADER: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the theme showing has a background shader that a native
+/// library draws under the window. At every theme flush, before the element
+/// rules' flush reads [`under_window`].
+pub fn shader_drawn(drawn: bool) {
+   SHADER.store(drawn, Ordering::Relaxed);
+}
+
+/// Whether the theme showing draws its own background under the window: a
+/// picture, or a background shader that draws. Discord's Nitro gradient,
+/// which Discord's own theme keeps (Appearance shows it as picked) and paints
+/// opaque over its surfaces, would hide it, so the quad paint hook leaves it
+/// out meanwhile (`elements::paint`). Lock-free: read for every quad painted.
+pub fn under_window() -> bool {
+   PICTURE.load(Ordering::Relaxed) || SHADER.load(Ordering::Relaxed)
 }
 
 /// Bumped each time a picture starts showing, a theme turned off and on

@@ -14,6 +14,8 @@ use std::{
       c_void,
    },
    fs,
+   io,
+   marker::PhantomData,
    os::windows::ffi::{
       OsStrExt as _,
       OsStringExt as _,
@@ -24,6 +26,12 @@ use std::{
    },
    ptr,
    slice,
+};
+
+use crate::{
+   install,
+   same_path,
+   start,
 };
 
 #[repr(C)]
@@ -89,6 +97,7 @@ struct PersistFile {
 #[link(name = "ole32")]
 unsafe extern "system" {
    fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+   fn CoUninitialize();
    fn CoCreateInstance(
       class: *const Guid,
       outer: *mut c_void,
@@ -127,9 +136,9 @@ impl Drop for Com {
    }
 }
 
-fn check(result: i32, call: &str) -> misstep::Result<()> {
+fn check(result: i32, call: &str) -> io::Result<()> {
    if result < 0 {
-      misstep::bail!("{call} failed ({result:#x})");
+      return Err(io::Error::other(format!("{call} failed ({result:#x})")));
    }
    Ok(())
 }
@@ -139,7 +148,7 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 /// A known folder's path, which follows a OneDrive-redirected desktop.
-fn known_folder(id: &Guid) -> misstep::Result<PathBuf> {
+fn known_folder(id: &Guid) -> io::Result<PathBuf> {
    let mut raw = ptr::null_mut::<u16>();
    // SAFETY: `raw` receives a CoTaskMem string, freed below.
    check(
@@ -160,7 +169,7 @@ fn known_folder(id: &Guid) -> misstep::Result<PathBuf> {
 }
 
 /// A new `IShellLinkW` and its `IPersistFile`.
-fn new_link() -> misstep::Result<(Com, Com)> {
+fn new_link() -> io::Result<(Com, Com)> {
    let mut raw = ptr::null_mut();
    // SAFETY: COM is initialized on this thread.
    check(
@@ -195,14 +204,14 @@ fn new_link() -> misstep::Result<(Com, Com)> {
 /// goes back to the install it was routed from, which is not always `app`
 /// (the launcher is shared, so Stable's and Canary's shortcuts can both point
 /// at it).
-pub fn sync(app: &Path, launcher: &Path, remove: bool, installs: &[PathBuf]) -> misstep::Result<()> {
+pub fn sync(app: &Path, launcher: &Path, remove: bool, installs: &[PathBuf]) -> io::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
    for lnk in [programs.join("FourCord.lnk"), desktop.join("FourCord.lnk")] {
       let _ = fs::remove_file(lnk);
    }
    if remove {
-      init_com()?;
+      let _com = init_com()?;
       // Back to Discord, since the launcher they start is about to go.
       restore_links(&discord_links()?, app, launcher, installs, None);
    }
@@ -212,8 +221,8 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool, installs: &[PathBuf]) -> 
 /// Gives every routed shortcut that does not belong to `keep` back to its own
 /// Discord, for when the launcher's saved install moves to `keep`: a shortcut
 /// of another channel would otherwise start `keep` instead.
-pub fn release_others(keep: &Path, launcher: &Path, installs: &[PathBuf]) -> misstep::Result<()> {
-   init_com()?;
+pub fn release_others(keep: &Path, launcher: &Path, installs: &[PathBuf]) -> io::Result<()> {
+   let _com = init_com()?;
    restore_links(&discord_links()?, keep, launcher, installs, Some(keep));
    Ok(())
 }
@@ -251,22 +260,37 @@ fn save_backup(launcher: &Path, all: &[Original]) {
    let _ = fs::write(backup_file(launcher), text);
 }
 
-fn route_links(links: &[PathBuf], app: &Path, launcher: &Path) {
+/// What [`route`] did to the shortcuts that started Discord.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Routed {
+   /// Now start the launcher.
+   pub routed: usize,
+   /// Still start Discord: saving the shortcut failed.
+   pub failed: usize,
+}
+
+fn route_links(links: &[PathBuf], app: &Path, launcher: &Path) -> Routed {
    let mut added = Vec::new();
+   let mut done = Routed::default();
    // Every shortcut in these folders is read, so one that fails to load
    // leaves the rest to be routed.
    // A channel's shortcuts start its stub with `--processStart`, which only
    // the updater reads, so those arguments go.
    for lnk in links {
-      let _ = retarget(lnk, |path, args, _| {
-         crate::startup::starts(app, path, args).map(|start| {
+      let before = added.len();
+      let saved = retarget(lnk, |path, args, _| {
+         start::starts(app, path, args).map(|start| {
             added.push((lnk.clone(), path.to_owned(), args.to_owned()));
-            (
-               launcher.to_owned(),
-               crate::startup::launcher_args(start, args),
-            )
+            (launcher.to_owned(), start::launcher_args(start, args))
          })
       });
+      if added.len() > before {
+         if saved.is_ok() {
+            done.routed += 1;
+         } else {
+            done.failed += 1;
+         }
+      }
    }
    if !added.is_empty() {
       let mut all = read_backup(launcher);
@@ -276,6 +300,7 @@ fn route_links(links: &[PathBuf], app: &Path, launcher: &Path) {
       }
       save_backup(launcher, &all);
    }
+   done
 }
 
 /// What the routed shortcut `lnk` (with icon `icon`) started before, and the
@@ -290,21 +315,21 @@ fn original(
    app: &Path,
 ) -> (PathBuf, String, PathBuf) {
    let from = |install: &Path| {
-      let (target, args) = crate::startup::discord_target(install);
+      let (target, args) = start::discord_target(install);
       (target, args, install.to_owned())
    };
    if let Some((_, target, args)) = backup.iter().find(|(saved, ..)| same_path(saved, lnk)) {
-      let owner = crate::startup::owner_of_path(installs, target).unwrap_or(app);
+      let owner = start::owner_of_path(installs, target).unwrap_or(app);
       if !target.is_file() {
          return from(owner);
       }
       return (target.clone(), args.clone(), owner.to_owned());
    }
-   if let Some(owner) = crate::startup::owner_of_path(installs, icon) {
+   if let Some(owner) = start::owner_of_path(installs, icon) {
       return from(owner);
    }
    let name = lnk.file_stem().and_then(OsStr::to_str).unwrap_or("");
-   if let Some(owner) = crate::startup::owner_by_name(installs, name) {
+   if let Some(owner) = start::owner_by_name(installs, name) {
       return from(owner);
    }
    from(app)
@@ -325,9 +350,7 @@ fn restore_links(
             return None;
          }
          let (target, args, owner) = original(lnk, icon, &backup, installs, app);
-         if keep.is_some_and(|keep| {
-            crate::discord::saved_path(keep) == crate::discord::saved_path(&owner)
-         }) {
+         if keep.is_some_and(|keep| install::saved_path(keep) == install::saved_path(&owner)) {
             return None;
          }
          released.push(lnk.clone());
@@ -341,34 +364,52 @@ fn restore_links(
    }
 }
 
-/// Points Discord's own shortcuts at `launcher`. Runs on every start, since
-/// Discord's setup and a new pin write them again.
-pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
-   init_com()?;
-   route_links(&discord_links()?, app, launcher);
+/// Points the shortcuts that start the Discord in `app` at `launcher`.
+///
+/// What they started goes to `routed-shortcuts.txt` beside it. Runs on every
+/// launcher start and every 4Cord start in Discord, since Discord's setup,
+/// its updater and a new pin write them again. Other installs' shortcuts stay
+/// as they are.
+pub fn route(app: &Path, launcher: &Path) -> io::Result<Routed> {
+   let _com = init_com()?;
+   let routed = route_links(&discord_links()?, app, launcher);
    // A Discord update that renames its executable deletes the old one, which
    // these shortcuts took their icon from.
-   if let Some(client) = crate::discord::client(app) {
+   if let Some(client) = install::client(app) {
       for lnk in links()? {
          let _ = repair_icon(&lnk, launcher, &client);
       }
    }
-   Ok(())
+   Ok(routed)
 }
 
-fn init_com() -> misstep::Result<()> {
-   // SAFETY: the launcher's only thread, which never initializes COM another
-   // way. It stays initialized until the process exits, and a second call
-   // only counts up.
+/// COM, initialized on this thread until dropped. Never sent elsewhere, since
+/// it must be uninitialized on the thread that initialized it.
+struct ComThread(PhantomData<*const ()>);
+
+impl Drop for ComThread {
+   fn drop(&mut self) {
+      // SAFETY: balances the successful `CoInitializeEx` that made this
+      // guard, on the same thread; every COM object of this module is
+      // released before it, since they live in the guard's scope.
+      unsafe { CoUninitialize() };
+   }
+}
+
+fn init_com() -> io::Result<ComThread> {
+   // SAFETY: called on a thread that uses COM only through this module (the
+   // launcher's only thread, or the runtime's own routing thread) and
+   // balanced by the guard's drop; a second call only counts up.
    check(
       unsafe { CoInitializeEx(ptr::null_mut(), APARTMENT_THREADED) },
       "CoInitializeEx",
-   )
+   )?;
+   Ok(ComThread(PhantomData))
 }
 
 /// Every shortcut in the Start Menu and its folders (Discord's setup puts its
 /// own in `Discord Inc`), on the Desktop and pinned to the taskbar.
-fn links() -> misstep::Result<Vec<PathBuf>> {
+fn links() -> io::Result<Vec<PathBuf>> {
    let mut found = Vec::new();
    // Desktop and Start Menu folders people sort their shortcuts into
    // (`Desktop\Masaüst\Discord.lnk`) hold Discord's too.
@@ -396,7 +437,7 @@ fn collect_links(folder: &Path, depth: u32, found: &mut Vec<PathBuf>) {
 }
 
 /// Shortcuts that may start Discord. FourCord's own are left out.
-fn discord_links() -> misstep::Result<Vec<PathBuf>> {
+fn discord_links() -> io::Result<Vec<PathBuf>> {
    Ok(links()?
       .into_iter()
       .filter(|path| {
@@ -406,10 +447,6 @@ fn discord_links() -> misstep::Result<Vec<PathBuf>> {
             .is_some_and(|name| name.starts_with("FourCord"))
       })
       .collect())
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-   left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
 }
 
 /// A saved shortcut, loaded with its target and icon file.
@@ -422,7 +459,7 @@ struct Shortcut {
 }
 
 impl Shortcut {
-   fn load(path: &Path) -> misstep::Result<Self> {
+   fn load(path: &Path) -> io::Result<Self> {
       let (link, file) = new_link()?;
       let shell = link.vtable::<ShellLink>();
       let path = wide(path);
@@ -477,7 +514,7 @@ impl Shortcut {
       })
    }
 
-   fn set_target(&self, target: &Path) -> misstep::Result<()> {
+   fn set_target(&self, target: &Path) -> io::Result<()> {
       let target = wide(target);
       // SAFETY: a live `IShellLinkW` and a NUL-terminated string.
       check(
@@ -486,7 +523,7 @@ impl Shortcut {
       )
    }
 
-   fn set_arguments(&self, args: &str) -> misstep::Result<()> {
+   fn set_arguments(&self, args: &str) -> io::Result<()> {
       let args = wide(args);
       // SAFETY: a live `IShellLinkW` and a NUL-terminated string.
       check(
@@ -495,7 +532,7 @@ impl Shortcut {
       )
    }
 
-   fn set_icon(&self, icon: &Path) -> misstep::Result<()> {
+   fn set_icon(&self, icon: &Path) -> io::Result<()> {
       let icon = wide(icon);
       // SAFETY: a live `IShellLinkW` and a NUL-terminated string.
       check(
@@ -504,7 +541,7 @@ impl Shortcut {
       )
    }
 
-   fn save(&self) -> misstep::Result<()> {
+   fn save(&self) -> io::Result<()> {
       // SAFETY: a live `IPersistFile`; null saves to the file it loaded.
       check(
          unsafe { (self.file.vtable::<PersistFile>().save)(self.file.0, ptr::null(), 1) },
@@ -518,7 +555,7 @@ impl Shortcut {
 fn retarget(
    shortcut: &Path,
    mut to: impl FnMut(&Path, &str, &Path) -> Option<(PathBuf, String)>,
-) -> misstep::Result<()> {
+) -> io::Result<()> {
    let shortcut = Shortcut::load(shortcut)?;
    let Some((target, args)) = to(&shortcut.target, &shortcut.args, &shortcut.icon) else {
       return Ok(());
@@ -537,7 +574,7 @@ fn retarget(
 
 /// Points the icon of `shortcut` at `icon` when it starts `launcher` and its
 /// icon file is gone.
-fn repair_icon(shortcut: &Path, launcher: &Path, icon: &Path) -> misstep::Result<()> {
+fn repair_icon(shortcut: &Path, launcher: &Path, icon: &Path) -> io::Result<()> {
    let shortcut = Shortcut::load(shortcut)?;
    if !same_path(&shortcut.target, launcher)
       || shortcut.icon.as_os_str().is_empty()
@@ -562,6 +599,8 @@ mod tests {
       local:    PathBuf,
       launcher: PathBuf,
       links:    PathBuf,
+      /// COM for the test's thread, which reads and writes the shortcuts.
+      _com:     ComThread,
    }
 
    impl Drop for Fake {
@@ -570,8 +609,8 @@ mod tests {
       }
    }
 
+   /// Needs COM on this thread ([`Fake`] holds it).
    fn make(lnk: &Path, target: &Path, args: &str, icon: &Path) {
-      init_com().unwrap();
       let (link, file) = new_link().unwrap();
       let shell = link.vtable::<ShellLink>();
       // SAFETY: live COM objects and NUL-terminated strings.
@@ -595,6 +634,7 @@ mod tests {
    /// Stable, Canary and PTB channel installs and one shortcut each, all in a
    /// temp folder.
    fn fake(name: &str) -> Fake {
+      let com = init_com().unwrap();
       let root = std::env::temp_dir().join(format!("fourcord-lnk-{name}-{}", std::process::id()));
       let _ = fs::remove_dir_all(&root);
       let local = root.join("Local");
@@ -625,6 +665,7 @@ mod tests {
          root,
          local,
          links,
+         _com: com,
       }
    }
 
@@ -647,7 +688,7 @@ mod tests {
    #[test]
    fn uninstall_gives_each_shortcut_back_to_its_own_channel() {
       let fake = fake("uninstall");
-      let installs = crate::discord::installs(&fake.local);
+      let installs = install::installs(&fake.local);
       assert_eq!(installs.len(), 3);
       let [stable, canary, ptb] = lnks(&fake).try_into().unwrap();
       let (stable_app, canary_app) = (app(&fake, "Discord"), app(&fake, "DiscordCanary"));
@@ -672,12 +713,15 @@ mod tests {
    #[test]
    fn stable_only_install_leaves_canary_and_ptb_untouched() {
       let fake = fake("stable-only");
-      let installs = crate::discord::installs(&fake.local);
+      let installs = install::installs(&fake.local);
       let [stable, canary, ptb] = lnks(&fake).try_into().unwrap();
       let stable_app = app(&fake, "Discord");
       let before = (fs::read(&canary).unwrap(), fs::read(&ptb).unwrap());
 
-      route_links(&lnks(&fake), &stable_app, &fake.launcher);
+      // Only Stable's shortcut starts Stable, and a second pass finds it done.
+      let once = Routed { routed: 1, failed: 0 };
+      assert_eq!(route_links(&lnks(&fake), &stable_app, &fake.launcher), once);
+      assert_eq!(route_links(&lnks(&fake), &stable_app, &fake.launcher), Routed::default());
       assert!(same_path(&read(&stable).0, &fake.launcher));
       assert_eq!(fs::read(&canary).unwrap(), before.0);
       assert_eq!(fs::read(&ptb).unwrap(), before.1);
@@ -693,7 +737,7 @@ mod tests {
    #[test]
    fn finds_the_owner_without_a_backup() {
       let fake = fake("no-backup");
-      let installs = crate::discord::installs(&fake.local);
+      let installs = install::installs(&fake.local);
       let [stable, canary, _] = lnks(&fake).try_into().unwrap();
       route_links(&lnks(&fake), &app(&fake, "Discord"), &fake.launcher);
       route_links(&lnks(&fake), &app(&fake, "DiscordCanary"), &fake.launcher);
@@ -706,7 +750,7 @@ mod tests {
    #[test]
    fn switching_the_saved_install_releases_the_others() {
       let fake = fake("switch");
-      let installs = crate::discord::installs(&fake.local);
+      let installs = install::installs(&fake.local);
       let [stable, canary, _] = lnks(&fake).try_into().unwrap();
       route_links(&lnks(&fake), &app(&fake, "Discord"), &fake.launcher);
       // Canary becomes the saved install: Stable's shortcut stops starting it.

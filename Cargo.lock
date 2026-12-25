@@ -2115,6 +2115,7 @@ dependencies = [
  "crc32fast",
  "eframe",
  "misstep",
+ "phoenix-shortcuts",
  "sha2 0.11.3",
  "tar",
 ]
@@ -2160,6 +2161,7 @@ dependencies = [
  "log",
  "phoenix-hook",
  "phoenix-runtime",
+ "phoenix-shortcuts",
  "phoenix-sigs",
  "phoenix-themes",
  "phoenix-ui-desktop",
@@ -2169,6 +2171,10 @@ dependencies = [
  "sha2 0.11.3",
  "tar",
 ]
+
+[[package]]
+name = "phoenix-shortcuts"
+version = "0.8.4"
 
 [[package]]
 name = "phoenix-sigs"

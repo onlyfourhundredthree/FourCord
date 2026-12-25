@@ -31,6 +31,10 @@ const MAX_FILES: usize = 2000;
 const ROOT_FILES: [&str; 3] = ["launcher.conf", "plugins.json", "themes.json"];
 /// The folders in FourCord's home whose files a backup holds.
 const FOLDERS: [&str; 2] = ["storage", "themes"];
+/// Which plugins `home/plugins` holds, by name only: a backup never carries
+/// plugin code. A restore puts back the ones this loader has a built-in copy
+/// of, so a data move that loses the folder doesn't uninstall them all.
+const INSTALLED: &str = "installed.json";
 
 pub const LAUNCHER_CONF: &str = "launcher.conf";
 
@@ -55,7 +59,7 @@ fn safe_name(name: &str) -> bool {
 
 /// Whether `key` names a file a backup may hold.
 fn allowed(key: &str) -> bool {
-   if ROOT_FILES.contains(&key) {
+   if ROOT_FILES.contains(&key) || key == INSTALLED {
       return true;
    }
    let Some((folder, name)) = key.split_once('/') else {
@@ -67,7 +71,72 @@ fn allowed(key: &str) -> bool {
 }
 
 fn is_json_file(key: &str) -> bool {
-   key == "plugins.json" || key == "themes.json" || key.starts_with("storage/")
+   key == "plugins.json" || key == "themes.json" || key == INSTALLED || key.starts_with("storage/")
+}
+
+/// A name the runtime takes as a plugin's: letters, digits, `-` and `_`.
+fn plugin_name(name: &str) -> bool {
+   !name.is_empty()
+      && name.len() <= 128
+      && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The plugins installed in `home/plugins`, sorted, as [`INSTALLED`]'s text.
+fn installed(home: &Path) -> Option<String> {
+   let mut names: Vec<String> = fs::read_dir(home.join("plugins"))
+      .ok()?
+      .flatten()
+      .filter(|entry| entry.path().is_file())
+      .filter_map(|entry| {
+         let path = entry.path();
+         let ext = path.extension()?.to_str()?;
+         if !matches!(ext, "js" | "wasm") {
+            return None;
+         }
+         let stem = path.file_stem()?.to_str()?;
+         plugin_name(stem).then(|| stem.to_owned())
+      })
+      .collect();
+   names.sort_unstable();
+   names.dedup();
+   if names.is_empty() {
+      return None;
+   }
+   serde_json::to_string(&names).ok()
+}
+
+/// Puts back each plugin `list` names that `home/plugins` lacks and this
+/// loader has a built-in copy of. The rest (community plugins, ones this
+/// loader no longer ships) are only logged: they come from the store again.
+fn reinstall(home: &Path, list: &str) -> usize {
+   let names: Vec<String> = serde_json::from_str(list).unwrap_or_default();
+   let dir = home.join("plugins");
+   let mut put_back = 0;
+   for name in names.iter().filter(|name| plugin_name(name)) {
+      if dir.join(format!("{name}.js")).is_file() || dir.join(format!("{name}.wasm")).is_file() {
+         continue;
+      }
+      let source = phoenix_runtime::official::built_in(name)
+         .then(|| phoenix_runtime::official::compiled(name))
+         .flatten();
+      let Some(source) = source else {
+         log::info!("settings: {name} was installed but has no built-in copy; install it from the store again");
+         continue;
+      };
+      let path = dir.join(format!("{name}.js"));
+      let tmp = path.with_extension("restore.tmp");
+      let written = fs::create_dir_all(&dir)
+         .and_then(|()| fs::write(&tmp, source))
+         .and_then(|()| fs::rename(&tmp, &path));
+      match written {
+         Ok(()) => put_back += 1,
+         Err(err) => log::warn!("settings: couldn't put back {name}: {err}"),
+      }
+   }
+   if put_back > 0 {
+      log::info!("settings: put back {put_back} installed plugins from their built-in copies");
+   }
+   put_back
 }
 
 fn now() -> u64 {
@@ -108,6 +177,7 @@ pub fn export(home: &Path) -> Result<String, String> {
          }
       }
    }
+   add(INSTALLED.to_owned(), installed(home));
    if files.is_empty() {
       return Err(t("Yedeklenecek 4Cord ayarı bulunamadı.").to_owned());
    }
@@ -238,6 +308,10 @@ pub fn restore(home: &Path, text: &str) -> Result<Restored, String> {
    }
    let mut launcher_conf = None;
    for (key, content) in &files {
+      if key == INSTALLED {
+         reinstall(home, content);
+         continue;
+      }
       let path = home.join(key);
       if let Some(parent) = path.parent() {
          fs::create_dir_all(parent).map_err(|err| tf("{} yazılamadı: {}", &[key, &err]))?;
@@ -312,6 +386,41 @@ mod tests {
       assert_eq!(restored.launcher_conf.as_deref(), Some("auto_start=false\n"));
       assert_eq!(fs::read_to_string(to.join("plugins.json")).unwrap(), r#"{"a":true}"#);
       assert_eq!(fs::read_to_string(to.join("themes").join("mine.theme.css")).unwrap(), "body{}");
+   }
+
+   #[test]
+   fn a_backup_names_the_installed_plugins_without_their_code() {
+      let home = temp();
+      let plugins = home.join("plugins");
+      fs::create_dir_all(&plugins).unwrap();
+      fs::write(plugins.join("message-logger.js"), "code").unwrap();
+      fs::write(plugins.join("mine.wasm"), b"\0asm").unwrap();
+      fs::write(plugins.join("notes.txt"), "not a plugin").unwrap();
+      let files = parse(&export(&home).unwrap()).unwrap();
+      let listed = files.iter().find(|(key, _)| key == INSTALLED).map(|(_, text)| text.as_str());
+      assert_eq!(listed, Some(r#"["message-logger","mine"]"#));
+      assert!(files.iter().all(|(key, _)| !key.starts_with("plugins/")));
+      let _ = fs::remove_dir_all(&home);
+   }
+
+   #[test]
+   fn a_restore_puts_back_the_built_in_plugins_it_names() {
+      let id = "message-logger";
+      let built_in = phoenix_runtime::official::compiled(id).expect("message-logger is built in");
+      let home = temp();
+      let plugins = home.join("plugins");
+      fs::create_dir_all(&plugins).unwrap();
+      fs::write(plugins.join("platform-indicators.js"), "kept").unwrap();
+      let text = format!(
+         r#"{{"format":"{FORMAT}","version":{VERSION},"files":{{"{INSTALLED}":"[\"{id}\",\"platform-indicators\",\"someones-own\"]"}}}}"#
+      );
+      restore(&home, &text).unwrap();
+      assert_eq!(fs::read_to_string(plugins.join(format!("{id}.js"))).unwrap(), built_in);
+      // One already there is left as it is; one with no built-in copy is not made up.
+      assert_eq!(fs::read_to_string(plugins.join("platform-indicators.js")).unwrap(), "kept");
+      assert!(!plugins.join("someones-own.js").exists());
+      assert!(!home.join(INSTALLED).exists());
+      let _ = fs::remove_dir_all(&home);
    }
 
    #[test]

@@ -2,7 +2,9 @@
 //! element whose ID matches takes the color a plugin set for the number that
 //! ends that ID (a user's, for `user-mention:<id>`, `reactor-…-<id>` and
 //! `voter-<id>`). The glyph paint hook asks [`color`] for every glyph while
-//! any recolor has a color, and is out otherwise.
+//! any recolor has a color, and is out otherwise. A chat mention's ID is lazy,
+//! never on the stack while its text paints, so `crate::mention_color` asks
+//! [`color_of`] from the mention's span builder instead.
 //!
 //! The tables live behind one lock that only plugins take, when they change
 //! them. The UI thread keeps a snapshot of its own, taken again only when the
@@ -235,28 +237,9 @@ pub fn color(stack: Stack<'_>) -> Option<[f32; 3]> {
    SNAPSHOT
       .try_with(|snapshot| {
          let mut snapshot = snapshot.try_borrow_mut().ok()?;
-         let generation = GENERATION.load(Ordering::Acquire);
          let names = || stack.names(0).take(DEEPEST);
-         if snapshot.generation == generation {
-            if names().eq(snapshot.names.iter().map(|name| &**name)) {
-               return snapshot.answer;
-            }
-         } else {
-            snapshot.recolors = RECOLORS
-               .lock()
-               .unwrap_or_else(PoisonError::into_inner)
-               .iter()
-               .filter(|recolor| !recolor.colors.is_empty())
-               .map(|recolor| {
-                  Taken {
-                     matcher: recolor.matcher.clone(),
-                     inner:   recolor.inner.clone(),
-                     colors:  Arc::clone(&recolor.colors),
-                  }
-               })
-               .collect();
-            snapshot.generation = generation;
-            snapshot.probes = 0;
+         if !refresh(&mut snapshot) && names().eq(snapshot.names.iter().map(|name| &**name)) {
+            return snapshot.answer;
          }
          snapshot.names.clear();
          snapshot.names.extend(names().map(Box::from));
@@ -265,6 +248,49 @@ pub fn color(stack: Stack<'_>) -> Option<[f32; 3]> {
          diagnose(&mut snapshot);
          voice_entries(&mut snapshot, stack);
          answer
+      })
+      .ok()
+      .flatten()
+}
+
+/// Takes the snapshot again when the recolors moved on since: whether it did.
+/// The last stack's answer goes with the old recolors.
+fn refresh(snapshot: &mut Snapshot) -> bool {
+   let generation = GENERATION.load(Ordering::Acquire);
+   if snapshot.generation == generation {
+      return false;
+   }
+   snapshot.recolors = RECOLORS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .filter(|recolor| !recolor.colors.is_empty())
+      .map(|recolor| {
+         Taken {
+            matcher: recolor.matcher.clone(),
+            inner:   recolor.inner.clone(),
+            colors:  Arc::clone(&recolor.colors),
+         }
+      })
+      .collect();
+   snapshot.generation = generation;
+   snapshot.probes = 0;
+   snapshot.names.clear();
+   snapshot.answer = None;
+   true
+}
+
+/// The color a recolor gives the text of an element named `name` with nothing
+/// named between it and the text, as HSL: for an element whose ID GPUI never
+/// pushes while its text paints, such as a chat mention's lazy
+/// `user-mention:<id>`, which its builder's hook names instead. On the UI
+/// thread.
+pub fn color_of(name: &[u8]) -> Option<[f32; 3]> {
+   SNAPSHOT
+      .try_with(|snapshot| {
+         let mut snapshot = snapshot.try_borrow_mut().ok()?;
+         refresh(&mut snapshot);
+         answer(&snapshot.recolors, &[Box::from(name)])
       })
       .ok()
       .flatten()
@@ -399,6 +425,15 @@ mod tests {
       // Another user, or text under a named child, keeps its color.
       assert_eq!(answer(&mention, &names(&["root", "user-mention:8"])), None);
       assert_eq!(answer(&mention, &names(&["user-mention:7", "mention-guild-icon"])), None);
+      // A builder hook asks for the mention's own name alone.
+      let any = [taken(Match::Prefix(Box::from(&b"user-mention:"[..])), Inner::Any, &[(7, red)])];
+      assert_eq!(answer(&any, &names(&["user-mention:7"])), Some(red));
+      let named = [taken(
+         Match::Prefix(Box::from(&b"user-mention:"[..])),
+         Inner::Named(Match::Exact(Box::from(&b"name"[..]))),
+         &[(7, red)],
+      )];
+      assert_eq!(answer(&named, &names(&["user-mention:7"])), None);
    }
 
    #[test]

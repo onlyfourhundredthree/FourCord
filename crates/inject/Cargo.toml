@@ -17,6 +17,7 @@ crc32fast           = { workspace = true }
 # pulling in a webview or its WebView2 runtime dependency.
 eframe              = { default-features = false, features = [ "glow", "default_fonts" ], version = "0.29" }
 misstep             = { workspace = true }
+phoenix-shortcuts   = { workspace = true }
 sha2                = { default-features = false, version = "0.11" }
 tar                 = { default-features = false, version = "0.4" }
 

@@ -804,6 +804,12 @@ pub struct NodeColumn {
    pub flex:     usize,
    /// `flex_col(node) -> node`, setting its `flex_direction` to column.
    pub flex_col: usize,
+   /// `style(&mut node) -> &mut StyleRefinement`, the one call both setters
+   /// make (Win64 2.0.102170: `0x14a163d12`): copies the node on write, so
+   /// the handle it was given may change. None where the two call different
+   /// functions; a cache from before it was read has none either.
+   #[serde(default)]
+   pub style:    Option<usize>,
 }
 
 /// Locates [`NodeColumn`] among the calls of the message body builder `body`,
@@ -851,10 +857,24 @@ pub fn node_column(
    if setters(&calls, display).is_empty() {
       calls = calls.iter().flat_map(|&call| calls_of(call)).collect();
    }
-   Ok(NodeColumn {
-      flex:     only(setters(&calls, display), "node flex")?,
-      flex_col: only(setters(&calls, flex_direction), "node flex_col")?,
-   })
+   let flex = only(setters(&calls, display), "node flex")?;
+   let flex_col = only(setters(&calls, flex_direction), "node flex_col")?;
+   let style = style_call(ix, flex).filter(|&style| style_call(ix, flex_col) == Some(style));
+   Ok(NodeColumn { flex, flex_col, style })
+}
+
+/// The one call of the setter at `start`, which [`sets_style_flag`] checked
+/// it makes: the node's style accessor.
+fn style_call(ix: &Index<'_>, start: usize) -> Option<usize> {
+   let func = ix.func(start).ok()?;
+   let mut calls = func.steps().into_iter().filter_map(|step| {
+      match step.op {
+         Op::Call(target) => Some(target),
+         _ => None,
+      }
+   });
+   let call = calls.next()?;
+   (calls.next().is_none() && ix.image.is_code(call)).then_some(call)
 }
 
 /// Whether `start` is a short setter storing `1` to the byte at `offset` of

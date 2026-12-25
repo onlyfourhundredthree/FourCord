@@ -97,6 +97,8 @@ pub enum Target {
    ServerTooltip(u64),
    View(usize),
    Settings,
+   /// The view the user area's plugin panels draw in.
+   UserPanel,
    Overlays,
 }
 
@@ -1861,6 +1863,7 @@ mod tests {
          Target::ServerTooltip(1),
          Target::View(1),
          Target::Settings,
+         Target::UserPanel,
       ];
       let ids = (0..).map(entity).take(views.len()).collect::<HashSet<_>>();
       for (target, idx) in views.into_iter().zip(0..) {

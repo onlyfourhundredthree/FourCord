@@ -1,5 +1,5 @@
 // @description Üyenin en üst renkli rolünün rengini mümkün olan her yere ekler: mesajlardaki etiketler, tepki verenler, anket oyları ve isteğe bağlı olarak mesaj metni.
-// @version 1.2.1
+// @version 1.2.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions gateway
@@ -45,10 +45,7 @@ const settings = phoenix.settings.define({
   voiceUsers: {
     type: "switch",
     title: L("Sesli kanal kullanıcıları", "Voice users"),
-    description:
-      L("Sesli sohbet kullanıcı listesinde rol renklerini göster", "Show role colors in the voice chat user list") +
-      " " +
-      NOT_YET,
+    description: L("Sesli sohbet kullanıcı listesinde rol renklerini göster", "Show role colors in the voice chat user list"),
     default: true,
   },
   reactorsList: {
@@ -209,6 +206,8 @@ if (addRecolor) {
     recolors.push(addRecolor({ match: { prefix: "reactor-" }, id: "suffix", inner: { exact: "reactor-name" } }));
   }
   if (settings.pollResults) recolors.push(addRecolor({ match: { prefix: "voter-" }, id: "suffix", inner: "any" }));
+  // Voice users under a voice channel: the runtime asks for `voice-user:<id>` while it draws each name.
+  if (settings.voiceUsers) recolors.push(addRecolor({ match: { prefix: "voice-user:" }, id: "suffix", inner: "any" }));
 }
 
 let accessory = null;

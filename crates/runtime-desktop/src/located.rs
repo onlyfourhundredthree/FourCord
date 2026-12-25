@@ -395,6 +395,14 @@ pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
    });
+#[cfg(all(windows, x86_desktop))]
+pub static MENTION_COLOR: Locator<locate::mention_color::MentionColor> =
+   Locator::new("mention_color::mention_color", |ix| {
+      locate::mention_color::mention_color(ix)
+   });
+#[cfg(all(windows, x86_desktop))]
+pub static VOICE_COLOR: Locator<locate::voice_color::VoiceColor> =
+   Locator::new("voice_color::voice_color", |ix| locate::voice_color::voice_color(ix));
 pub static FAVORITE_MEDIA: Locator<FavoriteMedia> =
    Locator::new("favorite_media::favorite_media", |ix| {
       favorite_media::favorite_media(ix)
@@ -527,6 +535,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &WINDOW_FRAMES,
       &AVATAR_VIEWER,
+      #[cfg(all(windows, x86_desktop))]
+      &MENTION_COLOR,
+      #[cfg(all(windows, x86_desktop))]
+      &VOICE_COLOR,
       &FAVORITE_MEDIA,
       #[cfg(x86_desktop)]
       &GIF_MENU,

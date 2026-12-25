@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.5.0
+// @version 1.5.2
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -566,11 +566,17 @@ function buildPanel() {
       accent: SPOTIFY_GREEN,
       hoverBackground: "#ffffff1a",
       ...(minimized
-        ? { imageSize: 32, titleSize: 13, subtitleSize: 11, padding: 6, gap: 3, radius: 8, iconSize: 16 }
+        ? { imageSize: 20, titleSize: 10, subtitleSize: 9, padding: 2, gap: 2, radius: 8, iconSize: 11 }
         : { imageSize: 56, titleSize: 14, subtitleSize: 12, padding: 10, gap: 6, radius: 12 }),
     },
     volume: canVolume && volumeOpen ? { value: volume / 100, onChange: (f) => { setVolume(Math.round(f * 100)); render(); } } : undefined,
-    title: [piece(type, item.id, item.name)],
+    // Minimized is one line, "title – artist", so the card is about half the normal height.
+    title: minimized
+      ? [
+          piece(type, item.id, item.name),
+          ...(subtitle.length ? [{ text: " – " }, ...subtitle.filter((s) => s.text !== L("sanatçı: ", "by "))] : []),
+        ]
+      : [piece(type, item.id, item.name)],
     progress: settings.showProgress
       ? {
           value: item.duration_ms ? progress / item.duration_ms : 0,
@@ -604,8 +610,8 @@ function buildPanel() {
       toggle,
     ],
   };
-  if (subtitle.length) panel.subtitle = subtitle;
-  if (lines.length) panel.lines = lines;
+  if (subtitle.length && !minimized) panel.subtitle = subtitle;
+  if (lines.length && !minimized) panel.lines = lines;
   return panel;
 }
 

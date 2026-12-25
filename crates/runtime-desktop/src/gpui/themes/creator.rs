@@ -159,6 +159,12 @@ const SURFACES: [(&str, &str, &str); 4] = [
    ("opraised", "--surface-opacity-4", "Menüler/kartlar"),
 ];
 
+/// The surfaces' opacity once a picture goes behind them. They stack: the
+/// floor is under the others, so at 0.8 each the chat over it kept
+/// `1 - 0.2 * 0.2` = 96% and the picture barely showed. A faint floor lets
+/// the chat over it keep `1 - 0.4 * 0.7` = 72%.
+const SHOWING: [f64; 4] = [0.3, 0.6, 0.6, 0.9];
+
 const BORDER_COLOR: &str = "--ui-border-color";
 const INPUT_COLOR: &str = "--channeltextarea-background";
 
@@ -217,7 +223,7 @@ impl Draft {
    /// Shows `image`, letting some of it through surfaces that hid it all.
    fn set_image(&mut self, image: Image) {
       if image != Image::None && self.surfaces.iter().all(|opacity| *opacity >= 0.999) {
-         self.surfaces = [0.8; 4];
+         self.surfaces = SHOWING;
       }
       self.image = image;
    }
@@ -1053,6 +1059,7 @@ fn labeled(label: String, control: PageNode) -> PageNode {
 
 /// A slider over `min..=max`, or a field where this build draws none.
 fn slider(key: u32, min: f64, max: f64, step: f64, value: f64) -> PageNode {
+   let value = within(value, min, max);
    if slides(min, max) && !CAREFUL.load(Ordering::Acquire) {
       node(key, PageKind::Slider {
          min:   single(min),
@@ -1064,6 +1071,16 @@ fn slider(key: u32, min: f64, max: f64, step: f64, value: f64) -> PageNode {
    } else {
       field(key, written(value), written(min))
    }
+}
+
+/// `value` kept in `min..=max`, `min` when it is not a number.
+fn within(value: f64, min: f64, max: f64) -> f64 {
+   if value.is_nan() || min > max { min } else { value.clamp(min, max) }
+}
+
+/// The four surfaces' mean opacity, what "all" shows, in `0..=1`.
+fn average(surfaces: &[f64; 4]) -> f64 {
+   within(surfaces.iter().sum::<f64>() / 4.0, 0.0, 1.0)
 }
 
 /// A 0..100 % slider for `fraction`, labeled with its value.
@@ -1172,7 +1189,7 @@ fn dialog(creator: &Creator) -> crate::modal::PageModalSpec {
       ),
    ]));
 
-   let all = draft.surfaces.iter().sum::<f64>() / 4.0;
+   let all = average(&draft.surfaces);
    let mut opacity = vec![percent_slider(K_ALL, t("Hepsi"), all)];
    for ((key, (_, _, label)), fraction) in (K_SURFACE..).zip(SURFACES).zip(draft.surfaces) {
       opacity.push(percent_slider(key, t(label), fraction));
@@ -1351,7 +1368,7 @@ mod tests {
       let mut linked = super::Draft::fresh(|_| None);
       linked.name = "Link".to_owned();
       assert_eq!(typed(&mut linked, K_LINK, "https://i.imgur.com/a.png"), Effect::Redraw);
-      assert_eq!(linked.surfaces, [0.8; 4]);
+      assert_eq!(linked.surfaces, super::SHOWING);
       let back = read("link.theme.css", &generate(&linked), &Picked::new()).expect("reads");
       assert_eq!(back, linked);
    }
@@ -1370,6 +1387,40 @@ mod tests {
       assert_eq!(typed(&mut draft, K_LINK, "https://a.b/c.png"), Effect::Quiet);
       assert_eq!(typed(&mut draft, K_LINK, "htt"), Effect::Redraw);
       assert_eq!(typed(&mut draft, K_LINK, "ht"), Effect::Quiet);
+   }
+
+   #[test]
+   fn slider_values_stay_in_range() {
+      use super::{
+         average,
+         within,
+      };
+      assert!((within(250.0, 0.0, 100.0) - 100.0).abs() < f64::EPSILON);
+      assert!(within(f64::NAN, 0.0, 100.0).abs() < f64::EPSILON);
+      assert!((within(-1.0, 0.0, 1.0)).abs() < f64::EPSILON);
+      // A new theme's surfaces are all opaque: "all" shows 100%.
+      let fresh = super::Draft::fresh(|_| None);
+      assert!((average(&fresh.surfaces) - 1.0).abs() < f64::EPSILON);
+      assert!((average(&[0.3, 0.6, 0.6, 0.9]) - 0.6).abs() < 1e-9);
+      assert!(average(&[f64::NAN; 4]).abs() < f64::EPSILON);
+   }
+
+   /// An untouched new theme with a picture writes the picture's file, no
+   /// colors (Discord's own stay), and surfaces the picture shows through.
+   #[test]
+   fn a_new_picture_theme_writes_a_visible_background() {
+      let mut draft = super::Draft::fresh(|_| None);
+      draft.name = "test".to_owned();
+      draft.set_image(Image::File("test-bg.png".to_owned()));
+      let css = generate(&draft);
+      assert!(css.contains("--background-image: url(\"test-bg.png\");"), "{css}");
+      assert!(!css.contains("--bg-") && !css.contains("--text-"), "{css}");
+      let spec = ThemeSpec::parse_file("test.theme.css", &css).expect("parses");
+      let dark = spec.resolve(phoenix_themes::ThemeMode::Dark);
+      assert_eq!(dark.opacity.surfaces, [Some(0.3), Some(0.6), Some(0.6), Some(0.9)]);
+      let wallpaper = spec.wallpaper(phoenix_themes::ThemeMode::Dark).expect("a picture");
+      assert_eq!(wallpaper.image, "test-bg.png");
+      assert!((wallpaper.dim - 0.2).abs() < 1e-6, "{}", wallpaper.dim);
    }
 
    #[test]

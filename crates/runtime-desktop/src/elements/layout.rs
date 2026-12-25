@@ -351,7 +351,7 @@ fn path_hash_to(stack: &Stack<'_>, end: usize) -> u64 {
 }
 
 /// `stack`'s path for the log: its names, `_` for an entry without one.
-fn describe(stack: &Stack<'_>) -> String {
+pub(super) fn describe(stack: &Stack<'_>) -> String {
    let parts = (0..stack.len())
       .map(|index| stack.name(index).map_or_else(|| "_".into(), String::from_utf8_lossy))
       .collect::<Vec<_>>();
@@ -784,7 +784,7 @@ fn put_once(stack: &Stack<'_>, named: bool, url: &str) {
 
 /// The log target the background picture's lines go under, which the loader
 /// keeps in `fourcord.log`.
-const WALLPAPER_LOG: &str = "phoenix_runtime_desktop::wallpaper";
+pub(super) const WALLPAPER_LOG: &str = "phoenix_runtime_desktop::wallpaper";
 
 /// The names on the ID stack of a window's root `Div`, Discord's, which
 /// carries the last as its own ID.
@@ -890,8 +890,9 @@ unsafe fn unveil(window: usize, div: *mut u8) {
 const OPAQUE: f32 = 0.99;
 
 /// The frames [`unveil`] logged clearing, each path once per picture shown:
-/// it clears the same frames on every layout.
-struct Cleared {
+/// it clears the same frames on every layout. The quad paint hook logs
+/// Discord's gradients the same way (`paint::ungradient`).
+pub(super) struct Cleared {
    /// The [`crate::wallpaper::shown`] count the paths are of.
    shown: u64,
    paths: Vec<u64>,
@@ -901,7 +902,7 @@ impl Cleared {
    /// How many paths are logged per picture shown.
    const MOST: usize = 32;
 
-   const fn new() -> Self {
+   pub(super) const fn new() -> Self {
       Self {
          shown: 0,
          paths: Vec::new(),
@@ -911,12 +912,17 @@ impl Cleared {
    /// Whether the frame at `path` is the first logged for picture `shown`,
    /// and under the cap. A new picture, or the same one shown again after
    /// it went off, logs its frames anew.
-   fn first(&mut self, shown: u64, path: u64) -> bool {
+   pub(super) fn first(&mut self, shown: u64, path: u64) -> bool {
+      self.first_of(shown, path, Self::MOST)
+   }
+
+   /// [`Self::first`], at most `most` paths per picture shown.
+   pub(super) fn first_of(&mut self, shown: u64, path: u64, most: usize) -> bool {
       if self.shown != shown {
          self.shown = shown;
          self.paths.clear();
       }
-      if self.paths.len() >= Self::MOST || self.paths.contains(&path) {
+      if self.paths.len() >= most.min(Self::MOST) || self.paths.contains(&path) {
          return false;
       }
       self.paths.push(path);
@@ -929,7 +935,7 @@ impl Cleared {
 /// [`path_hash`] it leaves out what an unnamed entry holds, a view's or a
 /// counter's number, which differs from one layout of the same frame to the
 /// next.
-fn names_hash(stack: &Stack<'_>, has_id: bool) -> u64 {
+pub(super) fn names_hash(stack: &Stack<'_>, has_id: bool) -> u64 {
    let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
    let mut eat = |bytes: &[u8]| {
       for &byte in bytes {
@@ -1708,7 +1714,7 @@ unsafe fn inspect(window: usize, div: *mut u8) -> bool {
       *slot = name;
       len += 1;
    }
-   seen(&path[..len])
+   seen(&path[..len], stack.instance())
 }
 
 /// What the debug shell paints over a container it shows.
@@ -2453,6 +2459,17 @@ mod tests {
          cleared.first(3, path);
       }
       assert!(!cleared.first(3, u64::MAX), "capped");
+   }
+
+   /// The paint hook's gradients logged left as painted stop at their own
+   /// lower cap, and start again for the next picture.
+   #[test]
+   fn gradients_left_are_logged_under_their_own_cap() {
+      let mut left = Cleared::new();
+      assert!((0..8).all(|path| left.first_of(1, path, 8)));
+      assert!(!left.first_of(1, 8, 8), "capped");
+      assert!(!left.first_of(1, 0, 8), "logged");
+      assert!(left.first_of(2, 8, 8), "a new picture");
    }
 
    /// A block is as large as the allocator rounds its size to.

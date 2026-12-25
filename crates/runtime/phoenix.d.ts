@@ -1758,6 +1758,7 @@ declare namespace Phoenix {
     /// One line each unless broken with `\n` (plain strings only); text past the panel's width
     /// is cut, so wrap long text yourself. Pieces make parts of the line pressable.
     title: string | PanelText[];
+    /// Left out (or empty), the title stands alone and the card is a line shorter.
     subtitle?: string | PanelText[];
     /// More lines under the subtitle, in its muted color.
     lines?: (string | PanelText[])[];
@@ -1780,7 +1781,7 @@ declare namespace Phoenix {
     subtitleColor?: string;
     /// 100 to 900, or `normal`, `medium`, `semibold`, `bold`. Default `semibold`.
     titleWeight?: number | "normal" | "medium" | "semibold" | "bold";
-    /// Px, 10 to 18 (default 14 and 12); each line is 6 px taller than its font.
+    /// Px, 9 to 18 (default 14 and 12); each line is 6 px taller than its font.
     titleSize?: number;
     subtitleSize?: number;
     /// Px, 0 to 24 (default 8), and the corner radius, 0 to 32 (default 8).
@@ -1789,7 +1790,7 @@ declare namespace Phoenix {
     /// Side of the image beside the text, px 16 to 96 (default: the title and subtitle's height,
     /// 38); the heading row is as tall as the image or the text, whichever is taller.
     imageSize?: number;
-    /// The buttons' icon size, px 12 to 24 (default 1.25rem); the row is 8 px taller.
+    /// The buttons' icon size, px 10 to 24 (default 1.25rem); the row is 8 px taller.
     iconSize?: number;
     /// Room between the card's parts, px 0 to 12 (default 6).
     gap?: number;

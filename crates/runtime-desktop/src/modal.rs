@@ -1145,6 +1145,24 @@ static PAGE_SLIDERS: LazyLock<Mutex<PageSliders>> = LazyLock::new(|| {
    })
 });
 
+/// `[min, max, step, value]` a `SliderState` can hold: a finite range with
+/// room in it (swapped when given backwards), a positive step no wider than
+/// it, and the value inside it, `min` when not a number. `None` for a range
+/// with nothing to slide over.
+fn slider_set([min, max, step, value]: [f32; 4]) -> Option<[f32; 4]> {
+   if !min.is_finite() || !max.is_finite() {
+      return None;
+   }
+   let (min, max) = if max < min { (max, min) } else { (min, max) };
+   let span = max - min;
+   if !(span > 0.0 && span.is_finite()) {
+      return None;
+   }
+   let step = if step.is_finite() && step > 0.0 { step.min(span) } else { span / 100.0 };
+   let value = if value.is_nan() { min } else { value.clamp(min, max) };
+   Some([min, max, step, value])
+}
+
 /// Hands page `page`'s slider states to the sliders drawn next.
 pub fn recycle_sliders(page: u64) {
    let prefix = format!("fourcord-tree-{page}-");
@@ -1189,6 +1207,7 @@ pub fn free_slider(id: &str, app: *mut c_void, value: f32) -> Option<(RawDiv, Op
    if app.is_null() {
       return None;
    }
+   let [.., value] = slider_set([0.0, 1.0, STEP, value])?;
    let layout = gpui::hosted::slider_state()?;
    let mut sliders = FREE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
    if !sliders.contains_key(id) {
@@ -4448,6 +4467,7 @@ impl Tree<'_> {
    /// user dragged to goes to the plugin as `Typed`.
    fn slider(&self, node: &PageNode, set: [f32; 4], marks: &[SliderMark]) -> Option<RawDiv> {
       let layout = gpui::hosted::slider_state()?;
+      let set = slider_set(set)?;
       let id = self.id(node);
       let mut guard = PAGE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
       let PageSliders {
@@ -4455,7 +4475,19 @@ impl Tree<'_> {
          free,
       } = &mut *guard;
       if !sliders.contains_key(&id) {
-         let entity = if let Some(entity) = free.pop() {
+         // A closed page's state is taken only while the app still has it.
+         // Without the lookup (no field symbols, no `app`) nothing can be
+         // told dead, so the pool stays as it is rather than being emptied
+         // one discarded entity per page build.
+         let can_check = FIELD_SYM.get().is_some() && !self.app.is_null();
+         let pop = || if can_check { free.pop() } else { None };
+         let reused = std::iter::from_fn(pop).find(|entity| {
+            // SAFETY: `app` is live; a lookup of an id it no longer has
+            // returns null rather than touching the entity.
+            let state = unsafe { field_ptr(self.app, entity) };
+            !state.is_null() && state as usize != 1
+         });
+         let entity = if let Some(entity) = reused {
             entity
          } else {
             let mut entity = MaybeUninit::<RawEntity>::uninit();
@@ -5282,6 +5314,30 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn slider_sets_stay_in_range() {
+      use super::slider_set;
+      assert_eq!(slider_set([0.0, 100.0, 1.0, 100.0]), Some([0.0, 100.0, 1.0, 100.0]));
+      assert_eq!(slider_set([0.0, 100.0, 1.0, 250.0]), Some([0.0, 100.0, 1.0, 100.0]));
+      assert_eq!(slider_set([0.0, 100.0, 1.0, f32::NAN]), Some([0.0, 100.0, 1.0, 0.0]));
+      assert_eq!(slider_set([10.0, 0.0, 0.0, 5.0]), Some([0.0, 10.0, 0.1, 5.0]));
+      assert_eq!(slider_set([0.0, 1.0, 5.0, 0.5]), Some([0.0, 1.0, 1.0, 0.5]));
+      assert_eq!(slider_set([0.0, f32::INFINITY, 1.0, 0.5]), None);
+      assert_eq!(slider_set([3.0, 3.0, 1.0, 3.0]), None);
+   }
+
+   /// `SliderState::new(0.0, max, value)` gets a range it can clamp into,
+   /// whichever captured `f32` is the maximum.
+   #[test]
+   fn new_slider_states_start_positive() {
+      use crate::gpui::hosted::start_value;
+      assert!((start_value(100.0) - 100.0).abs() < f32::EPSILON);
+      assert!((start_value(0.0) - 1.0).abs() < f32::EPSILON);
+      assert!((start_value(-5.0) - 1.0).abs() < f32::EPSILON);
+      assert!((start_value(f32::NAN) - 1.0).abs() < f32::EPSILON);
+      assert!((start_value(f32::INFINITY) - 1.0).abs() < f32::EPSILON);
+   }
+
    #[test]
    fn coalesce_folds_whitespace_and_same_colors() {
       let tokens = [

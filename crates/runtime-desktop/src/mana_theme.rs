@@ -239,16 +239,16 @@ impl CachedSpec {
 
 struct BaseSnapshot {
    /// Unmodified `ManaTheme` bytes with `colors_ref` pointed at
-   /// `dummy_colors`, `pre_filter` preserved intact (with its `Arc` refcount
-   /// balanced), and `gradient_tag` cleared to `gradient_none`.
+   /// `dummy_colors` and `pre_filter` preserved intact (with its `Arc` refcount
+   /// balanced). Its `Option<GradientTheme>` stays Discord's: the Appearance
+   /// page picks its selected theme from the global's `base_theme` and
+   /// gradient, so a copy without the gradient would show Discord's base
+   /// theme as the one picked.
    raw:                    AlignedBuf,
    /// Unmodified `SemanticColors` table.
    colors:                 AlignedBuf,
    /// Detected dark/light mode of Discord's base theme.
    base_mode:              ThemeMode,
-   /// Discord's original `Option<GradientTheme>` discriminant byte so clearing
-   /// a FourCord theme restores Nitro gradients cleanly.
-   orig_gradient_tag:      u8,
    /// Discord's original static (`tag == 0`) `SemanticColors` pointer when the
    /// base theme was static, restored on clear so Discord's own pointer is back.
    orig_static_colors_ptr: Option<usize>,
@@ -1475,9 +1475,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       let patched = if hits > 0 {
          make_patched_theme(hooks, &mut state, &base_raw, &colors)
       } else {
-         let orig_grad = base.orig_gradient_tag;
          let orig_static = base.orig_static_colors_ptr;
-         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static)
+         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_static)
       };
       refresh_palette_cache(hooks, &colors);
       state.flushed_radius_bits = radius_bits;
@@ -1642,10 +1641,6 @@ fn is_own_color_ptr(hooks: &Hooks, state: &ThemeState, incoming: &[u8]) -> bool 
          .any(|slot| slot.as_ptr().cast::<u8>() as usize == ptr)
 }
 
-#[expect(
-   clippy::too_many_lines,
-   reason = "one set_global, decoded to installed"
-)]
 fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consumed: &mut bool) {
    // SAFETY: `incoming` points to a live `hooks.size`-byte `ManaTheme`.
    let incoming_slice = unsafe { std::slice::from_raw_parts(incoming, hooks.size) };
@@ -1675,7 +1670,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
 
    let snapshot_raw = snapshot_base_raw(hooks, incoming_slice);
    let incoming_mode = detect_mode(hooks, &incoming_colors);
-   let incoming_grad = incoming_slice[hooks.layout.gradient_tag];
    let incoming_static_ptr = (read_u64(incoming_slice, hooks.layout.colors_ref) == 0)
       .then(|| read_usize(incoming_slice, hooks.layout.colors_ref + 8))
       .filter(|&ptr| ptr != 0);
@@ -1707,7 +1701,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
                raw:                    snapshot_raw,
                colors:                 incoming_colors,
                base_mode:              incoming_mode,
-               orig_gradient_tag:      incoming_grad,
                orig_static_colors_ptr: incoming_static_ptr,
             })
             .map(|b| b.raw)
@@ -1716,7 +1709,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let base = state.base.as_ref().expect("just inserted or preserved");
       let base_mode = base.base_mode;
       let base_raw = base.raw.clone();
-      let orig_grad = base.orig_gradient_tag;
       let orig_static = base.orig_static_colors_ptr;
       let (colors, mode, hits, radius) =
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
@@ -1725,14 +1717,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let patched = if hits > 0 {
          Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
       } else if own_ptr {
-         Some(make_restored_theme(
-            hooks,
-            &mut state,
-            &base_raw,
-            &colors,
-            orig_grad,
-            orig_static,
-         ))
+         Some(make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_static))
       } else {
          None
       };
@@ -1816,9 +1801,14 @@ fn detect_mode(hooks: &Hooks, base_colors: &AlignedBuf) -> ThemeMode {
 }
 
 /// Builds a self-contained `BaseSnapshot` byte buffer from `incoming`:
-/// increments `ThemeRef` and `pre_filter` `Arc` strong counts when present,
-/// points `colors_ref` at `dummy_colors`, and clears `gradient_tag` to
-/// `gradient_none`. `pre_filter` is kept intact so clearing a theme restores it.
+/// increments `ThemeRef` and `pre_filter` `Arc` strong counts when present and
+/// points `colors_ref` at `dummy_colors`. `pre_filter` is kept intact so
+/// clearing a theme restores it, and the `Option<GradientTheme>` so Discord's
+/// Appearance page keeps the theme the user picked (`appearance.rs`, 102170
+/// `0x14027d190`, selects a base theme only while the global has none).
+/// Copying it is sound: `drop_in_place::<ManaTheme>` releases only
+/// `theme_ref`, `colors_ref` and `pre_filter`, and Discord clones the gradient
+/// with a plain byte copy.
 fn snapshot_base_raw(hooks: &Hooks, incoming: &[u8]) -> AlignedBuf {
    let mut raw = AlignedBuf::from_bytes(incoming);
    bump_theme_ref_arc(hooks, raw.as_bytes());
@@ -1828,7 +1818,6 @@ fn snapshot_base_raw(hooks: &Hooks, incoming: &[u8]) -> AlignedBuf {
    let bytes = raw.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, dummy_ptr);
-   bytes[hooks.layout.gradient_tag] = hooks.layout.gradient_none;
    raw
 }
 
@@ -1884,14 +1873,14 @@ fn make_patched_theme(
    patched
 }
 
-/// Clones `base_raw` and restores Discord's original `pre_filter`, Nitro
-/// gradient tag, and static `SemanticColors` pointer (when static).
+/// Clones `base_raw`, which keeps Discord's Nitro gradient, and restores
+/// Discord's original `pre_filter` and static `SemanticColors` pointer (when
+/// static).
 fn make_restored_theme(
    hooks: &Hooks,
    state: &mut ThemeState,
    base_raw: &AlignedBuf,
    colors: &AlignedBuf,
-   orig_gradient_tag: u8,
    orig_static_colors_ptr: Option<usize>,
 ) -> AlignedBuf {
    let mut restored = clone_base_raw(hooks, base_raw);
@@ -1901,7 +1890,6 @@ fn make_restored_theme(
    let bytes = restored.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, colors_ptr);
-   bytes[hooks.layout.gradient_tag] = orig_gradient_tag;
    restored
 }
 
@@ -1935,6 +1923,7 @@ fn build_active_colors(
    let mut table = base.clone();
    let Some(spec) = spec else {
       crate::wallpaper::keep(&[]);
+      crate::wallpaper::shader_drawn(false);
       return (table, base_mode, 0, None);
    };
    let mut resolved = spec.for_mode(base_mode);
@@ -1950,6 +1939,9 @@ fn build_active_colors(
       resolved = &faded;
    }
    crate::wallpaper::keep(&resolved.kept_surfaces());
+   // A drawn shader under the window leaves Discord's gradient out, as a
+   // picture does.
+   crate::wallpaper::shader_drawn(spec.shader && crate::backdrop::drawn());
    // Its surfaces are translucent for the shader under them, and with none
    // drawing the window behind Discord would show through instead.
    let opaque;
@@ -2212,6 +2204,95 @@ pub(crate) mod tests {
       assert_eq!(tail, TAIL, "the unnamed tail is Discord's");
       STATE.lock().unwrap_or_else(PoisonError::into_inner).base = None;
       set_css("");
+      reset_for_test();
+   }
+
+   /// Discord's Appearance page shows the theme picked from the global's
+   /// `base_theme` and `Option<GradientTheme>`, so a theme shown here, even
+   /// one with colors, keeps both, on the global and on a window's own theme,
+   /// and clearing it gives back the same.
+   #[test]
+   fn a_theme_keeps_the_discord_theme_the_user_picked() {
+      const COLORS: usize = 16;
+      /// `base_theme` (`2` = Darker) at 48 and a `Some` gradient tag at 49.
+      const PICKED: u64 = 0x0102;
+      static INSTALLED: AtomicUsize = AtomicUsize::new(0);
+      unsafe extern "C" fn set_global(_: *mut c_void, theme: *mut u8) {
+         // SAFETY: a 56-byte `ManaTheme` whose last word holds `base_theme`
+         // and the gradient tag.
+         let word = unsafe { theme.add(48).cast::<u64>().read_unaligned() };
+         INSTALLED.store(usize::try_from(word & 0xFFFF).unwrap_or(0), Ordering::Release);
+      }
+      unsafe extern "C" fn sync_pool(_: *const c_void, _: *mut c_void) -> bool {
+         true
+      }
+      unsafe extern "C" fn sync_theme(_: *mut c_void) {}
+      unsafe extern "C" fn drop_in_place(_: *mut u8) {}
+      unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
+         // SAFETY: a token's name, as `lookup_token_mut` passes it.
+         match unsafe { std::slice::from_raw_parts(name, len) } {
+            b"background-base-low" => table.cast(),
+            b"text-default" => table.wrapping_add(4).cast(),
+            _ => std::ptr::null_mut(),
+         }
+      }
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      let hooks = Hooks {
+         orig_set_global: set_global,
+         sync_pool,
+         sync_theme: Some(sync_theme),
+         drop_in_place,
+         get_mut,
+         size: 56,
+         colors_size: COLORS,
+         layout: ManaThemeLayout {
+            theme_ref:        0,
+            colors_ref:       16,
+            pre_filter:       32,
+            arc_theme_colors: 0,
+            arc_colors_data:  0,
+            base_theme:       48,
+            gradient_tag:     49,
+            gradient_none:    0,
+         },
+         dummy_colors: Box::new([0; COLORS / 8]),
+      };
+      let table = [0xFF20_2020_u32, 0xFFEE_EEEE, 0, 0];
+      let discord_theme = || {
+         let mut words = [0_u64; 7];
+         words[3] = table.as_ptr() as u64;
+         words[4] = u64::MAX;
+         words[6] = PICKED;
+         AlignedBuf {
+            words: words.to_vec(),
+            len:   hooks.size,
+         }
+      };
+      let picked = || u64::try_from(INSTALLED.swap(0, Ordering::AcqRel)).unwrap_or(0);
+      let app = std::ptr::null_mut();
+
+      set_css(":root { --text-default: #ff0000; }");
+      let mut theme = discord_theme();
+      handle_set_global(&hooks, app, theme.as_mut_ptr(), &mut false);
+      assert_eq!(picked(), PICKED, "the themed global keeps Discord's pick");
+
+      let mut window = discord_theme();
+      patch_window_theme(&hooks, window.as_mut_ptr());
+      let colors = usize::try_from(window.words[3]).unwrap_or(0);
+      assert_ne!(colors, table.as_ptr() as usize, "the window's theme is themed");
+      assert_eq!(window.words[6], PICKED, "a window's themed copy keeps Discord's pick");
+
+      set_css("");
+      for _ in 0..3 {
+         PENDING_APPLY.store(false, Ordering::Release);
+         flush_pending_inner(&hooks, app);
+         assert_eq!(picked(), PICKED, "clearing the theme gives back Discord's pick");
+         if !PENDING_APPLY.load(Ordering::Acquire) {
+            break;
+         }
+      }
+      STATE.lock().unwrap_or_else(PoisonError::into_inner).base = None;
       reset_for_test();
    }
 

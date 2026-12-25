@@ -203,8 +203,26 @@ static SEEN: Mutex<BTreeMap<Vec<String>, u64>> = Mutex::new(BTreeMap::new());
 /// How many paths a recording keeps: some IDs carry a number, such as a
 /// message's.
 const MOST_SEEN: usize = 4096;
-/// The ID path the debug shell paints over, while one is set.
-static LIT: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The ID path the debug shell paints over, while one is set, and which of
+/// its instances ([`path::Stack::instance`]) when a pick chose one: a row
+/// picked in the tree lights every instance, a click only the one it hit.
+static LIT: Mutex<Option<Lit>> = Mutex::new(None);
+
+/// What [`LIT`] holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Lit {
+   path:     Vec<String>,
+   instance: Option<u64>,
+}
+
+impl Lit {
+   /// Whether the container laid out at `path`, instance `instance`, is lit.
+   fn holds(&self, path: &[&[u8]], instance: u64) -> bool {
+      self.path.len() == path.len()
+         && self.path.iter().zip(path).all(|(lit, name)| lit.as_bytes() == *name)
+         && self.instance.is_none_or(|lit| lit == instance)
+   }
+}
 /// Whether `LIT` holds a path, so a layout checks it without the lock.
 static LIGHTING: AtomicBool = AtomicBool::new(false);
 /// A highlight changed since the last flush, which then redraws.
@@ -278,7 +296,12 @@ pub fn record(on: bool, reset: bool) -> Recorded {
 /// Paints over each container laid out at the ID path `lit`, root first, or
 /// stops with none.
 pub fn light(lit: Option<Vec<String>>) -> Recorded {
-   let lit = lit.filter(|path| !path.is_empty());
+   light_instance(lit, None)
+}
+
+/// [`light`], only the instance `instance` of the path when one is given.
+fn light_instance(lit: Option<Vec<String>>, instance: Option<u64>) -> Recorded {
+   let lit = lit.filter(|path| !path.is_empty()).map(|path| Lit { path, instance });
    LIGHTING.store(lit.is_some(), Ordering::Release);
    *LIT.lock().unwrap_or_else(PoisonError::into_inner) = lit;
    LIT_CHANGED.store(true, Ordering::Release);
@@ -321,7 +344,7 @@ pub fn recorded() -> Recorded {
    Recorded {
       supported: FOUND.get().is_some() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
       recording: RECORDING.load(Ordering::Acquire),
-      lit: LIT.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+      lit: LIT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|lit| lit.path.clone()),
       picking: pick::picking(),
       picks,
       picked,
@@ -344,20 +367,14 @@ fn previews() -> bool {
 }
 
 /// Counts one layout of a container at `path`, its own ID last, while
-/// recording. Whether `path` is the one painted over.
-fn seen(path: &[&[u8]]) -> bool {
+/// recording. Whether `path`, instance `instance`, is the one painted over.
+fn seen(path: &[&[u8]], instance: u64) -> bool {
    let lit = LIGHTING.load(Ordering::Acquire)
       && LIT
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .as_ref()
-         .is_some_and(|lit| {
-            lit.len() == path.len()
-               && lit
-                  .iter()
-                  .zip(path)
-                  .all(|(lit, name)| lit.as_bytes() == *name)
-         });
+         .is_some_and(|lit| lit.holds(path, instance));
    if RECORDING.load(Ordering::Acquire) {
       let path = path
          .iter()
@@ -455,8 +472,9 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       (glyph, ending(Target::Text) || recolor_wanted()),
       (picture, ending(Target::Image)),
       (svg, ending(Target::Icon)),
-      // A pick reads the bounds of what is painted.
-      (quad, ending(Target::Box) || pick::picking()),
+      // A pick reads the bounds of what is painted; a theme's own background
+      // under the window leaves Discord's gradient out as it is painted.
+      (quad, ending(Target::Box) || pick::picking() || crate::wallpaper::under_window()),
    ]
 }
 
@@ -665,6 +683,9 @@ struct Flushed {
    /// Whether a plugin recolor had colors at the last flush, which puts the
    /// glyph paint hook in.
    recolored:  bool,
+   /// Whether the theme drew its own background under the window at the last
+   /// flush, which puts the quad paint hook in to leave Discord's gradient out.
+   backdrop:   bool,
 }
 
 impl Flushed {
@@ -725,18 +746,22 @@ impl Flushed {
       let recolored = recolor::wanted();
       let swapped = recolored != self.recolored;
       self.recolored = recolored;
+      // Cached views replay Discord's gradient until everything paints again.
+      let backdrop = crate::wallpaper::under_window();
+      let unveiled = backdrop != self.backdrop;
+      self.backdrop = backdrop;
       if same {
          let toggled = recording != self.recording;
          if toggled {
             self.recording = recording;
          }
-         if toggled || armed || swapped {
+         if toggled || armed || swapped || unveiled {
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
          if armed {
             pick::synced(picking, quad_hooked());
          }
-         return fonts || lit || toggled || inspected || armed || swapped;
+         return fonts || lit || toggled || inspected || armed || swapped || unveiled;
       }
       self.recording = recording;
       self.generation += 1;
@@ -756,7 +781,7 @@ impl Flushed {
       if armed {
          pick::synced(picking, quad_hooked());
       }
-      repaint || armed || swapped
+      repaint || armed || swapped || unveiled
    }
 
    /// Makes Discord's families stand for those the faces of `elements` name: a
@@ -1052,7 +1077,7 @@ mod tests {
       super::RECORDING.store(true, std::sync::atomic::Ordering::Release);
       let [chat, rail]: [&[&[u8]]; 2] = [&[b"app", b"chat"], &[b"app", b"rail"]];
       for path in [chat, rail, chat] {
-         assert!(!super::seen(path));
+         assert!(!super::seen(path, 0));
       }
       let seen = super::recorded().elements;
       let ids = seen
@@ -1061,11 +1086,14 @@ mod tests {
          .collect::<Vec<_>>();
       assert_eq!(ids, [("chat", "app chat".to_owned(), 2), ("rail", "app rail".to_owned(), 1)]);
       super::light(Some(vec!["app".to_owned(), "rail".to_owned()]));
-      assert!(super::seen(rail) && !super::seen(chat) && !super::seen(&[b"rail"]));
+      assert!(super::seen(rail, 3) && super::seen(rail, 4) && !super::seen(chat, 3) && !super::seen(&[b"rail"], 3));
+      // A click lights only the instance it hit.
+      super::light_instance(Some(vec!["app".to_owned(), "rail".to_owned()]), Some(3));
+      assert!(super::seen(rail, 3) && !super::seen(rail, 4) && !super::seen(chat, 3));
       super::light(None);
-      assert!(!super::seen(rail));
+      assert!(!super::seen(rail, 3));
       for at in 0..super::MOST_SEEN {
-         super::seen(&[format!("message-{at}").as_bytes()]);
+         super::seen(&[format!("message-{at}").as_bytes()], 0);
       }
       assert_eq!(super::recorded().elements.len(), super::MOST_SEEN);
       super::RECORDING.store(false, std::sync::atomic::Ordering::Release);

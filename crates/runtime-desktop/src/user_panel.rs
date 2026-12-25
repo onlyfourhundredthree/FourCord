@@ -68,6 +68,11 @@ use crate::{
 static ANCHOR: OnceLock<Anchor> = OnceLock::new();
 /// Where among the render's arguments `&mut App` is, its last.
 static APP_ARG: OnceLock<usize> = OnceLock::new();
+/// Where among the render's arguments `&mut Window` is, as the locator proved it from the
+/// render's code (`UserPanel::window_arg`). Unset where it found none, and off Windows x64,
+/// where the panels redraw by forced frames only.
+#[cfg(all(x86_desktop, windows))]
+static WINDOW_ARG: OnceLock<usize> = OnceLock::new();
 
 /// A button on a plugin panel: its icon, else its label.
 pub struct Button {
@@ -268,10 +273,22 @@ fn text_px(panel: &Panel) -> f32 {
    let extra =
       |text: &str| f32::from(u16::try_from(text.matches('\n').count()).unwrap_or(u16::MAX));
    let title = if panel.title_pieces.is_empty() { extra(&panel.title) } else { 0.0 };
-   let subtitle = if panel.subtitle_pieces.is_empty() { extra(&panel.subtitle) } else { 0.0 };
+   let subtitle = if !panel.subtitle_pieces.is_empty() {
+      1.0
+   } else if panel.subtitle.is_empty() {
+      0.0
+   } else {
+      1.0 + extra(&panel.subtitle)
+   };
    let lines = f32::from(u16::try_from(panel.lines.len()).unwrap_or(u16::MAX));
    let (title_line, subtitle_line) = line_px(&panel.style);
-   (1.0 + subtitle + lines).mul_add(subtitle_line, title.mul_add(title_line, title_line))
+   (subtitle + lines).mul_add(subtitle_line, title.mul_add(title_line, title_line))
+}
+
+/// Whether the panel has a subtitle. Without one the title stands alone: no empty line under
+/// it is drawn or counted.
+const fn has_subtitle(panel: &Panel) -> bool {
+   !panel.subtitle_pieces.is_empty() || !panel.subtitle.is_empty()
 }
 
 /// The heading row: the text, or the image beside it when that is taller.
@@ -286,7 +303,7 @@ fn heading_px(panel: &Panel) -> f32 {
 
 /// The title's and the subtitle's font sizes (14 and 12 px when unset).
 fn font_px(style: &Style) -> (f32, f32) {
-   let size = |wanted: Option<f32>, default: f32| wanted.map_or(default, |px| px.clamp(10.0, 18.0));
+   let size = |wanted: Option<f32>, default: f32| wanted.map_or(default, |px| px.clamp(9.0, 18.0));
    (size(style.title_size, 14.0), size(style.subtitle_size, 12.0))
 }
 
@@ -308,7 +325,7 @@ fn gap(panel: &Panel) -> f32 {
 
 /// The icon size in px when the plugin set one.
 fn icon_px(panel: &Panel) -> Option<f32> {
-   panel.style.icon_size.map(|px| px.clamp(12.0, 24.0))
+   panel.style.icon_size.map(|px| px.clamp(10.0, 24.0))
 }
 
 /// The buttons row: an icon and the cell's 4 px padding on each side.
@@ -375,6 +392,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Ou
    }
    let _ = ANCHOR.set(found.anchor);
    let _ = APP_ARG.set(found.args - 1);
+   #[cfg(all(x86_desktop, windows))]
+   if let Some(at) = found.window_arg.filter(|&at| at > 0 && at + 1 < found.args) {
+      let _ = WINDOW_ARG.set(at);
+   }
    // SAFETY: runs from `prepare` before Discord's threads, and `wrap_detour`
    // takes the wrap call's three arguments and returns its return slot.
    #[cfg(not(arm64_desktop))]
@@ -423,7 +444,22 @@ unsafe extern "C" fn detour(
    a7: usize,
 ) -> usize {
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
-   let app = [a0, a1, a2, a3, a4, a5, a6, a7][*APP_ARG.get().expect("set before the hook")];
+   let args = [a0, a1, a2, a3, a4, a5, a6, a7];
+   let app = args[*APP_ARG.get().expect("set before the hook")];
+   #[cfg(all(x86_desktop, windows))]
+   if let Some(&at) = WINDOW_ARG.get() {
+      // SAFETY: GPUI's UI thread runs this render with its live `&mut Window` at `at`, the
+      // argument the locator saw it hand Window methods with the App (`WINDOW_ARG`), and its
+      // live `&mut App` last. The view topping the Window's render stack is the one whose
+      // render calls this one, which a panel change notifies.
+      unsafe {
+         crate::redraw::observe_app(ptr::with_exposed_provenance_mut(app));
+         crate::redraw::capture(
+            crate::redraw::Target::UserPanel,
+            ptr::with_exposed_provenance_mut(args[at]),
+         );
+      }
+   }
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
    // The render's last argument is `&mut App`, which `img` takes on newer
@@ -515,6 +551,12 @@ pub fn set(panel: Panel) {
 fn redraw_now() {
    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
    static WORKER: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+   if IN_PRESS.get() {
+      PRESSED
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get_or_insert_with(Instant::now);
+   }
    if PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
       return;
    }
@@ -525,15 +567,25 @@ fn redraw_now() {
          .spawn(move || {
             while rx.recv().is_ok() {
                PENDING.store(false, std::sync::atomic::Ordering::Release);
-               modal::force_redraw();
+               redraw_panels();
             }
          });
       tx
    });
    if worker.send(()).is_err() {
       PENDING.store(false, std::sync::atomic::Ordering::Release);
-      modal::force_redraw();
+      redraw_panels();
    }
+}
+
+/// Notifies the view the panels draw in, then forces a frame. A forced frame alone re-renders
+/// no cached view nobody notified, so it reused the panels' last paint and a press's answer
+/// waited for an unrelated notify (drawn 0.2-2.4 s after the update, live 2.0.102154). Both
+/// are posted to GPUI's UI thread, which takes them in order: the frame finds the view dirty.
+fn redraw_panels() {
+   #[cfg(all(x86_desktop, windows))]
+   let _ = crate::redraw::invalidate(&[crate::redraw::Target::UserPanel]);
+   modal::force_redraw();
 }
 
 pub fn remove(ids: &[u64]) {
@@ -810,7 +862,8 @@ fn piece_line(
 }
 
 /// The title over the subtitle and the extra lines: Mana's text block for
-/// plain text, or lines of pieces.
+/// plain text with a subtitle (it always draws the subtitle's line), or lines
+/// of pieces.
 fn text_lines(panel: &Panel) -> Option<RawDiv> {
    let style = &panel.style;
    let styled = style.title_color.is_some()
@@ -820,6 +873,7 @@ fn text_lines(panel: &Panel) -> Option<RawDiv> {
       || style.subtitle_size.is_some();
    if panel.title_pieces.is_empty()
       && panel.subtitle_pieces.is_empty()
+      && !panel.subtitle.is_empty()
       && panel.lines.is_empty()
       && !styled
    {
@@ -849,9 +903,11 @@ fn text_lines(panel: &Panel) -> Option<RawDiv> {
       block,
       piece_line(title, title_size, title_line, text, weight)?,
    );
-   let subtitle =
-      if panel.subtitle_pieces.is_empty() { &plain(&panel.subtitle) } else { &panel.subtitle_pieces };
-   block = push_div(block, piece_line(subtitle, small, small_line, sub, None)?);
+   if has_subtitle(panel) {
+      let subtitle =
+         if panel.subtitle_pieces.is_empty() { &plain(&panel.subtitle) } else { &panel.subtitle_pieces };
+      block = push_div(block, piece_line(subtitle, small, small_line, sub, None)?);
+   }
    for line in &panel.lines {
       block = push_div(block, piece_line(line, small, small_line, sub, None)?);
    }
@@ -1096,7 +1152,19 @@ fn send(id: u64, what: Press) {
                   }
                } else if let Some(engine) = phoenix_runtime::engine() {
                   let reached = pressed.elapsed();
-                  js::ui::press_user_panel_button(&engine, id, what);
+                  {
+                     /// Clears `IN_PRESS` however the handler ends, a
+                     /// panic included.
+                     struct Pressing;
+                     impl Drop for Pressing {
+                        fn drop(&mut self) {
+                           IN_PRESS.set(false);
+                        }
+                     }
+                     IN_PRESS.set(true);
+                     let _pressing = Pressing;
+                     js::ui::press_user_panel_button(&engine, id, what);
+                  }
                   drop(engine);
                   if !matches!(what, Press::Seek(_)) {
                      note_press(reached, pressed.elapsed());
@@ -1131,11 +1199,18 @@ fn note_press(reached: Duration, done: Duration) {
          handler.as_millis()
       );
    }
-   *PRESSED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
 }
 
-/// When the last press's handler returned, so [`join`] can tell how long its frame took.
+/// When the last press's update asked for a redraw, so [`join`] can tell how long its frame
+/// took. Stamped in [`redraw_now`] while a handler runs, not after the handler returns: a frame
+/// drawn between the two found no stamp, and the next (second-by-second progress) frame then
+/// claimed it, which read as a 0.2-2 s delay the redraw never had.
 static PRESSED: Mutex<Option<Instant>> = Mutex::new(None);
+
+thread_local! {
+   /// Whether this thread is inside a press's handler.
+   static IN_PRESS: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Logs how long the frame after a press took to draw the panels (the redraw's share).
 fn note_drawn() {
@@ -1188,6 +1263,7 @@ mod tests {
       let panel = Panel {
          image: Some("https://i.scdn.co/x".to_owned()),
          title: "t".to_owned(),
+         subtitle: "s".to_owned(),
          buttons: vec![Button {
             id:     1,
             label:  String::new(),
@@ -1208,5 +1284,53 @@ mod tests {
       assert!((text_px(&panel) - 36.0).abs() < f32::EPSILON);
       let want = FRAME_PX + 56.0 + 3.0 + 24.0;
       assert!((height(&panel) - want).abs() < f32::EPSILON);
+   }
+
+   /// spotify-controls' minimized card, with `subtitle` under its title.
+   fn small_card(subtitle: &str) -> Panel {
+      Panel {
+         image: Some("https://i.scdn.co/x".to_owned()),
+         title: "t".to_owned(),
+         subtitle: subtitle.to_owned(),
+         progress: Some(Progress {
+            value: 0.5,
+            start: String::new(),
+            end:   String::new(),
+            seek:  None,
+         }),
+         buttons: vec![Button {
+            id:     1,
+            label:  String::new(),
+            icon:   None,
+            active: false,
+            badge:  None,
+         }],
+         style: Style {
+            image_size: Some(20.0),
+            title_size: Some(10.0),
+            subtitle_size: Some(9.0),
+            padding: Some(2.0),
+            gap: Some(2.0),
+            icon_size: Some(11.0),
+            ..Style::default()
+         },
+         ..Panel::default()
+      }
+   }
+
+   /// A panel without a subtitle neither counts nor draws its line; one with a subtitle keeps
+   /// it, so its height is as before.
+   #[test]
+   fn no_subtitle_no_line() {
+      let alone = small_card("");
+      let with = small_card("s");
+      // A 10 px title on a 16 px line, a 9 px subtitle on a 15 px one.
+      assert!((text_px(&alone) - 16.0).abs() < f32::EPSILON);
+      assert!((text_px(&with) - 31.0).abs() < f32::EPSILON);
+      // The 20 px cover outgrows the lone title. Gaps of 2, 11 px icons in 19 px cells, and
+      // padding 2 takes 6 px off each side of the frame's default 8.
+      let rest = 2.0 + PROGRESS_PX + 2.0 + 19.0 - 12.0;
+      assert!((height(&alone) - (FRAME_PX + 20.0 + rest)).abs() < f32::EPSILON);
+      assert!((height(&with) - (FRAME_PX + 31.0 + rest)).abs() < f32::EPSILON);
    }
 }

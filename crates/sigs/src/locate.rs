@@ -72,6 +72,8 @@ pub mod media_url;
 #[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
+pub mod mention_color;
+#[cfg(desktop_locators)]
 pub mod message;
 #[cfg(desktop_locators)]
 pub mod message_fade;
@@ -119,6 +121,8 @@ pub mod vec_push;
 pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
+#[cfg(desktop_locators)]
+pub mod voice_color;
 #[cfg(desktop_locators)]
 pub mod voice_join;
 #[cfg(desktop_locators)]
@@ -1729,8 +1733,12 @@ pub const LOCATORS: &[Locator] = &[
          let found = user_panel::user_panels(ix)?;
          hookable(ix, found.render).map(|render| {
             format!(
-               "render {render} ({} args, {:?}), wrap call {:#x} to {:#x}",
-               found.args, found.anchor, found.wrap, found.wrapper
+               "render {render} ({} args, window arg {}, {:?}), wrap call {:#x} to {:#x}",
+               found.args,
+               found.window_arg.map_or_else(|| "none".to_owned(), |at| at.to_string()),
+               found.anchor,
+               found.wrap,
+               found.wrapper
             )
          })
       },
@@ -1936,6 +1944,47 @@ pub const LOCATORS: &[Locator] = &[
             found.hide_options,
             found.copy,
             found.save
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "mention color",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Win64 only".to_owned());
+         }
+         let found = mention_color::mention_color(ix)?;
+         let builders = found
+            .builders
+            .iter()
+            .map(|&builder| hookable(ix, builder))
+            .collect::<Found<Vec<_>>>()?;
+         Ok(format!(
+            "builders [{}], span {:#x} bytes, color +{:#x}",
+            builders.join(", "),
+            found.span_size,
+            found.color
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice color",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Win64 only".to_owned());
+         }
+         let found = voice_color::voice_color(ix)?;
+         Ok(format!(
+            "render {}, flag arg {}, color arg {}, setter {:#x} (text color +{:#x})",
+            hookable(ix, found.render)?,
+            found.flag,
+            found.color,
+            found.setter,
+            found.text_color
          ))
       },
    },

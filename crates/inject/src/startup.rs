@@ -18,65 +18,19 @@ use std::{
    ptr,
 };
 
-/// How a command starts Discord.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-   /// Phoenix's executable in the build folder; its arguments are Discord's.
-   Client,
-   /// The channel's stub or `Update.exe --processStart`, whose arguments are
-   /// the updater's.
-   Stub,
-}
-
-/// The stub beside `Update.exe` in `root`, by the name Discord gave it.
-pub fn stub(root: &Path) -> Option<&'static str> {
-   crate::discord::CLIENTS
-      .iter()
-      .copied()
-      .find(|name| root.join(name).is_file())
-}
-
-fn same(left: &Path, right: &Path) -> bool {
-   left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
-}
-
-/// Whether `exe` with `args` starts the Discord in `app`.
-pub fn starts(app: &Path, exe: &Path, args: &str) -> Option<Start> {
-   if crate::discord::is_client(app, exe) {
-      return Some(Start::Client);
-   }
-   let root = crate::channel::root(app)?;
-   if !exe.parent().is_some_and(|dir| same(dir, root)) {
-      return None;
-   }
-   let name = exe.file_name()?;
-   if name.eq_ignore_ascii_case("Update.exe") {
-      // `Update.exe --uninstall` and friends stay Discord's.
-      return args
-         .to_ascii_lowercase()
-         .contains("--processstart")
-         .then_some(Start::Stub);
-   }
-   crate::discord::CLIENTS
-      .iter()
-      .any(|client| name.eq_ignore_ascii_case(client))
-      .then_some(Start::Stub)
-}
-
-/// Whether the updater's `args` ask Discord to start hidden.
-pub fn minimized(args: &str) -> bool {
-   let args = args.to_ascii_lowercase();
-   args.contains("--start-inactive") || args.contains("--start-minimized")
-}
-
-/// The launcher's arguments for a start that ran `args`.
-pub fn launcher_args(start: Start, args: &str) -> String {
-   match start {
-      Start::Client => args.to_owned(),
-      Start::Stub if minimized(args) => "-- --start-minimized".to_owned(),
-      Start::Stub => String::new(),
-   }
-}
+// How a command starts Discord is shared with the shortcuts, which the
+// runtime routes too.
+use phoenix_shortcuts::{
+   same_path as same,
+   start::{
+      launcher_args,
+      minimized,
+      owner_by_name,
+      owner_of_path,
+      starts,
+      stub,
+   },
+};
 
 /// A `Run` command split into its executable and the rest.
 fn split(command: &str) -> (&str, &str) {
@@ -119,20 +73,6 @@ pub fn discord_command(app: &Path, minimized: bool) -> Option<(String, String)> 
       command.push_str(" --process-start-args \"--start-inactive\"");
    }
    Some((name, command))
-}
-
-/// Where a shortcut to `launcher` goes back to: the channel's stub with its
-/// `--processStart`, else Phoenix's executable.
-pub fn discord_target(app: &Path) -> (PathBuf, String) {
-   if let Some(root) = crate::channel::root(app)
-      && let Some(stub) = stub(root)
-   {
-      return (root.join(stub), format!("--processStart {stub}"));
-   }
-   (
-      crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe")),
-      String::new(),
-   )
 }
 
 /// `HKEY_CURRENT_USER`, a sign-extended predefined handle.
@@ -412,41 +352,6 @@ fn give_back<'a>(
    (owner, command)
 }
 
-/// Lowercased letters and digits only, so `Discord PTB` is `DiscordPTB`.
-fn squash(name: &str) -> String {
-   name
-      .trim_end_matches(".lnk")
-      .trim_end_matches(".exe")
-      .chars()
-      .filter(|c| c.is_alphanumeric())
-      .flat_map(char::to_lowercase)
-      .collect()
-}
-
-/// The install whose channel folder is named `name` (`Discord`,
-/// `DiscordPTB`, a shortcut's or a `Run` value's name).
-pub fn owner_by_name<'a>(installs: &'a [PathBuf], name: &str) -> Option<&'a Path> {
-   let name = squash(name);
-   installs.iter().map(PathBuf::as_path).find(|app| {
-      crate::channel::root(app)
-         .and_then(Path::file_name)
-         .and_then(std::ffi::OsStr::to_str)
-         .is_some_and(|dir| squash(dir) == name)
-   })
-}
-
-/// The install whose channel folder holds `path`.
-pub fn owner_of_path<'a>(installs: &'a [PathBuf], path: &Path) -> Option<&'a Path> {
-   let path = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-   installs.iter().map(PathBuf::as_path).find(|app| {
-      let root = crate::discord::saved_path(app)
-         .to_string_lossy()
-         .to_ascii_lowercase();
-      path.strip_prefix(root.trim_end_matches('\\'))
-         .is_some_and(|rest| rest.starts_with('\\'))
-   })
-}
-
 /// What `values` of the `Run` key become when the entries routed through
 /// `launcher` go back to Discord: each to its command in `backup`, else a
 /// fresh one for the install it belongs to ([`run_owner`]); and the ones
@@ -588,6 +493,8 @@ pub fn restore_links(app: &Path, launcher: &Path) {
 #[cfg(test)]
 mod tests {
    use std::fs;
+
+   use phoenix_shortcuts::start::discord_target;
 
    use super::*;
 

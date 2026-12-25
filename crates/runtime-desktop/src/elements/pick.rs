@@ -41,7 +41,7 @@ use crate::elements::{
    OFF,
    Recorded,
    SEEN,
-   light,
+   light_instance,
    path::DEEPEST,
    recorded,
 };
@@ -52,14 +52,20 @@ type Rect = [f32; 4];
 /// A quad painted while a pick was armed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Hit {
-   rect:  Rect,
+   rect:     Rect,
    /// None for a quad with a fill, hit anywhere inside; for one with only a
    /// border, its inside, which the border goes around and is not hit. GPUI
    /// paints a box's border as its own quad after its children, so a border
    /// counted as filled would cover every child.
-   inner: Option<Rect>,
+   inner:    Option<Rect>,
    /// Its path's number in [`Painted::paths`].
-   path:  u32,
+   path:     u32,
+   /// Which instance of the path painted it, [`path::Stack::instance`]:
+   /// sibling rows (voice channels) share a path, and the pick lights only
+   /// the one clicked.
+   ///
+   /// [`path::Stack::instance`]: crate::elements::path::Stack::instance
+   instance: u64,
 }
 
 impl Hit {
@@ -69,8 +75,8 @@ impl Hit {
    }
 }
 
-/// A [`Hit`]'s identity: its path's number and its rects' bits.
-type HitKey = (u32, [u32; 4], Option<[u32; 4]>);
+/// A [`Hit`]'s identity: its path's number and instance, and its rects' bits.
+type HitKey = (u32, u64, [u32; 4], Option<[u32; 4]>);
 
 /// What was painted since the pick was armed: each ID path, root first, by
 /// number, and the quads, in the order each was first painted.
@@ -97,9 +103,10 @@ impl Painted {
       }
    }
 
-   /// Keeps a quad painted under `names`, unless it was painted already, or
-   /// [`MOST_HITS`] quads or [`MOST_BOUNDS`] paths are kept.
-   fn add(&mut self, names: &[Box<[u8]>], rect: Rect, inner: Option<Rect>) {
+   /// Keeps a quad painted under `names` by its instance `instance`, unless
+   /// it was painted already, or [`MOST_HITS`] quads or [`MOST_BOUNDS`] paths
+   /// are kept.
+   fn add(&mut self, names: &[Box<[u8]>], instance: u64, rect: Rect, inner: Option<Rect>) {
       if self.hits.len() >= MOST_HITS {
          return;
       }
@@ -113,8 +120,9 @@ impl Painted {
       } else {
          return;
       };
-      if self.seen.insert((path, rect.map(f32::to_bits), inner.map(|inner| inner.map(f32::to_bits)))) {
-         self.hits.push(Hit { rect, inner, path });
+      let key = (path, instance, rect.map(f32::to_bits), inner.map(|inner| inner.map(f32::to_bits)));
+      if self.seen.insert(key) {
+         self.hits.push(Hit { rect, inner, path, instance });
       }
    }
 
@@ -152,6 +160,12 @@ impl Painted {
             (count + 1, [had[0].min(rect[0]), had[1].min(rect[1]), had[2].max(rect[2]), had[3].max(rect[3])])
          },
       )
+   }
+
+   /// How many instances painted under path `path`: 1 when nothing on its
+   /// stack tells them apart, which then all light.
+   fn instances(&self, path: u32) -> usize {
+      self.hits.iter().filter(|hit| hit.path == path).map(|hit| hit.instance).collect::<BTreeSet<_>>().len()
    }
 }
 
@@ -367,9 +381,11 @@ fn picked(at: Option<[f32; 2]>) {
    }
    PICKED.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&path);
    // Lit before the count moves, so the debug shell's poll that sees the new
-   // pick (its last while picking) already has the row to select.
+   // pick (its last while picking) already has the row to select. Only the
+   // instance hit: its siblings share the path (live 102170 o4 lit every
+   // voice channel for one clicked).
    if path.is_some() {
-      light(path);
+      light_instance(path, topmost.map(|(hit, _)| hit.instance));
    } else {
       wake();
    }
@@ -447,7 +463,7 @@ pub(super) unsafe fn quad(window: usize, quad: usize) {
       // Neither filled nor bordered: paints nothing a click lands on.
       return;
    }
-   PAINTED.lock().unwrap_or_else(PoisonError::into_inner).add(&names, rect, inner);
+   PAINTED.lock().unwrap_or_else(PoisonError::into_inner).add(&names, stack.instance(), rect, inner);
 }
 
 /// The diagnostic line of a click: the quad it hit, filled or a border,
@@ -458,9 +474,10 @@ fn hit_line(painted: &Painted, hit: Option<&Hit>) -> String {
       return format!("pick: no quad of the {} kept holds the click", painted.hits.len());
    };
    let (count, union) = painted.union(hit.path);
+   let instances = painted.instances(hit.path);
    format!(
       "pick: hit quad [{:.1}, {:.1}, {:.1}, {:.1}] ({}) of {} kept; its path painted {count} quads, their union \
-       [{:.1}, {:.1}, {:.1}, {:.1}]",
+       [{:.1}, {:.1}, {:.1}, {:.1}], in {instances} instance(s); lit: instance {:#018x}{}",
       hit.rect[0],
       hit.rect[1],
       hit.rect[2],
@@ -471,6 +488,12 @@ fn hit_line(painted: &Painted, hit: Option<&Hit>) -> String {
       union[1],
       union[2],
       union[3],
+      hit.instance,
+      if instances > 1 || count <= 1 {
+         ""
+      } else {
+         " (no numbered ID tells them apart: every instance lights)"
+      },
    )
 }
 
@@ -486,14 +509,49 @@ mod tests {
       painted.topmost(at).map(|(_, path)| path.clone())
    }
 
+   /// A quad painted by a path's only instance.
+   fn add(painted: &mut Painted, names: &[Box<[u8]>], rect: Rect, inner: Option<Rect>) {
+      painted.add(names, 0, rect, inner);
+   }
+
+   #[test]
+   fn a_click_picks_the_instance_it_hit_of_siblings_sharing_a_path() {
+      // Live 102170 o4: voice channels share a path; one click lit them all.
+      let mut painted = Painted::new();
+      let row = names(&["guild", "channels", "voice-channel"]);
+      painted.add(&names(&["guild", "channels"]), 0, [72.0, 400.0, 330.0, 800.0], None);
+      for (instance, top) in [(11, 498.0), (12, 541.0), (13, 584.0)] {
+         painted.add(&row, instance, [72.0, top, 330.0, top + 43.0], None);
+      }
+      let (hit, path) = painted.topmost([100.0, 560.0]).expect("a hit");
+      assert_eq!((path, hit.instance, hit.rect), (&row, 12, [72.0, 541.0, 330.0, 584.0]));
+      assert_eq!(painted.instances(hit.path), 3);
+      let line = hit_line(&painted, Some(hit));
+      assert!(line.contains("[72.0, 541.0, 330.0, 584.0]") && line.contains("in 3 instance(s)"), "{line}");
+      // The same rect painted by two instances is kept for each.
+      painted.add(&row, 14, [72.0, 541.0, 330.0, 584.0], None);
+      assert_eq!(painted.topmost([100.0, 560.0]).map(|(hit, _)| hit.instance), Some(14));
+   }
+
+   #[test]
+   fn siblings_nothing_tells_apart_are_one_instance() {
+      let mut painted = Painted::new();
+      let row = names(&["guild", "voice-channel"]);
+      add(&mut painted, &row, [0.0, 0.0, 10.0, 10.0], None);
+      add(&mut painted, &row, [0.0, 10.0, 10.0, 20.0], None);
+      let (hit, _) = painted.topmost([5.0, 15.0]).expect("a hit");
+      assert_eq!(painted.instances(hit.path), 1);
+      assert!(hit_line(&painted, Some(hit)).contains("every instance lights"));
+   }
+
    #[test]
    fn the_topmost_quad_under_the_point_is_picked() {
       let mut painted = Painted::new();
-      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
-      painted.add(&names(&["app", "chat"]), [10.0, 10.0, 60.0, 60.0], None);
-      painted.add(&names(&["app", "chat", "row"]), [10.0, 10.0, 60.0, 20.0], None);
+      add(&mut painted,&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      add(&mut painted,&names(&["app", "chat"]), [10.0, 10.0, 60.0, 60.0], None);
+      add(&mut painted,&names(&["app", "chat", "row"]), [10.0, 10.0, 60.0, 20.0], None);
       // A popover over the chat, painted last, though bigger than the row.
-      painted.add(&names(&["layer", "popover"]), [50.0, 0.0, 90.0, 40.0], None);
+      add(&mut painted,&names(&["layer", "popover"]), [50.0, 0.0, 90.0, 40.0], None);
       assert_eq!(picked(&painted, [15.0, 15.0]), Some(names(&["app", "chat", "row"])));
       assert_eq!(picked(&painted, [15.0, 40.0]), Some(names(&["app", "chat"])));
       assert_eq!(picked(&painted, [55.0, 15.0]), Some(names(&["layer", "popover"])));
@@ -507,9 +565,9 @@ mod tests {
       // of two rows' small part covered the row between them.
       let mut painted = Painted::new();
       let part = names(&["chat", "row", "reveal"]);
-      painted.add(&names(&["chat", "row"]), [0.0, 0.0, 100.0, 90.0], None);
-      painted.add(&part, [0.0, 0.0, 10.0, 10.0], None);
-      painted.add(&part, [0.0, 80.0, 10.0, 90.0], None);
+      add(&mut painted,&names(&["chat", "row"]), [0.0, 0.0, 100.0, 90.0], None);
+      add(&mut painted,&part, [0.0, 0.0, 10.0, 10.0], None);
+      add(&mut painted,&part, [0.0, 80.0, 10.0, 90.0], None);
       assert_eq!(picked(&painted, [5.0, 45.0]), Some(names(&["chat", "row"])));
       assert_eq!(picked(&painted, [5.0, 85.0]), Some(part.clone()));
       let (count, union) = painted.union(painted.topmost([5.0, 85.0]).map(|(hit, _)| hit.path).unwrap_or(9));
@@ -519,10 +577,10 @@ mod tests {
    #[test]
    fn a_border_is_hit_on_the_border_only() {
       let mut painted = Painted::new();
-      painted.add(&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], None);
-      painted.add(&names(&["pane", "item"]), [10.0, 10.0, 90.0, 90.0], None);
+      add(&mut painted,&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], None);
+      add(&mut painted,&names(&["pane", "item"]), [10.0, 10.0, 90.0, 90.0], None);
       // The pane's border, painted after its children.
-      painted.add(&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], Some([1.0, 1.0, 99.0, 99.0]));
+      add(&mut painted,&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], Some([1.0, 1.0, 99.0, 99.0]));
       assert_eq!(picked(&painted, [50.0, 50.0]), Some(names(&["pane", "item"])));
       assert_eq!(picked(&painted, [0.5, 50.0]), Some(names(&["pane"])));
    }
@@ -532,9 +590,9 @@ mod tests {
       // A later frame that repaints only what changed paints the background
       // again but replays the cached content over it without a quad.
       let mut painted = Painted::new();
-      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
-      painted.add(&names(&["app", "row"]), [0.0, 0.0, 100.0, 10.0], None);
-      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      add(&mut painted,&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      add(&mut painted,&names(&["app", "row"]), [0.0, 0.0, 100.0, 10.0], None);
+      add(&mut painted,&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
       assert_eq!(painted.hits.len(), 2);
       assert_eq!(picked(&painted, [5.0, 5.0]), Some(names(&["app", "row"])));
    }
@@ -544,9 +602,9 @@ mod tests {
       // Live 102170: a frame after the chat's painted the theme's background
       // again, last, over all of it.
       let mut painted = Painted::new();
-      painted.add(&names(&["app", "chat", "row"]), [400.0, 800.0, 1900.0, 900.0], None);
-      painted.add(&names(&["app", "chat", "row", "name"]), [800.0, 840.0, 900.0, 860.0], None);
-      painted.add(&names(&["app", "SurfaceFill", "GradientBackground"]), [338.0, 29.0, 1920.0, 1032.0], None);
+      add(&mut painted,&names(&["app", "chat", "row"]), [400.0, 800.0, 1900.0, 900.0], None);
+      add(&mut painted,&names(&["app", "chat", "row", "name"]), [800.0, 840.0, 900.0, 860.0], None);
+      add(&mut painted,&names(&["app", "SurfaceFill", "GradientBackground"]), [338.0, 29.0, 1920.0, 1032.0], None);
       assert_eq!(picked(&painted, [882.0, 855.0]), Some(names(&["app", "chat", "row", "name"])));
       assert_eq!(picked(&painted, [500.0, 855.0]), Some(names(&["app", "chat", "row"])));
       assert_eq!(picked(&painted, [500.0, 100.0]), Some(names(&["app", "SurfaceFill", "GradientBackground"])));

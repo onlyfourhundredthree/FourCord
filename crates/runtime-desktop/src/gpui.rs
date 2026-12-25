@@ -1074,6 +1074,15 @@ impl Style {
       self.put(field, value);
    }
 
+   /// The 8-byte field [`Self::length`] writes, as it is, or none past the
+   /// refinement's end.
+   pub fn length_at(&self, field: usize) -> Option<u64> {
+      // SAFETY: as `put`: the read is inside the live `StyleRefinement` of
+      // `at.bytes` bytes.
+      (field + size_of::<u64>() <= self.at.bytes)
+         .then(|| unsafe { self.ptr.add(field).cast::<u64>().read_unaligned() })
+   }
+
    pub fn lengths(&self, fields: &[usize], value: u64) {
       for &field in fields {
          self.length(field, value);

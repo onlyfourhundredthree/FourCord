@@ -33,6 +33,7 @@ mod ctrl_enter;
 mod discord;
 mod discord_pins;
 #[cfg(any(windows, target_os = "linux"))] mod discord_prompt;
+#[cfg(windows)] mod discord_shortcuts;
 #[cfg(any(windows, target_os = "linux"))] mod discord_update;
 mod discord_version;
 #[cfg(any(windows, target_os = "linux"))]
@@ -77,6 +78,8 @@ pub mod mana_theme;
 mod managed;
 mod markup;
 mod members;
+#[cfg(all(windows, x86_desktop))]
+mod mention_color;
 mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
@@ -133,6 +136,8 @@ mod channel;
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;
+#[cfg(all(windows, x86_desktop))]
+mod voice_color;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
@@ -525,7 +530,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       ),
    );
    #[cfg(windows)]
-   feature("restart", || restart::install(&image));
+   // Discord's own restarts (Ctrl+R, its updates) come back through FourCord's
+   // launcher only with this in, so safe mode keeps it: without it a restart in
+   // safe mode starts Discord without FourCord.
+   health::always("restart", || restart::install(&image));
    #[cfg(windows)]
    feature("com beep", com_beep::install);
    feature("staff",|| staff::prepare(&ix));
@@ -584,6 +592,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("mention_color", || mention_color::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("voice_color", || voice_color::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
@@ -1522,6 +1534,9 @@ impl Platform for Desktop {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord startup stays with Discord: {err}"),
       }
+      // Discord's updater writes its shortcuts back to its own stub.
+      #[cfg(windows)]
+      discord_shortcuts::route_soon();
       step("reading the managed state");
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();

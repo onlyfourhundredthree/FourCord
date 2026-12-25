@@ -96,8 +96,8 @@
     "name": "Spotify Kontrolleri",
     "description": "Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.",
     "tags": ["Medya", "Araç"],
-    "version": "1.5.0",
-    "sha256": "015284f0c2e263773e3fc817244a4c76d476b502fb5cf7aa70d98106f1f1fda3"
+    "version": "1.5.2",
+    "sha256": "e4ffc33c0b5044bd388c2b67d5598fe339e9dba136cf1ab40f935a587a2051a0"
   },
   {
     "id": "permissions-viewer",
@@ -114,8 +114,8 @@
     "name_en": "Role Color Everywhere",
     "description_en": "Adds the top role color anywhere possible",
     "tags": ["Sosyal", "Görünüm"],
-    "version": "1.2.1",
-    "sha256": "220b22bb66ac94e25f52be8dc6e3e08921f65576b7224b42cd3d394632877fdc"
+    "version": "1.2.2",
+    "sha256": "63b6acc623617d54b6e16f82e4c0c61ad6c767083637dacb336c1e4a36a4fbf4"
   },
   {
     "id": "valid-reply",

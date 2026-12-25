@@ -855,16 +855,90 @@ fn append_text(
 /// ([`header::NodeColumn`]).
 pub type NodeStyleFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
+/// `style(&mut node) -> &mut StyleRefinement` ([`header::NodeColumn::style`]),
+/// which may put a copy of the node in the slot.
+pub type NodeStyleMutFn = unsafe extern "C" fn(*mut *mut c_void) -> *mut u8;
+
 /// Discord's setters putting a node's children in a column.
 #[derive(Clone, Copy)]
 pub struct Column {
    pub flex:     NodeStyleFn,
    pub flex_col: NodeStyleFn,
+   /// Absent where the setters' style accessor was not read: `above` lines
+   /// then keep no inset of the body's.
+   pub style:    Option<NodeStyleMutFn>,
 }
 
-/// `body` in a column under `lines`, each a text node in its color, or `None`
-/// with `body` untouched where the header node builders are not found or a
-/// builder hands back no node.
+/// The `StyleRefinement` of the node in `slot`, through `style`. The slot
+/// may hold a copy of the node after.
+///
+/// # Safety
+///
+/// `slot` holds a live node handle, on the render thread; `style` was located
+/// on this build.
+unsafe fn node_style(style: NodeStyleMutFn, slot: &mut *mut c_void) -> Option<crate::gpui::Style> {
+   let at = &crate::gpui::layout()?.style;
+   if slot.is_null() {
+      return None;
+   }
+   // SAFETY: called as Discord's own `flex` setter calls it, with the address
+   // of the slot holding the node handle; it returns the node's own boxed
+   // `StyleRefinement`, made unique to it, of `at.bytes` bytes.
+   let ptr = unsafe { style(slot) };
+   // SAFETY: as above, a live `StyleRefinement` while the node lives.
+   (!ptr.is_null() && !slot.is_null()).then(|| unsafe { crate::gpui::Style::at(ptr, at) })
+}
+
+/// The horizontal inset of a message body: its left and right padding and
+/// left margin, as their `StyleRefinement` fields hold them (lengths in rems
+/// follow the zoom). A headerless row's body is padded to the text column
+/// (live 102170 m1: its `above` lines sat under the avatar column).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Inset {
+   padding_left:  u64,
+   padding_right: u64,
+   margin_left:   u64,
+}
+
+impl Inset {
+   fn read(style: &crate::gpui::Style) -> Option<Self> {
+      let at = style.at;
+      Some(Self {
+         padding_left:  style.length_at(at.padding[3])?,
+         padding_right: style.length_at(at.padding[1])?,
+         margin_left:   style.length_at(at.margin[3])?,
+      })
+   }
+
+   fn write(self, style: &crate::gpui::Style) {
+      let at = style.at;
+      style.length(at.padding[3], self.padding_left);
+      style.length(at.padding[1], self.padding_right);
+      style.length(at.margin[3], self.margin_left);
+   }
+}
+
+/// `body`'s [`Inset`], once per run logged, or none where its style is not
+/// readable.
+///
+/// # Safety
+///
+/// As [`node_style`].
+unsafe fn body_inset(style: NodeStyleMutFn, body: &mut *mut c_void) -> Option<Inset> {
+   static LOGGED: AtomicBool = AtomicBool::new(false);
+   // SAFETY: forwarded from the caller.
+   let inset = unsafe { node_style(style, body) }.and_then(|style| Inset::read(&style));
+   if !LOGGED.swap(true, Ordering::Relaxed) {
+      log::info!("desktop headers: above lines take the body's inset {inset:x?}");
+   }
+   inset
+}
+
+/// `body` in a column under `lines`, each a text node in its color, or `Err`
+/// with the body handle to keep where the header node builders are not found
+/// or a builder hands back no node. That handle is `body` itself unless the
+/// inset read swapped it for a unique copy, so `body` must not be used after
+/// this call; only what it returns.
 ///
 /// # Safety
 ///
@@ -874,7 +948,7 @@ pub unsafe fn column_above(
    body: *mut c_void,
    lines: &[(SmolStr, Option<u32>)],
    column: Column,
-) -> Option<*mut c_void> {
+) -> Result<*mut c_void, *mut c_void> {
    // SAFETY: forwarded from the caller.
    unsafe { column_with(body, lines, column, false) }
 }
@@ -892,31 +966,42 @@ pub unsafe fn column_below(
    lines: &[(SmolStr, Option<u32>)],
    column: Column,
 ) -> Option<*mut c_void> {
-   // SAFETY: forwarded from the caller.
-   unsafe { column_with(header, lines, column, true) }
+   // SAFETY: forwarded from the caller. With `first` the inset is never
+   // read, so a failure hands back `header` itself, untouched.
+   unsafe { column_with(header, lines, column, true) }.ok()
 }
 
-/// `node` in a column with `lines`, first (`first`) or last.
+/// `node` in a column with `lines`, first (`first`) or last; `Err` hands
+/// back the handle the caller keeps instead (see [`column_above`]).
 ///
 /// # Safety
 ///
 /// As [`column_above`].
 unsafe fn column_with(
-   node_in: *mut c_void,
+   mut node_in: *mut c_void,
    lines: &[(SmolStr, Option<u32>)],
    column: Column,
    first: bool,
-) -> Option<*mut c_void> {
-   let symbols = SYMBOLS.get()?;
-   let fns = symbols.nodes.text.as_ref()?;
+) -> Result<*mut c_void, *mut c_void> {
+   let Some(symbols) = SYMBOLS.get() else {
+      return Err(node_in);
+   };
+   let Some(fns) = symbols.nodes.text.as_ref() else {
+      return Err(node_in);
+   };
    if node_in.is_null() || lines.is_empty() {
-      return None;
+      return Err(node_in);
    }
    // SAFETY: each builder takes a live handle and returns one, as Discord's
    // own body wrapper chains `node_new`, `flex` and `flex_col`; `push_text`
    // moves the 24 bytes of a `SmolStr` that owns nothing, and `child_node`
-   // moves `node_in` into the column, which then owns it.
+   // moves `node_in` into the column, which then owns it. `body_inset` gets
+   // the address of a slot holding `node_in`, the caller's live handle and
+   // still ours; `node_style` gets each line's fresh handle, ours until
+   // `child_node` takes it.
    unsafe {
+      // The column first: every failure before the inset read below hands
+      // back `node_in` as the caller passed it.
       let mut node = (fns.new)();
       if !node.is_null() {
          node = (column.flex)(node);
@@ -925,8 +1010,22 @@ unsafe fn column_with(
          node = (column.flex_col)(node);
       }
       if node.is_null() {
-         return None;
+         return Err(node_in);
       }
+      // Lines over a body sit at its text, inset as it is; under a header
+      // they keep the column's edge, which the header's own column already
+      // has. The style accessor may swap the slot for a unique copy of the
+      // node (dropping the caller's reference), so from here on `node_in`
+      // is the handle to hand back or move into the column. One that clears
+      // the slot took no copy, so the caller's handle stays.
+      let inset = column.style.filter(|_| !first).and_then(|style| {
+         let mut slot = node_in;
+         let inset = body_inset(style, &mut slot);
+         if !slot.is_null() {
+            node_in = slot;
+         }
+         inset.map(|inset| (style, inset))
+      });
       if first {
          // `node_in` is the column's now: past here the column goes back
          // with what it holds, as it does after the last `child_node` below.
@@ -937,6 +1036,12 @@ unsafe fn column_with(
             break;
          }
          let mut piece = (fns.new)();
+         if !piece.is_null()
+            && let Some((style, inset)) = inset
+            && let Some(style) = node_style(style, &mut piece)
+         {
+            inset.write(&style);
+         }
          if !piece.is_null()
             && let Some(argb) = color
          {
@@ -950,13 +1055,14 @@ unsafe fn column_with(
          }
       }
       if first {
-         return Some(node);
+         return Ok(node);
       }
       if node.is_null() {
-         return None;
+         // `node_in` is still ours, possibly the accessor's copy.
+         return Err(node_in);
       }
       // `node_in` is the column's now, so the column goes back as it is.
-      Some((symbols.nodes.child_node)(node, node_in))
+      Ok((symbols.nodes.child_node)(node, node_in))
    }
 }
 

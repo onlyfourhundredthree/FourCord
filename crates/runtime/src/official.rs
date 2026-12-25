@@ -252,10 +252,25 @@ fn choose(listed: &[Official], built_in: &[Official], blocked: impl Fn(&str) -> 
    all
 }
 
+#[cfg(test)]
+thread_local! {
+   /// How many times [`list`] ran on this thread, for tests that check a path
+   /// never reaches it.
+   static LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`list`] calls on this thread so far.
+#[cfg(test)]
+pub(crate) fn lists_on_this_thread() -> usize {
+   LISTS.with(std::cell::Cell::get)
+}
+
 /// FourCord's official plugins: the ones this loader was built with, as the
 /// site last listed them (fetched, else cached), plus ones only the site lists.
 #[must_use]
 pub fn list() -> Vec<Official> {
+   #[cfg(test)]
+   LISTS.with(|lists| lists.set(lists.get() + 1));
    choose(&listed(), &COMPILED, |id| community::find(id).is_some() || drafts::is_draft(id))
 }
 
@@ -293,6 +308,18 @@ fn localized(turkish: &str, english: Option<&str>) -> String {
 #[must_use]
 pub fn allowed(name: &str) -> bool {
    find(name).is_some()
+}
+
+/// Whether `id` is a non-retired official plugin this loader was built with.
+///
+/// No community plugin may take such a name. Unlike [`allowed`] it never asks
+/// the community list, which asks this while it fills its cache:
+/// through [`list`]'s `blocked` that was a cycle back into the community
+/// list's lock, which deadlocked the start once the cached site index named a
+/// plugin this loader has no copy of.
+#[must_use]
+pub fn built_in(id: &str) -> bool {
+   !RETIRED.contains(&id) && COMPILED.iter().any(|entry| entry.id == id)
 }
 
 /// What loading an installed official plugin's file should do.
@@ -618,6 +645,9 @@ mod tests {
       assert!(allowed("taskbar-click-fix"));
       assert!(!allowed("call-timer"));
       assert!(!allowed("no-telemetry"));
+      assert!(built_in("message-logger"));
+      assert!(!built_in("call-timer"), "retired");
+      assert!(!built_in("no-telemetry"));
    }
 
    /// Fails when a plugin changed without `scripts/official-index.ps1` running.

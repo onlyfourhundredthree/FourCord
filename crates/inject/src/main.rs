@@ -52,14 +52,14 @@ macro_rules! trf {
    };
 }
 
-#[cfg(windows)] mod channel;
+#[cfg(windows)] use phoenix_shortcuts::channel;
 #[cfg(windows)] mod discord;
 #[cfg(windows)] mod distro;
 #[cfg(windows)] mod http;
 #[cfg(windows)] mod install;
 #[cfg(any(windows, test))] mod loaders;
 #[cfg(any(windows, test))] mod mirror;
-#[cfg(windows)] mod shortcuts;
+#[cfg(windows)] use phoenix_shortcuts::links as shortcuts;
 #[cfg(windows)] mod startup;
 #[cfg(any(windows, test))] mod version_info;
 
@@ -115,6 +115,10 @@ mod windows {
    use misstep::{
       OptionExt,
       ResultExt,
+   };
+   use phoenix_shortcuts::install::{
+      DISCORD_FILE,
+      saved_app,
    };
 
    type Handle = *mut c_void;
@@ -449,21 +453,67 @@ mod windows {
       Ok(Some(pid))
    }
 
+   /// What [`wait_for_exit`] came to.
+   #[derive(Debug)]
+   enum Exit {
+      /// It exited, or no process has that id.
+      Gone,
+      /// It still ran when the wait ended.
+      Running,
+      /// It couldn't be opened to wait for, so it wasn't.
+      Unopened(io::Error),
+   }
+
    /// Waits up to `timeout` for process `pid` to exit. One already gone, or
    /// one this can't open, doesn't wait.
-   fn wait_for_exit(pid: u32, timeout: Duration) {
+   fn wait_for_exit(pid: u32, timeout: Duration) -> Exit {
       const SYNCHRONIZE: u32 = 0x0010_0000;
+      const WAIT_OBJECT_0: u32 = 0;
+      const ERROR_INVALID_PARAMETER: i32 = 87;
       // SAFETY: opens by pid, checked for null below.
       let process = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
       if process.is_null() {
-         return;
+         // `OpenProcess` names an id no process has an invalid parameter.
+         let err = io::Error::last_os_error();
+         return if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+            Exit::Gone
+         } else {
+            Exit::Unopened(err)
+         };
       }
       let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
       // SAFETY: opened with SYNCHRONIZE above, and closed once.
-      unsafe {
-         WaitForSingleObject(process, millis);
+      let waited = unsafe {
+         let waited = WaitForSingleObject(process, millis);
          CloseHandle(process);
+         waited
+      };
+      if waited == WAIT_OBJECT_0 { Exit::Gone } else { Exit::Running }
+   }
+
+   /// How long a launcher started with `--wait-pid` gives the Discord that
+   /// asked for the restart to exit before ending it.
+   const RESTART_WAIT: Duration = Duration::from_mins(1);
+
+   /// `open` without the Discord `pid` that asked this launcher to restart
+   /// it and still ran after [`RESTART_WAIT`], ended first: a hand-off to it
+   /// would leave no Discord once it exits. `open` holds only this install's
+   /// Discord.
+   fn end_waited(open: Vec<(Handle, u32)>, pid: u32) -> Vec<(Handle, u32)> {
+      let (waited, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|&(_, open)| open == pid);
+      for (process, _) in waited {
+         println!("ending Discord (pid {pid})");
+         // SAFETY: opened with TERMINATE by `running`.
+         if unsafe { TerminateProcess(process, 0) } == 0 {
+            println!("couldn't end Discord (pid {pid}): {}", io::Error::last_os_error());
+         }
+         // SAFETY: opened with SYNCHRONIZE by `running`, closed once.
+         unsafe {
+            WaitForSingleObject(process, 5000);
+            CloseHandle(process);
+         }
       }
+      rest
    }
 
    /// Set for the launcher a self-update starts, so it doesn't update again.
@@ -577,25 +627,9 @@ mod windows {
          .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
    }
 
-   /// Where the launcher saves the Discord install it starts.
-   const DISCORD_FILE: &str = "discord.txt";
-
    /// The official installer's Discord, when nothing else names one.
    fn default_app(local: &Path) -> PathBuf {
       local.join(r"DiscordPhoenix\app")
-   }
-
-   /// The saved Discord install, while it still holds Phoenix.
-   fn saved_app(home: &Path) -> Option<PathBuf> {
-      let saved = PathBuf::from(fs::read_to_string(home.join(DISCORD_FILE)).ok()?.trim());
-      if let Some(app) = crate::discord::app_in(&saved) {
-         return Some(app);
-      }
-      // A saved channel install whose builds can't be listed (Windows lets
-      // known files open without list access) stays picked, rather than
-      // discovering and launching a different install. Any other saved path
-      // without Phoenix falls through to discovery.
-      saved.join("Update.exe").is_file().then_some(saved)
    }
 
    fn save_app(home: &Path, app: &Path) {
@@ -1023,6 +1057,12 @@ mod windows {
       }
       save_app(home, app);
       install(local, home, app, true, wanted, repair)?;
+      if repair {
+         // The bad sessions that sent the user here would keep plugins off
+         // on the repaired 4Cord's first start. A failed repair keeps them,
+         // and with them safe mode and Phoenix's own fallback.
+         reset_unclean_starts(local, app);
+      }
       Ok(if english() {
          format!(
             "4Cord was installed for {} in {}. Discord now starts with 4Cord from its shortcut \
@@ -1773,8 +1813,18 @@ mod windows {
          return open_manager(&local, &home, channel_var.as_deref().map(named_channel).transpose()?);
       }
       let mut args = env::args_os().skip(1).peekable();
+      // The Discord that asked for this restart, while it outlived the wait.
+      let mut stuck = None;
       if let Some(pid) = wait_pid(&mut args)? {
-         wait_for_exit(pid, Duration::from_secs(15));
+         println!("waiting up to {} s for Discord (pid {pid}) to exit", RESTART_WAIT.as_secs());
+         match wait_for_exit(pid, RESTART_WAIT) {
+            Exit::Gone => println!("Discord (pid {pid}) exited"),
+            Exit::Running => {
+               println!("Discord (pid {pid}) still runs after {} s", RESTART_WAIT.as_secs());
+               stuck = Some(pid);
+            },
+            Exit::Unopened(err) => println!("couldn't open Discord (pid {pid}) to wait for it: {err}"),
+         }
       }
       let asked = asked_channel(&mut args, channel_var.as_deref())?;
       let asked_app = discord_arg(&mut args)?;
@@ -1850,7 +1900,10 @@ mod windows {
 
       // A second Discord hands off to the running one and exits, so FourCord
       // would never run in the Discord the user sees.
-      let open = running(&exe);
+      let mut open = running(&exe);
+      if let Some(pid) = stuck {
+         open = end_waited(open, pid);
+      }
       if !open.is_empty() {
          let dll_name = dll.file_name().unwrap_or_default();
          let with_fourcord = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
@@ -1921,8 +1974,10 @@ mod windows {
    /// fallback to the Electron client.
    ///
    /// Once 4Cord's own starts have failed [`FALLBACK_STREAK`] times in a row
-   /// (`unclean-starts` in its home, which the runtime counts), Phoenix's
+   /// ([`STREAK_FILE`] in its home, which the runtime counts), Phoenix's
    /// fallback is left alone: it is how a broken build gets the user back in.
+   /// Safe mode, which the runtime turns on after fewer, gets its starts
+   /// first.
    fn clear_boot_fallback(local: &Path, app: &Path) {
       let data = crate::discord::data_dir(local, app);
       if unclean_starts(&data.join("fourcord")) >= FALLBACK_STREAK {
@@ -1941,16 +1996,33 @@ mod windows {
    }
 
    /// Unfinished 4Cord starts in a row after which Phoenix's own boot
-   /// fallback is kept.
-   const FALLBACK_STREAK: u32 = 2;
+   /// fallback is kept: two more than the runtime's safe mode needs
+   /// (`safe_mode::LIMIT`), so safe mode starts twice before Discord falls
+   /// back to its Electron client.
+   const FALLBACK_STREAK: u32 = 4;
+
+   /// In 4Cord's home: the unfinished-start streak the runtime keeps
+   /// (`runtime-desktop`'s `safe_mode`).
+   const STREAK_FILE: &str = "unclean-starts";
 
    /// The unfinished-start streak the runtime keeps in 4Cord's `home`;
    /// none recorded is 0.
    fn unclean_starts(home: &Path) -> u32 {
-      fs::read_to_string(home.join("unclean-starts"))
+      fs::read_to_string(home.join(STREAK_FILE))
          .ok()
          .and_then(|text| text.trim().parse().ok())
          .unwrap_or(0)
+   }
+
+   /// Forgets the unfinished-start streak in the 4Cord home of `app`, so its
+   /// next start loads plugins again. A home without one is left as it is.
+   fn reset_unclean_starts(local: &Path, app: &Path) {
+      let file = crate::discord::data_dir(local, app).join("fourcord").join(STREAK_FILE);
+      if file.is_file()
+         && let Err(err) = fs::write(&file, "0")
+      {
+         println!("couldn't reset {}: {err}", file.display());
+      }
    }
 
    /// `launcher_settings.toml`'s `text` with its top-level `distribution` set
@@ -2926,11 +2998,30 @@ mod windows {
          let _ = std::fs::remove_dir_all(&home);
          assert_eq!(super::unclean_starts(&home), 0);
          std::fs::create_dir_all(&home).unwrap();
-         std::fs::write(home.join("unclean-starts"), "2\n").unwrap();
+         // Safe mode's starts (a streak of 2 and 3) still clear Phoenix's fallback.
+         std::fs::write(home.join("unclean-starts"), "3\n").unwrap();
+         assert!(super::unclean_starts(&home) < super::FALLBACK_STREAK);
+         std::fs::write(home.join("unclean-starts"), "4\n").unwrap();
          assert!(super::unclean_starts(&home) >= super::FALLBACK_STREAK);
          std::fs::write(home.join("unclean-starts"), "junk").unwrap();
          assert_eq!(super::unclean_starts(&home), 0);
          std::fs::remove_dir_all(home).unwrap();
+      }
+
+      #[test]
+      fn a_repair_forgets_the_unclean_start_streak() {
+         let local = std::env::temp_dir().join(format!("fourcord-repair-{}", std::process::id()));
+         let _ = std::fs::remove_dir_all(&local);
+         // Not a channel install, so its home is the official installer's.
+         let app = local.join("app");
+         let home = local.join("DiscordPhoenix").join("fourcord");
+         super::reset_unclean_starts(&local, &app);
+         assert!(!home.join("unclean-starts").exists());
+         std::fs::create_dir_all(&home).unwrap();
+         std::fs::write(home.join("unclean-starts"), "3").unwrap();
+         super::reset_unclean_starts(&local, &app);
+         assert_eq!(super::unclean_starts(&home), 0);
+         std::fs::remove_dir_all(local).unwrap();
       }
 
       #[test]
@@ -3208,15 +3299,43 @@ mod windows {
 
       #[test]
       fn waits_for_a_process_to_exit() {
+         use super::Exit;
+
+         let wait = super::wait_for_exit;
          let started = std::time::Instant::now();
-         super::wait_for_exit(u32::MAX, std::time::Duration::from_secs(15));
+         // No process has this id.
+         assert!(matches!(wait(u32::MAX, std::time::Duration::from_secs(15)), Exit::Gone));
          assert!(started.elapsed() < std::time::Duration::from_secs(1));
          let mut child = std::process::Command::new("cmd")
             .args(["/c", "ping -n 2 127.0.0.1 >nul"])
             .spawn()
             .unwrap();
-         super::wait_for_exit(child.id(), std::time::Duration::from_secs(15));
+         assert!(matches!(wait(child.id(), std::time::Duration::from_secs(15)), Exit::Gone));
          assert!(child.try_wait().unwrap().is_some());
+         // One still running past the wait says so.
+         let mut slow = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 4 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+         assert!(matches!(wait(slow.id(), std::time::Duration::from_millis(100)), Exit::Running));
+         slow.wait().unwrap();
+      }
+
+      #[test]
+      fn ends_only_the_discord_that_asked_for_the_restart() {
+         let mut waited = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+         let pid = waited.id();
+         // SAFETY: opens by pid with `running`'s access; checked below.
+         let process = unsafe { super::OpenProcess(super::PROCESS_ACCESS, 0, pid) };
+         assert!(!process.is_null());
+         let other = std::ptr::null_mut();
+         let rest = super::end_waited(vec![(process, pid), (other, pid.wrapping_add(4))], pid);
+         assert_eq!(rest.iter().map(|&(_, pid)| pid).collect::<Vec<_>>(), [pid.wrapping_add(4)]);
+         assert!(waited.try_wait().unwrap().is_some());
       }
 
       #[test]

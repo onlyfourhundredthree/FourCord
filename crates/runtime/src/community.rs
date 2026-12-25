@@ -150,7 +150,10 @@ impl Entry {
             .id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-         && !crate::official::allowed(&self.id);
+         // Built-in official names only: a site-only official name is the
+         // community's when it lists one (`official::list` skips it then), and
+         // asking `official::allowed` here re-entered this list's lock.
+         && !crate::official::built_in(&self.id);
       let sha_ok = self.sha256.len() == 64
          && self
             .sha256
@@ -216,17 +219,20 @@ fn parse(body: &[u8]) -> Result<Vec<Entry>, String> {
 }
 
 /// The approved list, read from the cache in `home` the first time.
+///
+/// The cache is read and checked without the lock held: checking an entry
+/// asks the official list, which must never wait on this one.
 fn approved_in(home: &Path) -> Vec<Entry> {
-   let mut approved = lock(&APPROVED);
-   if approved.is_none() {
-      *approved = Some(
-         std::fs::read(cache_path(home))
-            .ok()
-            .and_then(|body| parse(&body).ok())
-            .unwrap_or_default(),
-      );
+   let cached = lock(&APPROVED).clone();
+   if let Some(approved) = cached {
+      return approved;
    }
-   approved.clone().unwrap_or_default()
+   let read = std::fs::read(cache_path(home))
+      .ok()
+      .and_then(|body| parse(&body).ok())
+      .unwrap_or_default();
+   // A fetch that finished meanwhile is newer than the cache.
+   lock(&APPROVED).get_or_insert(read).clone()
 }
 
 /// The approved plugins, as last fetched or cached.
@@ -481,5 +487,25 @@ mod tests {
       assert_eq!(entries.len(), 1);
       assert_eq!(entries[0].id, "good");
       assert!(parse(br#"{"schema": 2, "plugins": []}"#).is_err());
+   }
+
+   /// Canary 102213 (2026-12-25) hung at "reading and verifying the plugin
+   /// files": its cached site index listed `fix-images-quality`, which the
+   /// loader no longer ships, so checking each cached community entry with
+   /// `official::allowed` ran `official::list`, whose `blocked` asked
+   /// `community::find`, which waited on the lock the cache was being filled
+   /// under. Checking an entry must never reach the official list.
+   #[test]
+   fn checking_entries_never_asks_the_official_list() {
+      let index = serde_json::json!({
+         "schema": 1,
+         "plugins": [entry("keep-current-channel", &["gateway-send"]), entry("my-plugin", &[])],
+      });
+      let before = crate::official::lists_on_this_thread();
+      let entries = parse(index.to_string().as_bytes()).unwrap();
+      assert_eq!(crate::official::lists_on_this_thread(), before, "a check ran official::list");
+      let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+      assert_eq!(ids, ["my-plugin"], "a built-in official name stays official");
+      assert!(!entry("message-logger", &[]).valid());
    }
 }

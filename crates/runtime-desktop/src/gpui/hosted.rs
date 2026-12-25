@@ -142,8 +142,13 @@ static BADGE: OnceLock<BadgeSymbols> = OnceLock::new();
 
 /// `Slider::new(sret, id ptr, id len, &Entity<SliderState>)`.
 type SliderNewFn = unsafe extern "C" fn(*mut Raw, *const u8, usize, *const c_void) -> *mut Raw;
-/// `cx.new(sret, &mut App, &f32)`, a new `Entity<SliderState>`.
-type SliderStateNewFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const f32) -> *mut c_void;
+/// `cx.new(sret, &mut App, &f32, &f32)`, a new `Entity<SliderState>`. The
+/// closure the locator finds may capture two `&f32`s, which Rust's ABI passes
+/// split into two registers: on 102170 x86 it reads both, as
+/// `SliderState::new(0.0, *third, *fourth)`. A build whose closure captures
+/// one ignores the fourth argument.
+type SliderStateNewFn =
+   unsafe extern "C" fn(*mut c_void, *mut c_void, *const f32, *const f32) -> *mut c_void;
 
 struct SliderSymbols {
    new:       SliderNewFn,
@@ -220,9 +225,21 @@ pub unsafe fn new_slider_state(out: *mut c_void, app: *mut c_void, value: f32) -
    let Some(found) = SLIDER.get() else {
       return false;
    };
-   // SAFETY: as this function's; the closure reads only `value`.
-   unsafe { (found.state_new)(out, app, &raw const value) };
+   let start = start_value(value);
+   // SAFETY: as this function's; the closure reads at most the two `f32`s
+   // behind its third and fourth arguments, both pointing at `start`, which
+   // outlives the call. Passing the fourth matters: left out, the register
+   // holds whatever the caller had there and the closure dereferences it.
+   unsafe { (found.state_new)(out, app, &raw const start, &raw const start) };
    true
+}
+
+/// What a new `SliderState` starts at: `SliderState::new(0.0, max, value)`
+/// clamps `value` into `0..=max`, which panics unless `0 <= max`, and which
+/// of the two captured `f32`s is the maximum is not known, so both get one
+/// positive finite number. The real range and value are written over after.
+pub fn start_value(value: f32) -> f32 {
+   if value.is_finite() && value > 0.0 { value } else { 1.0 }
 }
 
 /// Discord's `Slider` drawing `state`, with a tick under the track at each

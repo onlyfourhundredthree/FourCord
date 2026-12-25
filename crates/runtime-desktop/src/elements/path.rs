@@ -120,6 +120,43 @@ impl<'a> Stack<'a> {
    pub fn names(&self, from: usize) -> impl Iterator<Item = &'a [u8]> + '_ {
       (from..self.len()).filter_map(|index| self.name(index))
    }
+
+   /// Which instance of its path the stack is: a hash of the number each
+   /// named `NamedInteger(name, u64)` entry carries, with its place, or 0
+   /// when none does. Sibling rows sharing one path (voice channels, live
+   /// 102170 o4) differ only there, as [`Self::names`] leaves the numbers
+   /// out. Unnamed entries are left out too: a view's or a counter's number
+   /// changes from one layout to the next.
+   ///
+   /// The number's place is not located: it is taken as the one 8-byte word
+   /// of the entry past the tag's word that the name does not cover, and no
+   /// number is read when the entry has more than one such word.
+   pub fn instance(&self) -> u64 {
+      let (tag, at) = self.names.variants[1];
+      let name = at..at + size_of::<SharedString>();
+      let mut words = (8..self.entry.saturating_sub(7))
+         .step_by(8)
+         .filter(|word| !name.contains(word) && !name.contains(&(word + 7)));
+      let (Some(number), None) = (words.next(), words.next()) else {
+         return 0;
+      };
+      let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+      let mut any = false;
+      for index in 0..self.len() {
+         let Some(entry) = self.entry(index).filter(|entry| entry[0] == tag) else {
+            continue;
+         };
+         let Some(bytes) = entry.get(number..number + 8).filter(|_| self.name(index).is_some()) else {
+            continue;
+         };
+         any = true;
+         for &byte in u32::try_from(index).unwrap_or(u32::MAX).to_le_bytes().iter().chain(bytes) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+         }
+      }
+      if any { hash.max(1) } else { 0 }
+   }
 }
 
 /// One container whose layout is under way on this thread.
@@ -259,5 +296,38 @@ pub mod tests {
       ]);
       assert_eq!(levels[1].place, Some((2, 3)));
       assert_eq!(stack.name(3), None, "an ID without a name");
+   }
+
+   /// `bytes` with entry `index` made a `NamedInteger(name, number)` as
+   /// [`NAMES`] lays it out: tag 5, the number at 8, the name at 16.
+   pub fn named_integer(mut bytes: Vec<u8>, index: usize, name: &'static str, number: u64) -> Vec<u8> {
+      let entry = &mut bytes[index * ENTRY..(index + 1) * ENTRY];
+      entry.fill(0);
+      entry[0] = 5;
+      entry[8..16].copy_from_slice(&number.to_ne_bytes());
+      let string = SharedString::from_static(name);
+      entry[16] = string.tag;
+      entry[24..32].copy_from_slice(&(string.ptr as usize).to_ne_bytes());
+      entry[32..40].copy_from_slice(&string.len.to_ne_bytes());
+      bytes
+   }
+
+   #[test]
+   fn rows_sharing_a_path_are_told_apart_by_their_numbers() {
+      let row = |number, view: u8| {
+         let mut bytes = stack(&[Some("app"), None, Some("voice-channel"), Some("name")]);
+         // An unnamed entry's number changes between layouts: left out.
+         bytes[ENTRY + 8] = view;
+         named_integer(bytes, 2, "voice-channel", number)
+      };
+      let (one, two) = (row(11, 1), row(12, 1));
+      let (one, again, two) = (Stack::new(&one), row(11, 9), Stack::new(&two));
+      assert_eq!(one.names(0).collect::<Vec<_>>(), two.names(0).collect::<Vec<_>>(), "one path");
+      assert_ne!(one.instance(), two.instance());
+      assert_eq!(one.instance(), Stack::new(&again).instance());
+      assert_ne!(one.instance(), 0);
+      // No numbered entry: every instance is the same one.
+      let plain = stack(&[Some("app"), Some("row")]);
+      assert_eq!(Stack::new(&plain).instance(), 0);
    }
 }

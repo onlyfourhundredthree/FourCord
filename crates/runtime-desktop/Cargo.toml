@@ -11,6 +11,7 @@ crc32fast           = { workspace = true }
 log                 = { workspace = true }
 phoenix-hook        = { workspace = true }
 phoenix-runtime     = { features = [ "sqlite" ], workspace = true }
+phoenix-shortcuts   = { workspace = true }
 phoenix-sigs        = { workspace = true }
 phoenix-themes      = { workspace = true }
 phoenix-ui-desktop  = { workspace = true }

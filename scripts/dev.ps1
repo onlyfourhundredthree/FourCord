@@ -83,7 +83,7 @@ if ($Test) {
    Push-Location $RepoRoot
    try {
       $env:CARGO_TARGET_DIR = $TargetDir
-      cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop
+      cargo test -p phoenix-hook -p phoenix-sigs -p phoenix-themes -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop -p phoenix-shortcuts -p phoenix-inject
       exit $LASTEXITCODE
    } finally {
       Pop-Location

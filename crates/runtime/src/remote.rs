@@ -343,16 +343,21 @@ pub fn require_token(token_file: &Path) {
 
 /// Writes the token where `dev.ps1` reads it, once this process owns the
 /// shell's port: a second launch that only hands off to the running client
-/// would otherwise replace the token the running shell checks.
+/// would otherwise replace the token the running shell checks. A client on
+/// another port (another channel's Discord running beside it) writes its
+/// token beside that file, named for its port.
 fn write_token_file() {
    use std::io::Write as _;
-   let (Some(token), Some(token_file)) = (TOKEN.get(), TOKEN_FILE.get()) else {
+   let (Some(token), Some(token_file), Some(addr)) = (TOKEN.get(), TOKEN_FILE.get(), bound())
+   else {
       return;
    };
-   let owns_port = bound().is_some_and(|addr| addr.port() == SHELL_PORT);
-   if !owns_port {
-      return;
-   }
+   let token_file = if addr.port() == SHELL_PORT {
+      token_file.clone()
+   } else {
+      token_file_for_port(token_file, addr.port())
+   };
+   let token_file = &token_file;
    let mut options = std::fs::OpenOptions::new();
    options.write(true).create(true).truncate(true);
    // Other users on the machine must not read it out of a shared home; the
@@ -368,6 +373,13 @@ fn write_token_file() {
    {
       log::warn!("remote shell: writing {}: {err}", token_file.display());
    }
+}
+
+/// `debug-shell-token` beside itself as `debug-shell-token-<port>`.
+fn token_file_for_port(token_file: &Path, port: u16) -> std::path::PathBuf {
+   let mut name = token_file.file_name().unwrap_or_default().to_os_string();
+   name.push(format!("-{port}"));
+   token_file.with_file_name(name)
 }
 
 /// The dashboard's URL, with the token when one is required.
@@ -1337,6 +1349,15 @@ mod tests {
       });
       assert_eq!(About::of("[1]"), About::default());
       assert_eq!(About::of("not json"), About::default());
+   }
+
+   #[test]
+   fn a_client_on_another_port_names_its_token_file_for_it() {
+      let file = std::path::Path::new("home").join("debug-shell-token");
+      assert_eq!(
+         token_file_for_port(&file, 4243),
+         std::path::Path::new("home").join("debug-shell-token-4243")
+      );
    }
 
    #[test]

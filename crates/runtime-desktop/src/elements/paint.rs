@@ -39,7 +39,13 @@ use crate::{
       Hook,
       InEffect,
       guard,
-      layout::at_zoom,
+      layout::{
+         Cleared,
+         WALLPAPER_LOG,
+         at_zoom,
+         describe,
+         names_hash,
+      },
       path::{
          DEEPEST,
          Stack,
@@ -98,10 +104,128 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       // `paints` read, before any rule swaps it for a copy.
       guard("reading painted bounds", || unsafe { super::pick::quad(window, quad) });
    }
+   if KIND == QUAD
+      && crate::wallpaper::under_window()
+      && let Some(found) = FOUND.get()
+   {
+      // SAFETY: `paint_quad`'s own arguments, decoded by `paints`, before any
+      // rule swaps its quad for a copy.
+      guard("leaving out Discord's gradient", || unsafe { ungradient(found, &mut call.x) });
+   }
    // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
    guard("painting", || unsafe { repaint(KIND, &mut call.x) });
    // SAFETY: the caller's call, its subject at most swapped for a copy.
    unsafe { HOOKS[KIND].pass(&call) }
+}
+
+/// The name innermost on the ID stack while Discord's Nitro gradient theme
+/// paints its gradient: its `mana_gpui::gradient_theme::GradientBackground`
+/// view's, which a live 102170 pick read (`pick.rs`).
+const GRADIENT: &[u8] = b"GradientBackground";
+
+/// Whether `name` is [`GRADIENT`]'s view: live 102154 names it with its
+/// module path, `mana_gpui::gradient_theme::GradientBackground`.
+fn is_gradient(name: Option<&[u8]>) -> bool {
+   name.is_some_and(|name| {
+      name == GRADIENT
+         || name
+            .strip_suffix(GRADIENT)
+            .is_some_and(|path| path.ends_with(b"::"))
+   })
+}
+
+/// How many paths of gradients painted under another name are logged per
+/// picture shown.
+const LEFT_LOGGED: usize = 8;
+
+/// Points `paint_quad`'s quad at a transparent copy when Discord's gradient
+/// theme paints it, [`GRADIENT`] innermost on the ID stack, while the theme
+/// showing draws its own background under the window. Its view fills each
+/// surface it backs with the first stop's color, then one linear gradient per
+/// pair of stops (102154 `0x14b37e440`), opaque over the picture the layout
+/// hook put first in the window root. Discord's theme keeps the gradient, as
+/// its Appearance page reads it, so it is left out only as it is painted.
+///
+/// # Safety
+/// `x` are the arguments of Discord's call to `paint_quad`, decoded by
+/// `found.paints`.
+unsafe fn ungradient(found: &'static Found, x: &mut [usize]) {
+   let subject = found.paints.subject[QUAD];
+   let (window, at) = (x[0], x[subject]);
+   if at == 0 {
+      return;
+   }
+   // SAFETY: the window being painted.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   let shape = &found.paints.shape;
+   if !is_gradient(innermost(&stack)) {
+      // SAFETY: the background's tag word, at `shape.background` within the
+      // quad's `shape.bytes`, which the locator checked (`QuadShape::fits`).
+      let tag = unsafe { (at as *const u8).add(shape.background).cast::<u32>().read_unaligned() };
+      // A gradient or pattern: one Discord paints some other way is logged.
+      if tag != 0 {
+         note_gradient(&stack, tag, false);
+      }
+      return;
+   }
+   // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
+   let mut quad = unsafe { Quad::read(at as *const u8, shape) };
+   if !quad.filled() {
+      return;
+   }
+   note_gradient(&stack, quad.tag(), true);
+   quad.unfill();
+   x[subject] = QUAD_COPY.with(|cell| {
+      cell.set(quad.bytes);
+      cell.as_ptr() as usize
+   });
+}
+
+/// The innermost name on `stack`, past the unnamed IDs (views, counters)
+/// pushed after it.
+fn innermost<'a>(stack: &Stack<'a>) -> Option<&'a [u8]> {
+   (0..stack.len()).rev().find_map(|index| stack.name(index))
+}
+
+/// Logs a quad of Discord's gradient theme [`ungradient`] cleared, or a
+/// gradient it left as it was painted under another name, each path once per
+/// picture shown, so a live test sees which painted over the picture.
+fn note_gradient(stack: &Stack<'_>, tag: u32, cleared: bool) {
+   thread_local! {
+      /// The paths logged cleared and left.
+      static NOTED: RefCell<[Cleared; 2]> = const { RefCell::new([Cleared::new(), Cleared::new()]) };
+   }
+   let shown = crate::wallpaper::shown();
+   let key = names_hash(stack, false);
+   let fresh = NOTED
+      .try_with(|noted| {
+         noted.try_borrow_mut().is_ok_and(|mut noted| {
+            if cleared {
+               noted[0].first(shown, key)
+            } else {
+               noted[1].first_of(shown, key, LEFT_LOGGED)
+            }
+         })
+      })
+      .unwrap_or(false);
+   if !fresh {
+      return;
+   }
+   if cleared {
+      log::info!(
+         target: WALLPAPER_LOG,
+         "wallpaper: cleared a gradient over the picture (tag {tag}, path {})",
+         describe(stack)
+      );
+   } else {
+      log::info!(
+         target: WALLPAPER_LOG,
+         "wallpaper: left a gradient painted outside GradientBackground (tag {tag}, path {})",
+         describe(stack)
+      );
+   }
 }
 
 /// Points the call's argument at a changed copy when rules match.
@@ -285,6 +409,18 @@ impl Quad {
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
    }
 
+   /// The background's tag: `0` solid, past it a gradient or a pattern.
+   fn tag(&self) -> u32 {
+      let background = self.shape.background;
+      u32::from_ne_bytes(self.bytes[background..background + 4].try_into().unwrap_or_default())
+   }
+
+   /// Leaves the background out, a transparent solid, the border as it was.
+   fn unfill(&mut self) {
+      let background = self.shape.background;
+      self.bytes[background..background + layout::BACKGROUND].fill(0);
+   }
+
    fn bordered(&self) -> bool {
       self.get(self.shape.border_widths).iter().any(|&width| width > 0.0)
    }
@@ -406,5 +542,41 @@ mod tests {
       assert_eq!(border.get(shape.border_color), color_to_hsla(Color::rgb(255, 0, 0), None));
       assert_eq!(background.get(shape.corner_radii), [0.0; 4]);
       assert_eq!(border.get(shape.corner_radii), [0.0; 4]);
+   }
+
+   /// Discord's gradient view is the innermost name while it paints, under
+   /// the surface it backs; what a named element inside it paints is not.
+   #[test]
+   fn the_gradient_is_known_by_the_innermost_name() {
+      let painting = stack(&[Some("app"), None, Some("SurfaceFill"), None, Some("GradientBackground"), None]);
+      assert_eq!(innermost(&Stack::new(&painting)), Some(GRADIENT));
+      let inside = stack(&[Some("SurfaceFill"), Some("GradientBackground"), Some("chat"), None]);
+      assert_eq!(innermost(&Stack::new(&inside)), Some(&b"chat"[..]));
+      assert_eq!(innermost(&Stack::new(&stack(&[None, None]))), None);
+      assert!(is_gradient(Some(GRADIENT)));
+      assert!(is_gradient(Some(b"mana_gpui::gradient_theme::GradientBackground")));
+      assert!(!is_gradient(Some(b"MyGradientBackground")));
+      assert!(!is_gradient(Some(b"chat")));
+      assert!(!is_gradient(None));
+   }
+
+   /// A gradient's quad comes out transparent, its bounds, corners and border
+   /// as they were.
+   #[test]
+   fn a_cleared_gradient_paints_nothing() {
+      let mut gradient = quad([0.6, 0.5, 0.4, 1.0], [0.0; 4]);
+      // `Background::LinearGradient`'s tag.
+      gradient.bytes[gradient.shape.background] = 1;
+      gradient.set(gradient.shape.bounds, [338.0, 29.0, 1582.0, 1003.0]);
+      assert_eq!(gradient.tag(), 1);
+      let mut cleared = gradient;
+      cleared.unfill();
+      assert!(!cleared.filled());
+      assert_eq!(cleared.tag(), 0);
+      assert_eq!(cleared.get(cleared.shape.bounds), [338.0, 29.0, 1582.0, 1003.0]);
+      assert_eq!(cleared.get(cleared.shape.corner_radii), [8.0; 4]);
+      let mut bordered = quad([0.6, 0.5, 0.4, 1.0], [1.0; 4]);
+      bordered.unfill();
+      assert!(bordered.bordered() && !bordered.filled());
    }
 }

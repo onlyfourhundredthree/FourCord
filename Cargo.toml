@@ -7,6 +7,7 @@ members  = [
   "crates/runtime-desktop",
   "crates/sdk",
   "crates/sdk-macros",
+  "crates/shortcuts",
   "crates/sigs",
   "crates/sigscan",
   "crates/themes",
@@ -38,6 +39,7 @@ object                  = { default-features = false, features = [ "elf", "macho
 phoenix-hook            = { path = "crates/hook" }
 phoenix-runtime         = { path = "crates/runtime" }
 phoenix-runtime-desktop = { path = "crates/runtime-desktop" }
+phoenix-shortcuts       = { path = "crates/shortcuts" }
 phoenix-sigs            = { path = "crates/sigs" }
 phoenix-themes          = { path = "crates/themes" }
 phoenix-ui-desktop      = { path = "crates/ui-desktop" }

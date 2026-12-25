@@ -889,11 +889,16 @@ static BODY_COLUMN: OnceLock<crate::headers::Column> = OnceLock::new();
 fn body_column(ix: &crate::located::LazyIndex<'_>) -> Result<crate::headers::Column, String> {
    let found = crate::located::BODY_COLUMN.get(ix)?;
    // SAFETY: both were decoded as `fn(node) -> node` setters the body builder
-   // calls with a node handle.
+   // calls with a node handle, and `style` as the one call both make, with
+   // the address of the slot holding that handle, using what it returns as
+   // the node's `StyleRefinement`.
    Ok(unsafe {
       crate::headers::Column {
          flex:     std::mem::transmute::<usize, crate::headers::NodeStyleFn>(found.flex),
          flex_col: std::mem::transmute::<usize, crate::headers::NodeStyleFn>(found.flex_col),
+         style:    found
+            .style
+            .map(|style| std::mem::transmute::<usize, crate::headers::NodeStyleMutFn>(style)),
       }
    })
 }
@@ -1478,8 +1483,10 @@ unsafe fn above_body(msg: *const c_void, body: *mut c_void, under_header: bool) 
       return body;
    }
    // SAFETY: forwarded from the caller; `column` was located on this build.
+   // On failure the handle handed back replaces `body`: the inset read may
+   // have swapped it for a copy.
    unsafe { crate::headers::column_above(body, &lines, column) }.map_or_else(
-      || {
+      |body| {
          set(BodyAbove::Failed);
          body
       },

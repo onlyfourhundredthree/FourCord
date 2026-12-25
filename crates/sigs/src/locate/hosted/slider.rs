@@ -77,8 +77,11 @@ pub struct Slider {
    /// text size slider sets as its marks carry the labels.
    pub no_bubble: usize,
    pub size:      usize,
-   /// `cx.new(sret, &mut App, &f32)`, a new `Entity<SliderState>` at that
-   /// value. The range and step it picks are written over in place.
+   /// `cx.new(sret, &mut App, &f32, &f32)`, a new `Entity<SliderState>`.
+   /// On 102170 and 102213 x86 the closure captures two `&f32`s, split into
+   /// the third and fourth arguments, and calls `SliderState::new(0.0,
+   /// *third, *fourth)`; callers must pass both. The range and step it picks
+   /// are written over in place.
    pub state_new: usize,
    pub state:     StateLayout,
 }

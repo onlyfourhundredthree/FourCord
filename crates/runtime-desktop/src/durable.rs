@@ -243,6 +243,22 @@ mod tests {
    }
 
    #[test]
+   fn a_data_move_keeps_the_installed_built_in_plugins() {
+      let local = temp("plugins");
+      let old = local.join("Discord").join("phoenix").join("fourcord");
+      let home = local.join("Discord-PhoenixData").join("fourcord");
+      fs::create_dir_all(old.join("plugins")).unwrap();
+      fs::create_dir_all(&home).unwrap();
+      fs::write(old.join("plugins.json"), "{}").unwrap();
+      fs::write(old.join("plugins").join("message-logger.js"), "an old copy").unwrap();
+
+      adopt(&home);
+      let put_back = fs::read_to_string(home.join("plugins").join("message-logger.js")).unwrap();
+      assert_eq!(Some(put_back.as_str()), phoenix_runtime::official::compiled("message-logger"));
+      let _ = fs::remove_dir_all(&local);
+   }
+
+   #[test]
    fn plugin_data_alone_counts_as_settings() {
       let home = temp("data-only");
       assert!(settings_time(&home).is_none());

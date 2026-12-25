@@ -1,0 +1,9 @@
+[package]
+name              = "phoenix-shortcuts"
+description       = "Points Discord's own Windows shortcuts at the FourCord launcher, for the launcher and the runtime"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
