@@ -3297,6 +3297,19 @@ mod windows {
          assert!(super::wait_pid(&mut args(&["--wait-pid"])).is_err());
       }
 
+      /// Started without a console window, so a test run never pops one up
+      /// in front of the user.
+      fn hidden(program: &str, args: &[&str]) -> std::process::Child {
+         use std::os::windows::process::CommandExt;
+         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+         std::process::Command::new(program)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
+      }
+
       #[test]
       fn waits_for_a_process_to_exit() {
          use super::Exit;
@@ -3306,28 +3319,18 @@ mod windows {
          // No process has this id.
          assert!(matches!(wait(u32::MAX, std::time::Duration::from_secs(15)), Exit::Gone));
          assert!(started.elapsed() < std::time::Duration::from_secs(1));
-         let mut child = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 2 127.0.0.1 >nul"])
-            .spawn()
-            .unwrap();
+         let mut child = hidden("cmd", &["/c", "ping -n 2 127.0.0.1 >nul"]);
          assert!(matches!(wait(child.id(), std::time::Duration::from_secs(15)), Exit::Gone));
          assert!(child.try_wait().unwrap().is_some());
          // One still running past the wait says so.
-         let mut slow = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 4 127.0.0.1 >nul"])
-            .spawn()
-            .unwrap();
+         let mut slow = hidden("cmd", &["/c", "ping -n 4 127.0.0.1 >nul"]);
          assert!(matches!(wait(slow.id(), std::time::Duration::from_millis(100)), Exit::Running));
          slow.wait().unwrap();
       }
 
       #[test]
       fn ends_only_the_discord_that_asked_for_the_restart() {
-         let mut waited = std::process::Command::new("ping")
-            .args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+         let mut waited = hidden("ping", &["-n", "30", "127.0.0.1"]);
          let pid = waited.id();
          // SAFETY: opens by pid with `running`'s access; checked below.
          let process = unsafe { super::OpenProcess(super::PROCESS_ACCESS, 0, pid) };

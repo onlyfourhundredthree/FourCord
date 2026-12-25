@@ -631,11 +631,20 @@ mod tests {
       (shortcut.target, shortcut.args)
    }
 
+   /// The temp folder by its long name. A CI runner's `TEMP` is the 8.3 form
+   /// (`C:\Users\RUNNER~1\…`), but a saved shortcut reads its target back by
+   /// the long one, so the two would never compare equal.
+   fn long_temp() -> PathBuf {
+      let long = fs::canonicalize(std::env::temp_dir()).unwrap();
+      let text = long.to_string_lossy();
+      PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+   }
+
    /// Stable, Canary and PTB channel installs and one shortcut each, all in a
    /// temp folder.
    fn fake(name: &str) -> Fake {
       let com = init_com().unwrap();
-      let root = std::env::temp_dir().join(format!("fourcord-lnk-{name}-{}", std::process::id()));
+      let root = long_temp().join(format!("fourcord-lnk-{name}-{}", std::process::id()));
       let _ = fs::remove_dir_all(&root);
       let local = root.join("Local");
       let links = root.join("Links");
