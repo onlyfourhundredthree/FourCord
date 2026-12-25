@@ -1,0 +1,12 @@
+{
+  "loader": "2026.12.25.0426-a17127c",
+  "loader_crcs": {
+    "phoenix-windows-x86_64.dll": 3214936421
+  },
+  "launcher_crcs": {
+    "fourcord-windows-x86_64.exe": 2518147764
+  },
+  "plugins": {},
+  "wasm_plugins": {},
+  "plugin_versions": {}
+}
