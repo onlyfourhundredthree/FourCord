@@ -64,6 +64,7 @@ use rquickjs::{
    },
 };
 
+pub use crate::js::settings::snap_slider;
 pub use crate::js::source_error::{
    At,
    SourceError,

@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod always_trust;
 mod avatar_viewer;
 mod backdrop;
 mod backup;
@@ -48,6 +49,8 @@ mod folder_icons;
 mod forward;
 mod frames;
 mod gateway_send;
+#[cfg(x86_desktop)]
+mod gif_favorites;
 mod gif_menu;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod gif_paste;
@@ -587,6 +590,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("composer", || composer::install(&ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("gif_favorites", || gif_favorites::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {
       feature("views", || views::install(&ix));
@@ -618,6 +623,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   feature("always_trust", || always_trust::install(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("badge_icons", || badge_icons::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));

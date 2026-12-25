@@ -381,6 +381,13 @@ fn take_pick(msg: &Msg) -> bool {
          let dpi = unsafe { GetDpiForWindow(msg.hwnd) };
          #[expect(clippy::cast_precision_loss, reason = "a DPI is far below f32's exact range")]
          let scale = if dpi == 0 { 1.0 } else { dpi as f32 / BASE_DPI };
+         // One line per pick, so a live run shows the spaces the click
+         // went through; GPUI's quads are in the logical one.
+         log::info!(
+            "pick: click at {x:.0},{y:.0} physical client px, DPI {dpi} (scale {scale:.2}), {:.1},{:.1} logical px",
+            x / scale,
+            y / scale,
+         );
          crate::picked(Some([x / scale, y / scale]));
          true
       },

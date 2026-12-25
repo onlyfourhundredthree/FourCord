@@ -36,7 +36,7 @@ impl<'js> IntoJs<'js> for Control {
          },
          Self::Select { chosen, .. } => chosen.into_js(ctx),
          Self::Multi { chosen, .. } => chosen.into_js(ctx),
-         Self::Number(number) => number.into_js(ctx),
+         Self::Number(number) | Self::Slider { value: number, .. } => number.into_js(ctx),
          Self::Button | Self::Notice { .. } => Ok(Value::new_undefined(ctx.clone())),
       }
    }
@@ -140,6 +140,13 @@ pub enum Kind<'js> {
       default: Vec<String>,
    },
    Number(f64),
+   Slider {
+      min:     f64,
+      max:     f64,
+      step:    f64,
+      markers: Vec<f64>,
+      default: f64,
+   },
    Button(Function<'js>),
    Notice {
       danger: bool,
@@ -184,6 +191,30 @@ impl Kind<'_> {
          },
          (Self::Number(_), Some(Chosen::Number(number))) => Control::Number(*number),
          (Self::Number(default), _) => Control::Number(*default),
+         (
+            Self::Slider {
+               min,
+               max,
+               step,
+               markers,
+               default,
+            },
+            chosen,
+         ) => {
+            // A value saved while the setting was a select reads as text.
+            let picked = match chosen {
+               Some(Chosen::Number(number)) => Some(*number),
+               Some(Chosen::Text(text)) => text.trim().parse::<f64>().ok(),
+               _ => None,
+            };
+            Control::Slider {
+               min:     *min,
+               max:     *max,
+               step:    *step,
+               markers: markers.clone(),
+               value:   snap_slider(picked.unwrap_or(*default), *min, *max, *step),
+            }
+         },
          (Self::Button(_), _) => Control::Button,
          (Self::Notice { danger }, _) => Control::Notice { danger: *danger },
       }
@@ -275,6 +306,31 @@ fn setting_kind<'js>(ctx: &Ctx<'js>, key: &str, spec: &Object<'js>) -> rquickjs:
          }
       },
       "number" => Kind::Number(spec.get::<_, Option<f64>>("default")?.unwrap_or_default()),
+      "slider" => {
+         let min = spec.get::<_, f64>("min")?;
+         let max = spec.get::<_, f64>("max")?;
+         let step = spec.get::<_, Option<f64>>("step")?.unwrap_or(1.0);
+         if !(min.is_finite() && max.is_finite() && step.is_finite() && min < max && step > 0.0) {
+            return Err(Exception::throw_type(
+               ctx,
+               &format!("setting {key}: a slider needs finite min < max and a step above 0"),
+            ));
+         }
+         Kind::Slider {
+            min,
+            max,
+            step,
+            markers: spec
+               .get::<_, Option<Vec<f64>>>("markers")?
+               .unwrap_or_default(),
+            default: snap_slider(
+               spec.get::<_, Option<f64>>("default")?.unwrap_or(min),
+               min,
+               max,
+               step,
+            ),
+         }
+      },
       "button" => Kind::Button(spec.get("onPress")?),
       "notice" => {
          Kind::Notice {
@@ -295,11 +351,30 @@ fn setting_kind<'js>(ctx: &Ctx<'js>, key: &str, spec: &Object<'js>) -> rquickjs:
             ctx,
             &format!(
                "setting {key}: unknown type {other:?}, expected switch, text, secret, select, \
-                multiselect, number, button or notice"
+                multiselect, number, slider, button or notice"
             ),
          ));
       },
    })
+}
+
+/// `value` clamped to `min..=max` and snapped to the nearest `step` from `min`.
+/// Not a number reads as `min`. Float noise is rounded off, so 0.1 steps stay
+/// 0.3 rather than 0.30000000000000004.
+#[must_use]
+pub fn snap_slider(value: f64, min: f64, max: f64, step: f64) -> f64 {
+   if !value.is_finite() {
+      return min;
+   }
+   let clamped = value.clamp(min, max);
+   let snapped = if step > 0.0 {
+      ((clamped - min) / step).round().mul_add(step, min)
+   } else {
+      clamped
+   };
+   let snapped = (snapped.clamp(min, max) * 1e9).round() / 1e9;
+   // -0 would print as "-0".
+   if snapped == 0.0 { 0.0 } else { snapped }
 }
 
 /// A select or multiselect's options.
@@ -460,6 +535,54 @@ fn define<'js>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   fn slider() -> Kind<'static> {
+      Kind::Slider {
+         min:     0.0,
+         max:     100.0,
+         step:    10.0,
+         markers: vec![0.0, 50.0, 100.0],
+         default: 30.0,
+      }
+   }
+
+   fn value(kind: &Kind<'_>, chosen: Option<&Chosen>) -> f64 {
+      match kind.current(chosen) {
+         Control::Slider { value, .. } => value,
+         other => panic!("not a slider: {other:?}"),
+      }
+   }
+
+   #[test]
+   fn slider_values_clamp_and_snap_to_the_step() {
+      assert!((snap_slider(34.0, 0.0, 100.0, 10.0) - 30.0).abs() < f64::EPSILON);
+      assert!((snap_slider(35.0, 0.0, 100.0, 10.0) - 40.0).abs() < f64::EPSILON);
+      assert!((snap_slider(-5.0, 0.0, 100.0, 10.0)).abs() < f64::EPSILON);
+      assert!((snap_slider(250.0, 0.0, 100.0, 10.0) - 100.0).abs() < f64::EPSILON);
+      assert!((snap_slider(f64::NAN, 0.0, 100.0, 10.0)).abs() < f64::EPSILON);
+      // Float noise from repeated 0.1 steps is rounded away.
+      assert!((snap_slider(0.30000000000000004, 0.0, 1.0, 0.1) - 0.3).abs() < f64::EPSILON);
+   }
+
+   #[test]
+   fn slider_reads_numbers_and_legacy_select_strings() {
+      let kind = slider();
+      assert!((value(&kind, None) - 30.0).abs() < f64::EPSILON);
+      assert!((value(&kind, Some(&Chosen::Number(70.0))) - 70.0).abs() < f64::EPSILON);
+      // A choice saved when the setting was a select of string stops.
+      assert!((value(&kind, Some(&Chosen::Text("30".into()))) - 30.0).abs() < f64::EPSILON);
+      assert!((value(&kind, Some(&Chosen::Text("60".into()))) - 60.0).abs() < f64::EPSILON);
+      assert!((value(&kind, Some(&Chosen::Text("junk".into()))) - 30.0).abs() < f64::EPSILON);
+      assert!((value(&kind, Some(&Chosen::Number(999.0))) - 100.0).abs() < f64::EPSILON);
+   }
+
+   #[test]
+   fn slider_stops_list_each_step_once() {
+      let stops = slider().current(None).stops();
+      assert_eq!(stops.len(), 11);
+      assert_eq!(stops.first().map(|stop| stop.value.as_str()), Some("0"));
+      assert_eq!(stops.last().map(|stop| stop.value.as_str()), Some("100"));
+   }
 
    #[test]
    fn switch_assignment_is_typed_and_scoped_to_the_plugin() {

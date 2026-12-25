@@ -445,6 +445,51 @@ enum Snapshot {
    InstallUrl(InstallUrlModal),
 }
 
+impl Snapshot {
+   /// What the log calls this dialog.
+   const fn kind(&self) -> &'static str {
+      match self {
+         Self::Page(_) => "page",
+         Self::Choice(_) => "choice",
+         Self::CodeEditor(_) => "code editor",
+         Self::InstallUrl(_) => "text prompt",
+      }
+   }
+}
+
+/// Failures already logged, as `what: why`, so one a render meets on every
+/// frame warns once.
+static WARNED: Mutex<std::collections::BTreeSet<String>> =
+   Mutex::new(std::collections::BTreeSet::new());
+
+/// Warns once that `what` could not be drawn, and `why`.
+fn warn_once(what: &str, why: &str) {
+   let key = format!("{what}: {why}");
+   if WARNED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(key.clone())
+   {
+      log::warn!("desktop modal: {key}");
+   }
+}
+
+/// A caught panic's message.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+   payload
+      .downcast_ref::<&str>()
+      .map(|text| (*text).to_owned())
+      .or_else(|| payload.downcast_ref::<String>().cloned())
+      .unwrap_or_else(|| "a panic without a message".to_owned())
+}
+
+/// Warns once of a panic `what` caught while drawing.
+fn warn_panic(what: &str, caught: std::thread::Result<()>) {
+   if let Err(payload) = caught {
+      warn_once(what, &format!("panicked: {}", panic_text(&*payload)));
+   }
+}
+
 // ---------------------------------------------------------------------------
 // ABI Mirrors & Resolved Discord Symbols
 // ---------------------------------------------------------------------------
@@ -2597,18 +2642,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> Outcome {
    if let Some(scope) = found.overlay_scope {
       let _ = OVERLAY_SCOPE.set(scope);
    }
-   // SAFETY: runs from `prepare` before Discord threads execute;
-   // `overlay_render_detour` forwards every argument of
-   // `Workspace::render_overlays`'s sret ABI returning `Vec<AnyElement>` (via
-   // `sret_callee`/`sret_caller` on arm64).
-   let Some(orig) = (unsafe {
-      crate::hook_sret::<OverlayRenderFn>(
-         image,
-         found.overlay_render,
-         overlay_render_detour as *const () as usize,
-         "desktop modal: overlay render hook failed",
-      )
-   }) else {
+   let Some(orig) = hook_overlay_render(image, found.overlay_render, found.overlay_site) else {
       return Outcome::Failed("the Workspace::render_overlays hook failed".to_owned());
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
@@ -2616,12 +2650,57 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) -> Outcome {
    install_transitions(ix);
    crate::notices::enable(ANIMATION_FRAME.get().is_some());
    log::info!(
-      "desktop modal: hooked Workspace::render_overlays @ {:#x} (push={:x?}) {:x?}",
+      "desktop modal: hooked Workspace::render_overlays @ {:#x} (window root call {:x?}, {} args, \
+       push={:x?}) {:x?}",
       found.overlay_render,
+      found.overlay_site,
+      found.overlay_args,
       found.vec_push_any,
       found.layout,
    );
    Outcome::degraded_by(&degraded)
+}
+
+/// Hooks the overlay render at `entry`, or on x86 only the window root's call
+/// of it at `site` where the locator found one: from 102170 the only other
+/// way in is the voice call pop-out's thunk. The original render, if hooked.
+fn hook_overlay_render(
+   image: &Image<'static>,
+   entry: usize,
+   site: Option<usize>,
+) -> Option<OverlayRenderFn> {
+   #[cfg(x86_desktop)]
+   if let Some(site) = site {
+      // SAFETY: runs from `prepare` before Discord threads execute; the empty
+      // prefix touches no register, and `overlay_render_detour` takes and
+      // forwards every argument of the overlay list's sret ABI that the
+      // window root's call passes.
+      return match unsafe {
+         image.hook_call(site, &[], overlay_render_detour as *const () as usize)
+      } {
+         // SAFETY: `target` is the call's own callee, the overlay list at
+         // `entry`, whose ABI `OverlayRenderFn` mirrors.
+         Ok(target) => Some(unsafe { std::mem::transmute::<usize, OverlayRenderFn>(target) }),
+         Err(err) => {
+            log::warn!("desktop modal: overlay list call hook @ {site:#x} failed: {err}");
+            None
+         },
+      };
+   }
+   #[cfg(not(x86_desktop))]
+   let _ = site;
+   // SAFETY: runs from `prepare` before Discord threads execute;
+   // `overlay_render_detour` forwards every argument of
+   // `Workspace::render_overlays`'s sret ABI returning `Vec<AnyElement>` (via
+   // `sret_callee`/`sret_caller` on arm64).
+   unsafe {
+      crate::hook_sret::<OverlayRenderFn>(
+         image,
+         entry,
+         overlay_render_detour as *const () as usize,
+         "desktop modal: overlay render hook failed",
+      )
+   }
 }
 
 /// Hooks the Settings layer's render, so modals opened over Settings draw
@@ -3167,7 +3246,7 @@ fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
       return;
    }
 
-   let _ = std::panic::catch_unwind(|| {
+   let caught = std::panic::catch_unwind(|| {
       // SAFETY: `[cx]` is `*mut App` inside `Context<Workspace>`.
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
       if let Some(scrim) = build_overlay(window, app) {
@@ -3176,6 +3255,7 @@ fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
          MODAL_RENDERED.store(true, Ordering::Release);
       }
    });
+   warn_panic("modal over the workspace", caught);
 }
 
 unsafe extern "C" fn settings_layer_detour(
@@ -3212,7 +3292,7 @@ unsafe extern "C" fn settings_layer_detour(
    if modal {
       IN_SETTINGS.store(true, Ordering::Release);
    }
-   let _ = std::panic::catch_unwind(|| {
+   let caught = std::panic::catch_unwind(|| {
       let (scrim, notices, popup) = gpui::with_app(app, || {
          let scrim = if modal {
             build_overlay(window, app)
@@ -3237,6 +3317,7 @@ unsafe extern "C" fn settings_layer_detour(
          MODAL_RENDERED.store(true, Ordering::Release);
       }
       let Some(mut over) = gpui::raw_div() else {
+         warn_once("overlays over Settings", "their layer div did not build");
          return;
       };
       gpui::style_div(&mut over, |s| {
@@ -3250,6 +3331,7 @@ unsafe extern "C" fn settings_layer_detour(
       if !gpui::push_any(&mut over, &mut settings) {
          // SAFETY: puts the untouched Settings element back.
          unsafe { ptr::write(sret, settings) };
+         warn_once("overlays over Settings", "Settings' element could not go under them");
          return;
       }
       for layer in [scrim, notices, popup].into_iter().flatten() {
@@ -3257,6 +3339,7 @@ unsafe extern "C" fn settings_layer_detour(
       }
       gpui::write_any(over, sret);
    });
+   warn_panic("overlays over Settings", caught);
    out
 }
 
@@ -3849,6 +3932,8 @@ fn build_page_body(
             };
             if let Some(div) = tree.build(root) {
                body = gpui::push_div(body, div);
+            } else {
+               warn_once("page tree", "its root node drew nothing");
             }
          },
       }
@@ -4646,7 +4731,10 @@ unsafe fn field_element(
    reason = "assembles the single active native Mana Modal and scrim overlay"
 )]
 fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
-   let msym = MODAL_SYM.get()?;
+   let Some(msym) = MODAL_SYM.get() else {
+      warn_once("modal", "the native Modal symbols are unresolved");
+      return None;
+   };
 
    let RenderFrame {
       snapshot: modal_snapshot,
@@ -4655,6 +4743,12 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       interactive,
       instance_id,
    } = active_modal().render_frame(Instant::now())?;
+   let kind = modal_snapshot.kind();
+   // Each step the modal can't go on past, named in the log once.
+   let failed = |why: &str| {
+      warn_once(kind, why);
+      None
+   };
    if animating {
       schedule_next_frame(window, app);
    }
@@ -4940,8 +5034,12 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       },
    };
 
-   let mut body_div = body_opt?;
-   let close_rc = gpui::alloc_rc_u64(0)?;
+   let Some(mut body_div) = body_opt else {
+      return failed("its body built no div");
+   };
+   let Some(close_rc) = gpui::alloc_rc_u64(0) else {
+      return failed("its close callback could not be allocated");
+   };
 
    // Build `mana_html::hosted::modal::Modal`.
    let at = &msym.layout;
@@ -4974,7 +5072,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    };
 
    let alpha = progress.clamp(0.0, 1.0);
-   let mut scrim = gpui::raw_div()?;
+   let Some(mut scrim) = gpui::raw_div() else {
+      return failed("its scrim div did not build");
+   };
    gpui::style_div(&mut scrim, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui_px(0.0));
@@ -4984,7 +5084,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       s.set(s.at.justify_content, ALIGN_CENTER);
       s.solid_background([0.0, 0.0, 0.0, 0.68 * alpha]);
    });
-   let mut card = gpui::raw_div()?;
+   let Some(mut card) = gpui::raw_div() else {
+      return failed("its card div did not build");
+   };
    // Keep ScaleFade mounted at progress 1.0 once settled so layout does not shift.
    let mut wrapped = match wrap_scale_fade(modal_any, progress, instance_id) {
       Ok(scaled) => {
@@ -5002,7 +5104,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       },
    };
    if !gpui::push_any(&mut card, &mut wrapped) {
-      return None;
+      return failed("the Modal element could not go into its card");
    }
    if interactive {
       on_mouse_down(&mut scrim, &SCRIM_PRESS_VTBL);

@@ -591,6 +591,7 @@ impl settings::Host for Guest {
          Control::Select { chosen, .. } => settings::Value::Text(chosen),
          Control::Number(number) => settings::Value::Number(number),
          Control::Multi { .. }
+         | Control::Slider { .. }
          | Control::Button
          | Control::Notice { .. }
          | Control::Shortcut { .. } => settings::Value::None,

@@ -284,21 +284,27 @@ pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
    let stack_args = super::stack_arity(ix, hooked).map_or(0, |args| args.saturating_sub(registers));
    let head = &message_steps[..message_steps.len().min(HEAD)];
 
-   let mut message_id = None;
-   flow::follow(ix.isa, &without_restores(ix.isa, head), message, |step, holds| {
-      if let Op::Load {
-         base,
-         offset,
-         size: 8,
-         ..
-      } = step.op
-         && message_id.is_none()
-         && holds(base)
-         && (0x100..0x800).contains(&offset)
-      {
-         message_id = usize::try_from(offset).ok();
-      }
-   });
+   // The id the builder formats into its `message-edited-{id}` element id.
+   // Only where that is not followed, the head's first field load: from
+   // 101505 that is an `Option<Arc<dyn _>>` at `+0x228` (null-tested, its
+   // vtable at `+0x230`), not the id (`+0x1f8`), so no body ever matched its row.
+   let mut message_id = edited_id(ix, message_steps, message);
+   if message_id.is_none() {
+      flow::follow(ix.isa, &without_restores(ix.isa, head), message, |step, holds| {
+         if let Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } = step.op
+            && message_id.is_none()
+            && holds(base)
+            && BODY_FIELD.contains(&offset)
+         {
+            message_id = usize::try_from(offset).ok();
+         }
+      });
+   }
    let message_id = message_id.ok_or("message body id load not found")?;
 
    let mut row_colors = None;
@@ -337,6 +343,68 @@ pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
       row_colors: row_colors.ok_or("message body colors not found")?,
       stack_args,
    })
+}
+
+/// Where the body builder's message keeps the fields it reads.
+const BODY_FIELD: Range<isize> = 0x100..0x800;
+
+/// The `message-edited-` template, with its length byte.
+const EDITED: &[u8] = b"\x0fmessage-edited-";
+
+/// The message field `steps` (the body builder's, `message` holding its
+/// message) formats after the `message-edited-` template: the field whose
+/// address is formed last before a load of the template, as an offset off a
+/// register or an immediate added to one (Win64 102170: `mov ebx, 0x1f8;
+/// add rbx, [rbp+578]`), that the builder also loads 8 bytes of off the
+/// message.
+fn edited_id(ix: &Index<'_>, steps: &[Step], message: Reg) -> Option<usize> {
+   let templates = ix.text(EDITED);
+   if templates.is_empty() {
+      return None;
+   }
+   let mut loaded = Vec::new();
+   flow::follow(ix.isa, steps, message, |step, holds| {
+      if let Op::Load {
+         base,
+         offset,
+         size: 8,
+         ..
+      } = step.op
+         && holds(base)
+         && BODY_FIELD.contains(&offset)
+      {
+         loaded.push(offset);
+      }
+   });
+   let frame = frame(ix, steps);
+   steps
+      .iter()
+      .enumerate()
+      .filter(|(_, step)| matches!(step.op, Op::Addr { target, .. } if templates.contains(&target)))
+      .find_map(|(at, _)| {
+         let field = steps[at.saturating_sub(ARG_REACH)..at]
+            .iter()
+            .rev()
+            .find_map(|step| {
+               match step.op {
+                  Op::Offset { base, offset, .. }
+                     if !frame.contains(&base) && BODY_FIELD.contains(&offset) =>
+                  {
+                     Some(offset)
+                  },
+                  Op::Imm { value, .. } => {
+                     isize::try_from(value)
+                        .ok()
+                        .filter(|value| BODY_FIELD.contains(value))
+                  },
+                  _ => None,
+               }
+            })?;
+         loaded
+            .contains(&field)
+            .then(|| usize::try_from(field).ok())
+            .flatten()
+      })
 }
 
 /// The loader of the `message-edited-` template that `render_row` calls.

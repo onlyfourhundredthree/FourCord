@@ -64,6 +64,8 @@ pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
+pub mod links;
+#[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
 pub mod media_url;
@@ -797,6 +799,16 @@ pub const LOCATORS: &[Locator] = &[
       name:     "gif picker",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_picker(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "gif front tiles",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = gif_picker::front_tiles(ix)?;
+         hookable(ix, found.render)?;
+         Ok(format!("{found:x?}"))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1768,6 +1780,23 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, dm)?,
             hookable(ix, afk.move_poll)?,
             hookable(ix, afk.disconnect_poll)?
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "link trust checks",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = links::links(ix)?;
+         let rpc = match found.rpc_trusted {
+            Some(rpc) => hookable(ix, rpc)?,
+            None => "none".to_owned(),
+         };
+         Ok(format!(
+            "trusted domain {}, suspicious download {}, rpc {rpc}",
+            hookable(ix, found.trusted_domain)?,
+            hookable(ix, found.suspicious_download)?
          ))
       },
    },

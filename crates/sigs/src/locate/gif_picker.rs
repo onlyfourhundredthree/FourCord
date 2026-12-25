@@ -2,7 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use iced_x86::Mnemonic;
+use iced_x86::{
+   Decoder,
+   DecoderOptions,
+   Instruction,
+   MemorySize,
+   Mnemonic,
+   OpKind,
+   Register,
+};
 use phoenix_hook::arm64::Insn;
 
 use crate::{
@@ -360,6 +368,267 @@ pub fn gif_picker(ix: &Index<'_>) -> Found<GifPicker> {
       render: render.start,
       search_bar,
       header_row,
+   })
+}
+
+/// How the picker's front page (the category grid) opens a tile, for opening
+/// the Favorites tile when the picker appears. Offsets are into the picker
+/// (`select`'s and the render's `&mut self`) unless said otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrontTiles {
+   /// The picker's render, as [`GifPicker::render`].
+   pub render:    usize,
+   /// `fn(&mut picker, index, &mut Window, &mut Context<picker>)`, which opens
+   /// front tile `index` as a click or Enter on it does.
+   pub select:    usize,
+   /// The view byte: 0 on the front page, `favorites` in Favorites.
+   pub view:      usize,
+   pub favorites: u8,
+   /// The front tiles' state word, `loaded` once the tiles are in.
+   pub tiles:     usize,
+   pub loaded:    u64,
+   /// The loaded tiles' pointer and length.
+   pub tiles_ptr: usize,
+   pub tiles_len: usize,
+   /// Bytes per tile, and the tile's kind byte, 0 for Favorites.
+   pub stride:    usize,
+   pub kind:      usize,
+   /// The pointer that is set when the picker draws its other (redesigned)
+   /// layout, which has no front page.
+   pub alt:       usize,
+   /// The entity id in `Context<picker>`.
+   pub entity:    usize,
+}
+
+/// The front tile select. It reads tile `index` from the tiles `Vec` (state
+/// word, then `imul` by the tile size, `cmovbe`/`cmovne` to `None` past the
+/// end or before the load), clones it, and branches on its kind: kind 0 jumps
+/// to a byte store of the Favorites view, and Trending stores view 3 as a word.
+/// Windows 2.0.101505 through 102201 build it this way.
+pub fn front_tiles(ix: &Index<'_>) -> Found<FrontTiles> {
+   if !matches!(ix.isa, Isa::X86_64 { .. }) {
+      return Err("the GIF picker's front tiles are read on x86-64 only".to_owned());
+   }
+   let render = gif_picker(ix)?.render;
+   let alt = alt_layout(ix, render).ok_or("no layout check at the GIF picker render's start")?;
+   let found = ix
+      .heads(32, |head| {
+         let at = |wanted: Mnemonic| {
+            head
+               .iter()
+               .position(|step| matches!(step.native, Native::X86(found) if found == wanted))
+         };
+         matches!(
+            (at(Mnemonic::Imul), at(Mnemonic::Cmovbe), at(Mnemonic::Cmovne)),
+            (Some(imul), Some(below), Some(set)) if imul < below && below < set
+         )
+      })
+      .iter()
+      .filter_map(|func| Some((func.start, select_shape(ix, func)?)))
+      .collect::<Vec<_>>();
+   let [(select, shape)] = found.as_slice() else {
+      return Err(format!(
+         "{} GIF front tile selects (want one): {:x?}",
+         found.len(),
+         found.iter().map(|&(start, _)| start).collect::<Vec<_>>()
+      ));
+   };
+   Ok(FrontTiles {
+      render,
+      select: *select,
+      alt,
+      ..*shape
+   })
+}
+
+/// The render's first `cmp qword [picker + alt], 0`, which sends it to the
+/// other layout when set.
+fn alt_layout(ix: &Index<'_>, render: usize) -> Option<usize> {
+   const HEAD: usize = 0x80;
+   let code = ix.image.read(render, HEAD)?;
+   Decoder::with_ip(64, code, render as u64, DecoderOptions::NONE)
+      .into_iter()
+      .take(32)
+      .find(|insn| {
+         insn.mnemonic() == Mnemonic::Cmp
+            && insn.op0_kind() == OpKind::Memory
+            && insn.memory_base() == Register::RDX
+            && insn.memory_index() == Register::None
+            && insn.memory_size() == MemorySize::UInt64
+            && imm(insn, 1) == Some(0)
+      })
+      .and_then(|insn| usize::try_from(insn.memory_displacement64()).ok())
+}
+
+/// Immediate operand `op` of `insn`, sign-extended ones as their bits.
+fn imm(insn: &Instruction, op: u32) -> Option<u64> {
+   match insn.op_kind(op) {
+      OpKind::Immediate8
+      | OpKind::Immediate16
+      | OpKind::Immediate32
+      | OpKind::Immediate64
+      | OpKind::Immediate8to16
+      | OpKind::Immediate8to32
+      | OpKind::Immediate8to64
+      | OpKind::Immediate32to64 => Some(insn.immediate(op)),
+      _ => None,
+   }
+}
+
+/// `[base + disp]` with no index, as (base, disp).
+fn plain_memory(insn: &Instruction) -> Option<(Register, i64)> {
+   (insn.memory_index() == Register::None && insn.memory_base() != Register::RIP)
+      .then(|| (insn.memory_base().full_register(), insn.memory_displacement64().cast_signed()))
+}
+
+/// [`FrontTiles`] past the render and the layout check, read from what may be
+/// the select.
+#[expect(
+   clippy::too_many_lines,
+   reason = "one pass over the select, step by step"
+)]
+fn select_shape(ix: &Index<'_>, func: &Func<'_>) -> Option<FrontTiles> {
+   let bytes = ix.image.read(func.start, func.size())?;
+   let code = Decoder::with_ip(64, bytes, func.start as u64, DecoderOptions::NONE)
+      .into_iter()
+      .collect::<Vec<Instruction>>();
+   let reg = |insn: &Instruction, op: u32| {
+      (insn.op_kind(op) == OpKind::Register).then(|| insn.op_register(op).full_register())
+   };
+   // Up to the `imul`: which registers hold `self` and `cx`, and the reads of
+   // `self`'s fields.
+   let imul = code.iter().position(|insn| insn.mnemonic() == Mnemonic::Imul)?;
+   let mut this = vec![Register::RCX];
+   let mut cx = None;
+   let mut reads = Vec::<(Register, i64)>::new();
+   let mut state = None;
+   for insn in &code[..imul] {
+      match insn.mnemonic() {
+         Mnemonic::Mov => {
+            let dest = reg(insn, 0);
+            if let (Some(dest), Some(src)) = (dest, reg(insn, 1)) {
+               if src == Register::R9 {
+                  cx = Some(dest);
+               }
+               this.retain(|&held| held != dest);
+               if this.contains(&src) {
+                  this.push(dest);
+               }
+               continue;
+            }
+            if let Some(dest) = dest {
+               if insn.op1_kind() == OpKind::Memory
+                  && let Some((base, disp)) = plain_memory(insn)
+                  && this.contains(&base)
+                  && insn.memory_size() == MemorySize::UInt64
+               {
+                  reads.retain(|&(held, _)| held != dest);
+                  reads.push((dest, disp));
+               }
+               this.retain(|&held| held != dest);
+            }
+         },
+         Mnemonic::Cmp => {
+            if let (Some(held), Some(value)) = (reg(insn, 0), imm(insn, 1))
+               && let Some(&(_, disp)) = reads.iter().find(|&&(read, _)| read == held)
+            {
+               state = Some((disp, value));
+            }
+         },
+         _ => {},
+      }
+   }
+   let (tiles, loaded) = state?;
+   let stride = usize::try_from(imm(&code[imul], 2)?).ok()?;
+   let product = reg(&code[imul], 0)?;
+   // `add product, ptr` right after.
+   let add = code[imul + 1..]
+      .iter()
+      .take(3)
+      .find(|insn| insn.mnemonic() == Mnemonic::Add && reg(insn, 0) == Some(product))?;
+   let ptr_reg = reg(add, 1)?;
+   let tiles_ptr = reads.iter().find(|&&(read, _)| read == ptr_reg)?.1;
+   let others = reads
+      .iter()
+      .filter(|&&(_, disp)| disp != tiles && disp != tiles_ptr)
+      .collect::<Vec<_>>();
+   let &[&(_, tiles_len)] = others.as_slice() else {
+      return None;
+   };
+   // The clone, its copy to the frame, and the kind byte read from the copy.
+   let clone = imul + code[imul..].iter().position(|insn| insn.mnemonic() == Mnemonic::Call)?;
+   let kind_at = clone
+      + code[clone..].iter().take(40).position(|insn| {
+         insn.mnemonic() == Mnemonic::Movzx
+            && insn.op1_kind() == OpKind::Memory
+            && insn.memory_size() == MemorySize::UInt8
+      })?;
+   let (frame, kind_disp) = plain_memory(&code[kind_at])?;
+   let copy = code[clone..kind_at]
+      .iter()
+      .filter(|insn| {
+         matches!(insn.mnemonic(), Mnemonic::Movaps | Mnemonic::Movups)
+            && insn.op0_kind() == OpKind::Memory
+            && plain_memory(insn).is_some_and(|(base, _)| base == frame)
+      })
+      .filter_map(|insn| plain_memory(insn).map(|(_, disp)| disp))
+      .min()?;
+   let kind = usize::try_from(kind_disp - copy).ok().filter(|&kind| kind < stride)?;
+   // `test kind, kind; je favorites`, where the Favorites view is stored.
+   let je = code[kind_at + 1..]
+      .iter()
+      .take(2)
+      .find(|insn| insn.mnemonic() == Mnemonic::Je)?;
+   let target = je.near_branch_target();
+   let store = code.iter().find(|insn| insn.ip() == target)?;
+   if store.mnemonic() != Mnemonic::Mov
+      || store.op0_kind() != OpKind::Memory
+      || store.memory_size() != MemorySize::UInt8
+   {
+      return None;
+   }
+   let (base, view) = plain_memory(store)?;
+   if !this.contains(&base) {
+      return None;
+   }
+   let favorites = u8::try_from(imm(store, 1)?).ok()?;
+   // Trending's word store to the same view.
+   let trending = code.iter().any(|insn| {
+      insn.mnemonic() == Mnemonic::Mov
+         && insn.op0_kind() == OpKind::Memory
+         && insn.memory_size() == MemorySize::UInt16
+         && plain_memory(insn) == Some((base, view))
+         && imm(insn, 1) == Some(3)
+   });
+   if !trending || favorites == 0 {
+      return None;
+   }
+   // The entity id: the first dword `select` reads through `cx` past its app.
+   let cx = cx?;
+   let entity = code
+      .iter()
+      .filter(|insn| {
+         insn.mnemonic() == Mnemonic::Mov
+            && insn.op1_kind() == OpKind::Memory
+            && insn.memory_size() == MemorySize::UInt32
+      })
+      .filter_map(plain_memory)
+      .find(|&(held, disp)| held == cx && disp > 0)?
+      .1;
+   let offset = |disp: i64| usize::try_from(disp).ok();
+   Some(FrontTiles {
+      render: 0,
+      select: func.start,
+      view: offset(view)?,
+      favorites,
+      tiles: offset(tiles)?,
+      loaded,
+      tiles_ptr: offset(tiles_ptr)?,
+      tiles_len: offset(tiles_len)?,
+      stride,
+      kind,
+      alt: 0,
+      entity: offset(entity)?,
    })
 }
 

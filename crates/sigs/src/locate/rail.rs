@@ -22,6 +22,8 @@ use crate::{
 pub const HOME: &[u8] = b"rail-home";
 /// A server folder's element id.
 pub const FOLDER: &[u8] = b"rail-folder";
+/// A server folder's context menu id, which only the folder's draw loads.
+const FOLDER_MENU: &[u8] = b"folder-menu";
 /// The list's element id, which the server list's render names it with.
 pub const LIST: &[u8] = b"rail-list";
 /// The list state's source, whose `RefCell` borrow panics `remeasure` names.
@@ -60,7 +62,7 @@ pub struct List {
 /// with `ENTRY_CALLERS` callers.
 pub fn item(ix: &Index<'_>) -> Found<usize> {
    let home = loader(ix, HOME)?;
-   let folder = loader(ix, FOLDER)?;
+   let folder = folder(ix)?;
    // Build 2383 draws folders in a callee of the entry's own.
    let outlined = || {
       ix.func(folder)
@@ -351,6 +353,13 @@ fn until_written(steps: &[Step], reg: Reg) -> &[Step] {
       .position(|step| flow::calls(step) || step.writes & 1 << reg != 0)
       .unwrap_or(steps.len());
    &steps[..end]
+}
+
+/// The function that draws a server folder, the one loading [`FOLDER`]. From
+/// 102209 the id comes out of a table of the rail's ids that no code loads
+/// directly, so it is the one loading [`FOLDER_MENU`] instead.
+pub(crate) fn folder(ix: &Index<'_>) -> Found<usize> {
+   loader(ix, FOLDER).or_else(|err| loader(ix, FOLDER_MENU).map_err(|_| err))
 }
 
 /// The one function loading `key`. Ids sit back to back without a NUL, so

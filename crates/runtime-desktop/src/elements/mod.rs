@@ -86,6 +86,7 @@ mod layout;
 mod paint;
 mod path;
 mod pick;
+pub mod recolor;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod win64;
 
@@ -449,12 +450,19 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
       (&layout::SVG, ending(Target::Svg)),
-      (glyph, ending(Target::Text)),
+      // Plugin recolors repaint text by ID too, unless element rules went
+      // off (a hook that did not go in), which takes every hook out.
+      (glyph, ending(Target::Text) || recolor_wanted()),
       (picture, ending(Target::Image)),
       (svg, ending(Target::Icon)),
       // A pick reads the bounds of what is painted.
       (quad, ending(Target::Box) || pick::picking()),
    ]
+}
+
+/// Whether a plugin recolor needs the glyph paint hook, element rules being on.
+fn recolor_wanted() -> bool {
+   recolor::wanted() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
 /// Puts in the hooks `sheet` needs and takes out the others. On the UI thread
@@ -626,6 +634,7 @@ pub fn flush(mode: ThemeMode) -> bool {
 
 /// What the flush keeps from one to the next.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is what one hook's user wanted at the last flush")]
 struct Flushed {
    elements:   Option<Arc<Elements>>,
    fonts:      Fonts,
@@ -642,6 +651,9 @@ struct Flushed {
    /// Whether a pick was armed at the last flush, which puts the quad paint
    /// hook in.
    picking:    bool,
+   /// Whether a plugin recolor had colors at the last flush, which puts the
+   /// glyph paint hook in.
+   recolored:  bool,
 }
 
 impl Flushed {
@@ -698,18 +710,22 @@ impl Flushed {
       self.picking = picking;
       let [.., quad_hook] = &paint::HOOKS;
       let quad_hooked = || quad_hook.is_in();
+      // Text already painted keeps its colors until everything paints again.
+      let recolored = recolor::wanted();
+      let swapped = recolored != self.recolored;
+      self.recolored = recolored;
       if same {
          let toggled = recording != self.recording;
          if toggled {
             self.recording = recording;
          }
-         if toggled || armed {
+         if toggled || armed || swapped {
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
          if armed {
             pick::synced(picking, quad_hooked());
          }
-         return fonts || lit || toggled || inspected || armed;
+         return fonts || lit || toggled || inspected || armed || swapped;
       }
       self.recording = recording;
       self.generation += 1;
@@ -729,7 +745,7 @@ impl Flushed {
       if armed {
          pick::synced(picking, quad_hooked());
       }
-      repaint || armed
+      repaint || armed || swapped
    }
 
    /// Makes Discord's families stand for those the faces of `elements` name: a

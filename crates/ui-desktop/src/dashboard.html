@@ -1436,9 +1436,12 @@ async function elements(path, body) {
     note('Öğeler: ' + err.message);
   } finally {
     // A pick lands whenever Discord is clicked, so it's polled for quicker
-    // than the rest.
+    // than the rest. One more poll once picking stops: the click turns it off
+    // a moment before the pick it landed on is counted.
     clearTimeout(pickTimer);
-    if (recorded.picking && tab === 'elements') pickTimer = setTimeout(() => elements(), 300);
+    const polling = recorded.picking || wasPicking;
+    wasPicking = Boolean(recorded.picking);
+    if (polling && tab === 'elements') pickTimer = setTimeout(() => elements(), 300);
   }
 }
 
@@ -1446,6 +1449,7 @@ async function elements(path, body) {
 // which is lit there; the tree opens down to it.
 let lastPicks = null;
 let pickTimer = 0;
+let wasPicking = false;
 
 function revealPick() {
   const path = recorded.picked;

@@ -127,6 +127,8 @@ const PERSISTED: &[&str] = &[
    "phoenix_runtime_desktop::redraw",
    "phoenix_runtime_desktop::notices",
    "phoenix_runtime_desktop::modal",
+   // GIF picker opened on Favorites: one line per picker opened.
+   "phoenix_runtime_desktop::gif_favorites",
 ];
 
 /// Whether the launcher asked for Discord without patches or plugins.

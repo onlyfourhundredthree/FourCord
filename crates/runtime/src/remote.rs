@@ -903,6 +903,13 @@ enum ControlJson<'a> {
    Number {
       value: f64,
    },
+   Slider {
+      value:   f64,
+      min:     f64,
+      max:     f64,
+      step:    f64,
+      markers: &'a [f64],
+   },
    Button,
    Notice {
       danger: bool,
@@ -959,6 +966,21 @@ impl<'a> From<&'a Setting> for SettingJson<'a> {
             }
          },
          Control::Number(value) => ControlJson::Number { value: *value },
+         Control::Slider {
+            min,
+            max,
+            step,
+            markers,
+            value,
+         } => {
+            ControlJson::Slider {
+               value:   *value,
+               min:     *min,
+               max:     *max,
+               step:    *step,
+               markers,
+            }
+         },
          Control::Button => ControlJson::Button,
          Control::Notice { danger } => ControlJson::Notice { danger: *danger },
          Control::Shortcut { keys, default } => {

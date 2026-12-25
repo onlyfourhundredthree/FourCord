@@ -148,7 +148,15 @@ fn send_due() -> Result<(), Failure> {
    };
    let mut sent = load(&path);
    let now = unix_now();
-   let due = due(&sent, &crate::discord::session_users(), now);
+   let users = crate::discord::session_users();
+   let due = due(&sent, &users, now);
+   if due.is_empty() {
+      // Without this a throttled run leaves no trace and looks like it never ran.
+      log::info!(
+         "seen: nothing to send, {} session account(s) already registered within 12 h",
+         users.len()
+      );
+   }
    for ids in due.chunks(MAX_IDS) {
       post(ids)?;
       for &id in ids {
@@ -170,10 +178,12 @@ fn post(ids: &[u64]) -> Result<(), Failure> {
             429 => Failure::RateLimited,
             _ => Failure::Status,
          };
+         log::info!("seen: registering {} account(s) failed: HTTP {}", ids.len(), response.status);
          failure.warn(&format!("HTTP {}", response.status));
          Err(failure)
       },
       Err(err) => {
+         log::info!("seen: registering {} account(s) failed: {err}", ids.len());
          Failure::Network.warn(&err.to_string());
          Err(Failure::Network)
       },

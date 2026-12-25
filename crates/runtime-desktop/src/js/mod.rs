@@ -5,12 +5,14 @@ pub mod commands;
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod composer;
 pub mod fonts;
+pub mod gif_picker;
 #[cfg(windows)]
 pub mod html_export;
 pub mod native;
 pub mod notice_bar;
 pub mod profile_badges;
 pub mod tabs;
+pub mod text_recolor;
 pub mod themes;
 pub mod ui;
 pub mod view;
@@ -161,6 +163,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    unload_server_tooltips(&registry, name);
    ui::unload_profile_sections(&registry, name);
    ui::unload_badge_decorations(&registry, name);
+   crate::elements::recolor::unload(name);
 
    for place in [Place::Members, Place::Headers, Place::Channels] {
       let mut decorations = registry.decorations(place).borrow_mut();

@@ -210,6 +210,7 @@ fn parse_rendered(
          color: None,
          tint: None,
          text_color: None,
+         text_oklab: false,
          icons: Vec::new(),
          side: Side::Start,
          header: false,
@@ -238,6 +239,7 @@ fn parse_rendered(
          .ok()
          .flatten()
          .map(to_argb);
+      let text_oklab = obj.get::<_, Option<String>>("textColorMix").ok().flatten().as_deref() == Some("oklab");
       let icons = parse_icons(obj, may_load);
       let row = crate::row_style::read(obj);
       if text.is_empty()
@@ -257,6 +259,7 @@ fn parse_rendered(
          color,
          tint,
          text_color,
+         text_oklab,
          icons,
          side: Side::Start,
          header: false,
@@ -2477,7 +2480,48 @@ struct PanelSpec<'js> {
    subtitle_pieces: Vec<PieceSpec<'js>>,
    lines:           Vec<Vec<PieceSpec<'js>>>,
    progress:        Option<(crate::user_panel::Progress, Option<Function<'js>>)>,
+   /// The inline volume slider: its level (0 to 1) and `onChange`.
+   volume:          Option<(f32, Function<'js>)>,
+   style:           crate::user_panel::Style,
    buttons:         Vec<ButtonSpec<'js>>,
+}
+
+/// The `style` object of a panel; keys it does not know, or of the wrong type, are ignored.
+fn read_style(panel: &Object<'_>) -> crate::user_panel::Style {
+   #[expect(clippy::cast_possible_truncation, reason = "px and weights are small")]
+   let number = |style: &Object<'_>, key: &str| {
+      style
+         .get::<_, Option<f64>>(key)
+         .ok()
+         .flatten()
+         .filter(|value| value.is_finite())
+         .map(|value| value as f32)
+   };
+   let text = |style: &Object<'_>, key: &str| style.get::<_, Option<String>>(key).ok().flatten();
+   let Some(style) = panel.get::<_, Option<Object<'_>>>("style").ok().flatten() else {
+      return crate::user_panel::Style::default();
+   };
+   let weight = number(&style, "titleWeight").or_else(|| {
+      match text(&style, "titleWeight")?.as_str() {
+         "normal" => Some(400.0),
+         "medium" => Some(500.0),
+         "semibold" => Some(600.0),
+         "bold" => Some(700.0),
+         _ => None,
+      }
+   });
+   crate::user_panel::Style {
+      title_color: text(&style, "titleColor"),
+      subtitle_color: text(&style, "subtitleColor"),
+      title_weight: weight,
+      title_size: number(&style, "titleSize"),
+      subtitle_size: number(&style, "subtitleSize"),
+      padding: number(&style, "padding"),
+      radius: number(&style, "radius"),
+      background: text(&style, "background"),
+      hover: text(&style, "hoverBackground"),
+      accent: text(&style, "accent"),
+   }
 }
 
 struct ButtonSpec<'js> {
@@ -2579,6 +2623,17 @@ fn read_panel<'js>(
       subtitle_pieces,
       lines,
       progress,
+      volume: match panel.get::<_, Option<Object<'js>>>("volume")? {
+         Some(volume) => {
+            #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
+            let value = volume.get::<_, Option<f64>>("value")?.unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+            volume
+               .get::<_, Option<Function<'js>>>("onChange")?
+               .map(|on_change| (value, on_change))
+         },
+         None => None,
+      },
+      style: read_style(panel),
       buttons,
    })
 }
@@ -2628,6 +2683,13 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
       });
       progress
    });
+   let volume = spec.volume.and_then(|(value, on_change)| {
+      let slider = hold(Handlers {
+         on_seek: Some(on_change),
+         ..Handlers::default()
+      })?;
+      Some(crate::user_panel::Volume { value, slider })
+   });
    let mut buttons = Vec::with_capacity(spec.buttons.len());
    for spec in spec.buttons {
       // A button is drawn pressable even without handlers, as before.
@@ -2655,6 +2717,8 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
       image_expanded: spec.image_expanded,
       background: spec.background,
       hover_controls: spec.hover_controls,
+      volume,
+      style: spec.style,
    });
 }
 
@@ -3267,6 +3331,7 @@ pub fn desktop_patch_api<'js>(
    api.set("fonts", crate::js::fonts::object(ctx, plugin)?)?;
    api.set("themes", crate::js::themes::object(ctx, plugin)?)?;
    api.set("spotify", spotify_object(ctx, plugin)?)?;
+   api.set("gifPicker", crate::js::gif_picker::object(ctx, plugin)?)?;
    api.set("ui", desktop_ui_object(ctx, plugin)?)
 }
 
@@ -3351,6 +3416,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "disableCallIdle",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
          disable_call_idle(&ctx, &idle_owner, &name)
+      })?,
+   )?;
+
+   let trust_owner = plugin.to_owned();
+   ui.set(
+      "alwaysTrust",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
+         always_trust(&ctx, &trust_owner, &name)
       })?,
    )?;
 
@@ -3600,6 +3673,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "addProfileSection",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_profile_section(&ctx, &section_owner, &options)
+      })?,
+   )?;
+   let recolor_owner = plugin.to_owned();
+   ui.set(
+      "addTextRecolor",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         super::text_recolor::add(&ctx, &recolor_owner, &options)
       })?,
    )?;
    // Placed by element ID, so absent where the layout hook was not found.
@@ -4018,6 +4098,17 @@ fn disable_call_idle<'js>(
       )
    })?;
    hold_handle(ctx, plugin, Hold::CallIdleOff(timer))
+}
+
+/// `phoenix.ui.alwaysTrust`, until the returned remover runs.
+fn always_trust<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str) -> rquickjs::Result<Function<'js>> {
+   let trust = name.parse::<crate::always_trust::Trust>().map_err(|()| {
+      Exception::throw_type(
+         ctx,
+         &format!("unknown link check {name:?}, expected \"domain\" or \"file\""),
+      )
+   })?;
+   hold_handle(ctx, plugin, Hold::AlwaysTrust(trust))
 }
 
 pub fn on_send<'js>(

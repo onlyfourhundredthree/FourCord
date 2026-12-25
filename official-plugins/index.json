@@ -32,6 +32,26 @@
     "sha256": "bdc76cc7d70c3e0481b9278b4341b844f19cf1f466513965633ba31460e4cece"
   },
   {
+    "id": "always-trust",
+    "name": "Her Zaman Güven",
+    "description": "Can sıkan güvenilmeyen alan adı ve şüpheli dosya pencerelerini kaldırır.",
+    "name_en": "AlwaysTrust",
+    "description_en": "Removes the annoying untrusted domain and suspicious file popup",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.0.1",
+    "sha256": "21c4e67794db6d203f2e3056055696b094527c1b00aa00d3b35058a86e42e617"
+  },
+  {
+    "id": "better-gif-picker",
+    "name": "Daha İyi GIF Seçici",
+    "description": "GIF seçici varsayılan olarak Favoriler kategorisinde açılır.",
+    "name_en": "BetterGifPicker",
+    "description_en": "Makes the gif picker open the favourite category by default",
+    "tags": ["Sohbet", "Araç"],
+    "version": "1.0.1",
+    "sha256": "e1788f29a06ed7dbfd2e5d3a8054835779601c1871433b545f0924d191bf0d04"
+  },
+  {
     "id": "character-counter",
     "name": "Karakter Sayacı",
     "description": "Mesaj kutusunun sağ altına canlı karakter sayacı ekler: yazdıkça sayı/sınır görünür, sınıra yaklaştıkça renk değişir, metin seçiliyken seçilen/sayı/sınır gösterilir.",
@@ -76,8 +96,8 @@
     "name": "Spotify Kontrolleri",
     "description": "Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.",
     "tags": ["Medya", "Araç"],
-    "version": "1.2.0",
-    "sha256": "87f73b27a2241e1c344f4f04961500fcdb5923506a64448c17031d069f646f8c"
+    "version": "1.4.0",
+    "sha256": "90d27bbf82273da6eeb6198dce7ce5a791391138cdc9c60b8b667881ea116aa4"
   },
   {
     "id": "permissions-viewer",
@@ -86,6 +106,16 @@
     "tags": ["Sosyal", "Araç"],
     "version": "1.5.0",
     "sha256": "17795b95e4bc5c6efc995d695f82feb44d37e1e79b54da42ce048e39b7a6c0be"
+  },
+  {
+    "id": "role-color-everywhere",
+    "name": "Her Yerde Rol Rengi",
+    "description": "Üyenin en üst renkli rolünün rengini mümkün olan her yere ekler.",
+    "name_en": "Role Color Everywhere",
+    "description_en": "Adds the top role color anywhere possible",
+    "tags": ["Sosyal", "Görünüm"],
+    "version": "1.2.0",
+    "sha256": "ccd0e4ee56499037ed1b4a5c7853ce5e4f942198db0f42d30ac8c7cc1a72e84c"
   },
   {
     "id": "valid-reply",

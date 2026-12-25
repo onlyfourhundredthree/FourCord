@@ -3,16 +3,23 @@
 //! row is, and added to the recorded paths so the Elements tree shows it.
 //!
 //! While a pick is armed the quad paint hook goes in, and each quad painted
-//! grows the bounds of every ID path on the window's stack: GPUI paints a
-//! container's quads under its own ID and its children's under theirs. Only
-//! a container that paints a quad, or holds one that does, has bounds.
+//! is kept, in paint order, with the ID path on the window's stack: GPUI
+//! paints a container's quads under its own ID and its children's under
+//! theirs. The click picks the path of the last quad painted under it, the
+//! topmost, as a browser hit-tests: not the smallest union of a path's
+//! quads, since every message row (any repeated element) shares one path
+//! and the union of its instances covers places none of them paints (live
+//! 102170 picked a `.. reveal el el el el` that was not under the click).
 //!
 //! On Windows the click is taken by `phoenix_ui_desktop`'s message hook on
 //! Discord's UI thread before GPUI sees it, and lands in [`picked`] there.
 //! The debug shell's poll of `/themes/elements` then reads the outcome.
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    sync::{
       Mutex,
       PoisonError,
@@ -39,9 +46,96 @@ use crate::elements::{
    recorded,
 };
 
-/// The ID paths, root first, and what each painted: `[left, top, right,
-/// bottom]` in GPUI's logical pixels.
-type Bounds = BTreeMap<Vec<Box<[u8]>>, [f32; 4]>;
+/// A rect, `[left, top, right, bottom]` in GPUI's logical pixels.
+type Rect = [f32; 4];
+
+/// A quad painted while a pick was armed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hit {
+   rect:  Rect,
+   /// None for a quad with a fill, hit anywhere inside; for one with only a
+   /// border, its inside, which the border goes around and is not hit. GPUI
+   /// paints a box's border as its own quad after its children, so a border
+   /// counted as filled would cover every child.
+   inner: Option<Rect>,
+   /// Its path's number in [`Painted::paths`].
+   path:  u32,
+}
+
+impl Hit {
+   fn holds(&self, [x, y]: [f32; 2]) -> bool {
+      let within = |rect: &Rect| rect[0] <= x && x < rect[2] && rect[1] <= y && y < rect[3];
+      within(&self.rect) && !self.inner.as_ref().is_some_and(within)
+   }
+}
+
+/// A [`Hit`]'s identity: its path's number and its rects' bits.
+type HitKey = (u32, [u32; 4], Option<[u32; 4]>);
+
+/// What was painted since the pick was armed: each ID path, root first, by
+/// number, and the quads, in the order each was first painted.
+///
+/// A quad painted again keeps its first place. Arming repaints the whole
+/// window once, but a later frame repaints only the views that changed (a
+/// hover is enough): GPUI replays a cached view's primitives without calling
+/// `paint_quad`, so such a frame paints the window's backgrounds again and
+/// not the cached content over them. Taken as new, those backgrounds would
+/// be the topmost everywhere.
+#[derive(Debug, Default)]
+struct Painted {
+   paths: BTreeMap<Vec<Box<[u8]>>, u32>,
+   seen:  BTreeSet<HitKey>,
+   hits:  Vec<Hit>,
+}
+
+impl Painted {
+   const fn new() -> Self {
+      Self {
+         paths: BTreeMap::new(),
+         seen:  BTreeSet::new(),
+         hits:  Vec::new(),
+      }
+   }
+
+   /// Keeps a quad painted under `names`, unless it was painted already, or
+   /// [`MOST_HITS`] quads or [`MOST_BOUNDS`] paths are kept.
+   fn add(&mut self, names: &[Box<[u8]>], rect: Rect, inner: Option<Rect>) {
+      if self.hits.len() >= MOST_HITS {
+         return;
+      }
+      let path = if let Some(&path) = self.paths.get(names) {
+         path
+      } else if self.paths.len() < MOST_BOUNDS {
+         #[expect(clippy::cast_possible_truncation, reason = "below MOST_BOUNDS")]
+         let path = self.paths.len() as u32;
+         self.paths.insert(names.to_vec(), path);
+         path
+      } else {
+         return;
+      };
+      if self.seen.insert((path, rect.map(f32::to_bits), inner.map(|inner| inner.map(f32::to_bits)))) {
+         self.hits.push(Hit { rect, inner, path });
+      }
+   }
+
+   /// The topmost quad under `at`, the last painted, and its path.
+   fn topmost(&self, at: [f32; 2]) -> Option<(&Hit, &Vec<Box<[u8]>>)> {
+      let hit = self.hits.iter().rev().find(|hit| hit.holds(at))?;
+      let path = self.paths.iter().find(|&(_, &path)| path == hit.path)?.0;
+      Some((hit, path))
+   }
+
+   /// How many quads were painted under path `path`, and their union.
+   fn union(&self, path: u32) -> (usize, Rect) {
+      self.hits.iter().filter(|hit| hit.path == path).fold(
+         (0, [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY]),
+         |(count, had), hit| {
+            let rect = hit.rect;
+            (count + 1, [had[0].min(rect[0]), had[1].min(rect[1]), had[2].max(rect[2]), had[3].max(rect[3])])
+         },
+      )
+   }
+}
 
 /// Whether a pick is armed.
 static PICKING: AtomicBool = AtomicBool::new(false);
@@ -54,10 +148,13 @@ const PICK_TIMEOUT: Duration = Duration::from_secs(30);
 static PICKS: AtomicU64 = AtomicU64::new(0);
 /// What the last pick landed on, if anything.
 static PICKED: Mutex<Option<Vec<String>>> = Mutex::new(None);
-/// The bounds painted since the pick was armed.
-static BOUNDS: Mutex<Bounds> = Mutex::new(BTreeMap::new());
-/// How many paths a pick keeps bounds for: some IDs carry a number.
+/// The quads painted since the pick was armed.
+static PAINTED: Mutex<Painted> = Mutex::new(Painted::new());
+/// How many paths a pick keeps quads for: some IDs carry a number.
 const MOST_BOUNDS: usize = 8192;
+/// How many quads a pick keeps, the first painted: a quad painted again is
+/// not kept twice.
+const MOST_HITS: usize = 1 << 16;
 /// The quads painted since the pick was armed, for the log: all of them,
 /// those without a size, and those under an ID stack without a name.
 static QUADS: AtomicU64 = AtomicU64::new(0);
@@ -133,7 +230,7 @@ fn expired(armed_at: Option<Instant>, now: Instant) -> bool {
 /// timed out first, so the debug shell's poll sees it is no longer picking.
 pub(super) fn picks() -> (u64, Option<Vec<String>>) {
    if PICKING.load(Ordering::Acquire) && !picking() && PICKING.swap(false, Ordering::AcqRel) {
-      let paths = std::mem::take(&mut *BOUNDS.lock().unwrap_or_else(PoisonError::into_inner)).len();
+      let paths = std::mem::take(&mut *PAINTED.lock().unwrap_or_else(PoisonError::into_inner)).paths.len();
       log::info!("devtools: pick timed out; {}", Tally::take().line(paths));
       #[cfg(windows)]
       phoenix_ui_desktop::pick_click(false);
@@ -152,7 +249,7 @@ pub fn pick(on: bool) -> Recorded {
       && cfg!(windows)
       && FOUND.get().is_some()
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none();
-   BOUNDS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+   *PAINTED.lock().unwrap_or_else(PoisonError::into_inner) = Painted::new();
    let _ = Tally::take();
    RETRIED.store(false, Ordering::Release);
    HOOKED.store(false, Ordering::Release);
@@ -204,11 +301,11 @@ const fn why_empty(hooked: bool, tally: Tally) -> &'static str {
 #[cfg_attr(not(windows), expect(dead_code, reason = "only Windows takes the click"))]
 fn picked(at: Option<[f32; 2]>) {
    PICKING.store(false, Ordering::Release);
-   let bounds = std::mem::take(&mut *BOUNDS.lock().unwrap_or_else(PoisonError::into_inner));
+   let painted = std::mem::take(&mut *PAINTED.lock().unwrap_or_else(PoisonError::into_inner));
    let tally = Tally::take();
    let hooked = HOOKED.load(Ordering::Acquire);
-   log::info!("{}", tally.line(bounds.len()));
-   if bounds.is_empty() && at.is_some() {
+   log::info!("{}", tally.line(painted.paths.len()));
+   if painted.hits.is_empty() && at.is_some() {
       log::warn!("pick: nothing painted was recorded: {}", why_empty(hooked, tally));
    }
    let Some(at) = at else {
@@ -219,7 +316,7 @@ fn picked(at: Option<[f32; 2]>) {
    // Nothing painted was seen: the hook went in after the last frame, or no
    // frame was painted since. The click is let go once, the pick stays armed
    // (its timeout running on), and the next flush hooks and redraws again.
-   if bounds.is_empty() && !RETRIED.swap(true, Ordering::AcqRel) && picking_again() {
+   if painted.hits.is_empty() && !RETRIED.swap(true, Ordering::AcqRel) && picking_again() {
       log::info!(
          "devtools: picked at {:.0},{:.0} before anything painted was recorded; click again",
          at[0],
@@ -227,32 +324,38 @@ fn picked(at: Option<[f32; 2]>) {
       );
       return;
    }
-   let path = smallest(&bounds, at).map(|path| {
+   let topmost = painted.topmost(at);
+   let path = topmost.map(|(_, path)| {
       path
          .iter()
          .map(|name| String::from_utf8_lossy(name).into_owned())
          .collect::<Vec<_>>()
    });
+   log::info!("{}", hit_line(&painted, topmost.map(|(hit, _)| hit)));
    log::info!(
       "devtools: picked at {:.0},{:.0} of {} painted paths: {}",
       at[0],
       at[1],
-      bounds.len(),
+      painted.paths.len(),
       path.as_ref().map_or_else(|| "nothing".to_owned(), |path| path.join(" ")),
    );
+   // The tree selects the picked path as its row: it gets one even past
+   // `MOST_SEEN`, since a full recording would otherwise leave it out.
    if let Some(path) = &path {
       let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-      if !seen.contains_key(path) && seen.len() < MOST_SEEN {
+      if !seen.contains_key(path) && seen.len() <= MOST_SEEN {
          seen.insert(path.clone(), 0);
       }
    }
    PICKED.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&path);
-   PICKS.fetch_add(1, Ordering::AcqRel);
+   // Lit before the count moves, so the debug shell's poll that sees the new
+   // pick (its last while picking) already has the row to select.
    if path.is_some() {
       light(path);
    } else {
       wake();
    }
+   PICKS.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Arms the pick again for one more click, unless it timed out meanwhile,
@@ -306,32 +409,51 @@ pub(super) unsafe fn quad(window: usize, quad: usize) {
       NAMELESS.fetch_add(1, Ordering::Relaxed);
       return;
    }
-   let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
-   grow(&mut bounds, &names, [left, top, left + width, top + height]);
-}
-
-/// Grows the bounds of each path from the root down to `names` by `rect`.
-fn grow(bounds: &mut Bounds, names: &[Box<[u8]>], rect: [f32; 4]) {
-   for len in 1..=names.len() {
-      if let Some(had) = bounds.get_mut(&names[..len]) {
-         *had = [had[0].min(rect[0]), had[1].min(rect[1]), had[2].max(rect[2]), had[3].max(rect[3])];
-      } else if bounds.len() < MOST_BOUNDS {
-         bounds.insert(names[..len].to_vec(), rect);
-      }
+   let read = |at: usize| {
+      // SAFETY: four `f32`s of the caller's quad at `at`, which the locator
+      // found and checked lie within its `shape.bytes` (`QuadShape::fits`).
+      unsafe { (quad as *const u8).add(at).cast::<[f32; 4]>().read_unaligned() }
+   };
+   // SAFETY: the background's tag word, at `shape.background` within the
+   // quad's `shape.bytes`, as above.
+   let tag = unsafe { (quad as *const u8).add(shape.background).cast::<u32>().read_unaligned() };
+   // A gradient or pattern (a tag past solid's) or a solid color with alpha
+   // fills; the same test the box rules use.
+   let filled = tag != 0 || read(shape.solid())[3] > 0.0;
+   // `Edges`: top, right, bottom, left.
+   let [over, right, under, left_edge] =
+      read(shape.border_widths).map(|width| if width.is_finite() { width.max(0.0) } else { 0.0 });
+   let rect = [left, top, left + width, top + height];
+   let inner = (!filled).then_some([rect[0] + left_edge, rect[1] + over, rect[2] - right, rect[3] - under]);
+   if inner.is_some() && over + right + under + left_edge <= 0.0 {
+      // Neither filled nor bordered: paints nothing a click lands on.
+      return;
    }
+   PAINTED.lock().unwrap_or_else(PoisonError::into_inner).add(&names, rect, inner);
 }
 
-/// The path whose bounds hold `at` and are the smallest, the deeper of two
-/// the same size.
-fn smallest(bounds: &Bounds, [x, y]: [f32; 2]) -> Option<&Vec<Box<[u8]>>> {
-   let area = |rect: &[f32; 4]| (rect[2] - rect[0]) * (rect[3] - rect[1]);
-   bounds
-      .iter()
-      .filter(|(_, rect)| rect[0] <= x && x < rect[2] && rect[1] <= y && y < rect[3])
-      .min_by(|(a, rect_a), (b, rect_b)| {
-         area(rect_a).total_cmp(&area(rect_b)).then_with(|| b.len().cmp(&a.len()))
-      })
-      .map(|(path, _)| path)
+/// The diagnostic line of a click: the quad it hit, filled or a border,
+/// and how many quads its path painted, with their union, which the old
+/// smallest-union pick went by.
+fn hit_line(painted: &Painted, hit: Option<&Hit>) -> String {
+   let Some(hit) = hit else {
+      return format!("pick: no quad of the {} kept holds the click", painted.hits.len());
+   };
+   let (count, union) = painted.union(hit.path);
+   format!(
+      "pick: hit quad [{:.1}, {:.1}, {:.1}, {:.1}] ({}) of {} kept; its path painted {count} quads, their union \
+       [{:.1}, {:.1}, {:.1}, {:.1}]",
+      hit.rect[0],
+      hit.rect[1],
+      hit.rect[2],
+      hit.rect[3],
+      if hit.inner.is_some() { "border" } else { "filled" },
+      painted.hits.len(),
+      union[0],
+      union[1],
+      union[2],
+      union[3],
+   )
 }
 
 #[cfg(test)]
@@ -342,26 +464,61 @@ mod tests {
       path.iter().map(|name| Box::from(name.as_bytes())).collect()
    }
 
-   #[test]
-   fn a_quad_grows_its_path_and_every_parent() {
-      let mut bounds = Bounds::new();
-      grow(&mut bounds, &names(&["app", "chat"]), [10.0, 10.0, 20.0, 20.0]);
-      grow(&mut bounds, &names(&["app", "rail"]), [0.0, 0.0, 5.0, 50.0]);
-      assert_eq!(bounds[&names(&["app"])], [0.0, 0.0, 20.0, 50.0]);
-      assert_eq!(bounds[&names(&["app", "chat"])], [10.0, 10.0, 20.0, 20.0]);
+   fn picked(painted: &Painted, at: [f32; 2]) -> Option<Vec<Box<[u8]>>> {
+      painted.topmost(at).map(|(_, path)| path.clone())
    }
 
    #[test]
-   fn the_smallest_container_under_the_point_is_picked() {
-      let mut bounds = Bounds::new();
-      grow(&mut bounds, &names(&["app"]), [0.0, 0.0, 100.0, 100.0]);
-      grow(&mut bounds, &names(&["app", "chat"]), [10.0, 10.0, 60.0, 60.0]);
-      grow(&mut bounds, &names(&["app", "chat", "row"]), [10.0, 10.0, 60.0, 20.0]);
-      let picked = |at| smallest(&bounds, at).cloned();
-      assert_eq!(picked([15.0, 15.0]), Some(names(&["app", "chat", "row"])));
-      assert_eq!(picked([15.0, 40.0]), Some(names(&["app", "chat"])));
-      assert_eq!(picked([90.0, 90.0]), Some(names(&["app"])));
-      assert_eq!(picked([200.0, 5.0]), None);
+   fn the_topmost_quad_under_the_point_is_picked() {
+      let mut painted = Painted::new();
+      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      painted.add(&names(&["app", "chat"]), [10.0, 10.0, 60.0, 60.0], None);
+      painted.add(&names(&["app", "chat", "row"]), [10.0, 10.0, 60.0, 20.0], None);
+      // A popover over the chat, painted last, though bigger than the row.
+      painted.add(&names(&["layer", "popover"]), [50.0, 0.0, 90.0, 40.0], None);
+      assert_eq!(picked(&painted, [15.0, 15.0]), Some(names(&["app", "chat", "row"])));
+      assert_eq!(picked(&painted, [15.0, 40.0]), Some(names(&["app", "chat"])));
+      assert_eq!(picked(&painted, [55.0, 15.0]), Some(names(&["layer", "popover"])));
+      assert_eq!(picked(&painted, [90.0, 90.0]), Some(names(&["app"])));
+      assert_eq!(picked(&painted, [200.0, 5.0]), None);
+   }
+
+   #[test]
+   fn rows_sharing_a_path_are_not_one_union() {
+      // Live 102170: every message row's parts share a path, and the union
+      // of two rows' small part covered the row between them.
+      let mut painted = Painted::new();
+      let part = names(&["chat", "row", "reveal"]);
+      painted.add(&names(&["chat", "row"]), [0.0, 0.0, 100.0, 90.0], None);
+      painted.add(&part, [0.0, 0.0, 10.0, 10.0], None);
+      painted.add(&part, [0.0, 80.0, 10.0, 90.0], None);
+      assert_eq!(picked(&painted, [5.0, 45.0]), Some(names(&["chat", "row"])));
+      assert_eq!(picked(&painted, [5.0, 85.0]), Some(part.clone()));
+      let (count, union) = painted.union(painted.topmost([5.0, 85.0]).map(|(hit, _)| hit.path).unwrap_or(9));
+      assert_eq!((count, union), (2, [0.0, 0.0, 10.0, 90.0]));
+   }
+
+   #[test]
+   fn a_border_is_hit_on_the_border_only() {
+      let mut painted = Painted::new();
+      painted.add(&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], None);
+      painted.add(&names(&["pane", "item"]), [10.0, 10.0, 90.0, 90.0], None);
+      // The pane's border, painted after its children.
+      painted.add(&names(&["pane"]), [0.0, 0.0, 100.0, 100.0], Some([1.0, 1.0, 99.0, 99.0]));
+      assert_eq!(picked(&painted, [50.0, 50.0]), Some(names(&["pane", "item"])));
+      assert_eq!(picked(&painted, [0.5, 50.0]), Some(names(&["pane"])));
+   }
+
+   #[test]
+   fn a_quad_painted_again_keeps_its_place() {
+      // A later frame that repaints only what changed paints the background
+      // again but replays the cached content over it without a quad.
+      let mut painted = Painted::new();
+      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      painted.add(&names(&["app", "row"]), [0.0, 0.0, 100.0, 10.0], None);
+      painted.add(&names(&["app"]), [0.0, 0.0, 100.0, 100.0], None);
+      assert_eq!(painted.hits.len(), 2);
+      assert_eq!(picked(&painted, [5.0, 5.0]), Some(names(&["app", "row"])));
    }
 
    #[test]
@@ -402,10 +559,4 @@ mod tests {
       );
    }
 
-   #[test]
-   fn the_deeper_of_two_the_same_size_is_picked() {
-      let mut bounds = Bounds::new();
-      grow(&mut bounds, &names(&["app", "wrap", "inner"]), [0.0, 0.0, 10.0, 10.0]);
-      assert_eq!(smallest(&bounds, [5.0, 5.0]).cloned(), Some(names(&["app", "wrap", "inner"])));
-   }
 }

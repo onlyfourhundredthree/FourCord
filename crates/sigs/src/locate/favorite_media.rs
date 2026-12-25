@@ -1033,9 +1033,12 @@ fn extension_calls(ix: &Index<'_>, abi: Abi, func: usize) -> Vec<usize> {
 
 /// The builder's one `gif` extension test for an attachment, and the one in
 /// the embed media helper, which only the builder calls. The item push and
-/// attachment favorite helpers test too and have other callers.
+/// attachment favorite helpers test too and have other callers. From 102209
+/// the builder also passes `("gif", 3)` to a `str` pattern search, so where
+/// it has more than one such call the test is the one into the helper the
+/// embed test calls.
 fn extension_checks(ix: &Index<'_>, abi: Abi, build: Func<'_>) -> Found<(usize, usize)> {
-   let site = only(extension_calls(ix, abi, build.start), "builder gif extension tests")?;
+   let mut sites = extension_calls(ix, abi, build.start);
    let mut callees = build.calls();
    callees.sort_unstable();
    callees.dedup();
@@ -1050,7 +1053,21 @@ fn extension_checks(ix: &Index<'_>, abi: Abi, build: Func<'_>) -> Found<(usize, 
       })
       .flat_map(|callee| extension_calls(ix, abi, callee))
       .collect();
-   Ok((site, only(embed, "embed gif extension tests")?))
+   let embed = only(embed, "embed gif extension tests")?;
+   if sites.len() > 1 {
+      let target = |site: usize| {
+         ix.function(site).and_then(|func| {
+            func.steps().iter().find(|s| s.at == site).and_then(|s| match s.op {
+               Op::Call(to) => Some(to),
+               _ => None,
+            })
+         })
+      };
+      let test = target(embed);
+      sites.retain(|&site| test.is_some() && target(site) == test);
+   }
+   let site = only(sites, "builder gif extension tests")?;
+   Ok((site, embed))
 }
 
 /// Whether `func` stores a cleared `video` flag beside a `GifFavorite`'s width

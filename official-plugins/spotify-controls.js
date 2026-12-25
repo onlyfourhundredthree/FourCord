@@ -1,5 +1,5 @@
 // @description Kanal listesinin altına Spotify oynatıcısı ekler: kapak, parça, ilerleme çubuğu, oynat/duraklat, önceki/sonraki, karıştır ve tekrar. Discord'a bağlı Spotify hesabını kullanır; Spotify Premium gerekir.
-// @version 1.2.0
+// @version 1.4.0
 // @author 1078973188718993418
 // @platform desktop
 // @permissions discord http
@@ -45,11 +45,17 @@ const settings = phoenix.settings.define({
     default: true,
     title: L("Kapak resmini göster", "Show album art"),
   },
+  showVolume: {
+    type: "switch",
+    default: true,
+    title: L("Ses düğmelerini göster", "Show volume buttons"),
+    description: L("Ses kısma ve açma düğmeleri ile düzeyi gösterir.", "Volume down/up buttons that show the level."),
+  },
   startMinimized: {
     type: "switch",
     default: false,
     title: L("Küçük başlat", "Start minimized"),
-    description: L("Oynatıcı küçültülmüş (tek satır) açılır.", "The player starts collapsed to a single line."),
+    description: L("Oynatıcı küçük kapakla (daha az yer kaplayarak) açılır.", "The player starts with a small cover, taking less room."),
   },
   previousButtonRestartsTrack: {
     type: "switch",
@@ -72,6 +78,10 @@ const IDLE_POLL_MS = 15000;
 const TICK_MS = 1000;
 const AUTO_HIDE_MS = 5 * 60 * 1000;
 const DEBOUNCE_MS = 300;
+const VOLUME_DEBOUNCE_MS = 150;
+/// Wait before re-reading the player after a command, so the panel catches up quickly.
+const REPOLL_MS = 300;
+const SPOTIFY_GREEN = "#1db954";
 
 const icon = (d) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="${d}"/></svg>`;
@@ -86,16 +96,20 @@ const ICONS = {
   collapse: icon("M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"),
   expand: icon("M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"),
   repeat: icon("M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"),
+  volDown: icon("M18.5 12A4.5 4.5 0 0 0 16 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z"),
+  volUp: icon(
+    "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
+  ),
 };
 
 let token = null; // { value, expires }
 let accountId = null;
 let state = null; // last /me/player reply, plus `at` (ms) it was read
 let stopped = false;
-let busy = false;
-let expanded = false;
-// Compact (one line) mode: the last choice is kept in storage; with no choice yet the
+let volumePending = false; // a volume change is waiting out its debounce: polls keep the local level
+// Minimized mode (small cover, same controls): the last choice is kept in storage; with no choice yet the
 // "start minimized" setting decides.
+let volumeOpen = false;
 let minimized = phoenix.storage.get("minimized") ?? !!settings.startMinimized;
 let lastSig = "null";
 let playingSince = 0; // when is_playing last changed, for the 5 min auto-hide
@@ -228,7 +242,10 @@ async function refresh() {
   try {
     const res = await spotify("GET");
     // 204: nothing is playing on any device.
+    const volume = state?.device?.volume_percent;
     state = res.status === 200 ? { ...res.json(), at: Date.now() } : null;
+    // A slider/button change not yet sent would jump back to the old level.
+    if (volumePending && state?.device && volume != null) state.device.volume_percent = volume;
     fallbackDevice = null;
   } catch (_) {
     state = null;
@@ -240,11 +257,15 @@ async function refresh() {
   }
 }
 
-// `patch` is merged into the local state on success (volume and shuffle only); every other
-// command waits for the next read, since Spotify applies it a moment later.
-async function act(method, path, query, patch) {
-  if (busy) return;
-  busy = true;
+// Optimistic: `patch` is merged into the local state and drawn at once, before the request
+// goes out; a quick re-read (REPOLL_MS later) then replaces the guess with Spotify's answer
+// (and a failed command is undone by it). `again` adds a second read for a track change.
+async function act(method, path, query, patch, again = false) {
+  if (state && patch) {
+    const progress = state.item ? currentProgress() : state.progress_ms;
+    state = { ...state, progress_ms: progress, ...patch, at: Date.now() };
+    render();
+  }
   try {
     const res = await spotify(method, path, await deviceQuery(query));
     if (!res.ok) {
@@ -253,18 +274,17 @@ async function act(method, path, query, patch) {
           ? L("Spotify Premium gerekli", "Spotify Premium is required")
           : L("Spotify komutu başarısız", "Spotify command failed"),
       );
-    } else if (state && patch) {
-      state = { ...state, ...patch, at: Date.now() };
     }
   } catch (_) {
     phoenix.ui.toast(L("Spotify'a ulaşılamadı", "Could not reach Spotify"));
-  } finally {
-    busy = false;
   }
-  render();
-  await phoenix.sleep(600);
-  await refresh();
-  render();
+  for (const wait of again ? [REPOLL_MS, 700] : [REPOLL_MS]) {
+    await phoenix.sleep(wait);
+    if (stopped) return;
+    lastPoll = Date.now();
+    await refresh();
+    render();
+  }
 }
 
 const fmt = (ms) => {
@@ -316,13 +336,15 @@ const piece = (type, id, name) =>
 function setVolume(percent) {
   if (state) state = { ...state, device: { ...state.device, volume_percent: percent } };
   const gen = ++volumeGen;
+  volumePending = true;
   // QuickJS has no setTimeout: a newer call makes this one drop out after the wait.
   (async () => {
-    await phoenix.sleep(DEBOUNCE_MS);
+    await phoenix.sleep(VOLUME_DEBOUNCE_MS);
     if (gen !== volumeGen || stopped) return;
     try {
       await spotify("PUT", "/volume", await deviceQuery(`?volume_percent=${percent}`));
     } catch (_) {}
+    if (gen === volumeGen) volumePending = false;
   })();
 }
 
@@ -400,10 +422,12 @@ function onSeek(fraction) {
 
 function previous() {
   if (settings.previousButtonRestartsTrack && currentProgress() > 3000) {
-    return act("PUT", "/seek", "?position_ms=0");
+    return act("PUT", "/seek", "?position_ms=0", { progress_ms: 0 });
   }
-  return act("POST", "/previous");
+  return act("POST", "/previous", "", { progress_ms: 0, is_playing: true }, true);
 }
+
+const next = () => act("POST", "/next", "", { progress_ms: 0, is_playing: true }, true);
 
 function buildPanel() {
   const item = state?.item;
@@ -448,36 +472,42 @@ function buildPanel() {
   const playButton = {
     label: playing ? L("Duraklat", "Pause") : L("Oynat", "Play"),
     icon: playing ? ICONS.pause : ICONS.play,
-    onPress: () => act("PUT", playing ? "/pause" : "/play", ""),
+    onPress: () => act("PUT", playing ? "/pause" : "/play", "", { is_playing: !playing }),
   };
-  if (minimized) {
-    // Compact: "track – artist" on one line, with play/pause and the expand button.
-    const title = [piece(type, item.id, item.name)];
-    if (artists.length) {
-      title.push({ text: " – " });
-      artists.forEach((a, i) => {
-        if (i) title.push({ text: ", " });
-        title.push(piece("artist", a.id, a.name));
-      });
-    }
-    return {
-      background: big ?? cover,
-      hoverControls: !!settings.hoverControls,
-      title,
-      buttons: [playButton, toggle],
-    };
-  }
-
+  const volume = state.device.volume_percent;
+  const canVolume = settings.showVolume && volume != null && state.device.supports_volume !== false;
+  // One speaker button toggles the inline slider; its badge shows the level.
+  const volumeButtons = canVolume
+    ? [
+        {
+          label: L("Ses", "Volume"),
+          icon: ICONS.volUp,
+          active: volumeOpen,
+          badge: `${volume}`,
+          onPress: () => {
+            volumeOpen = !volumeOpen;
+            render();
+          },
+        },
+      ]
+    : [];
   const panel = {
-    image: settings.showArt ? (expanded ? (big ?? cover) : cover) : undefined,
-    imageExpanded: expanded && !!settings.showArt,
-    onImagePress: () => {
-      expanded = !expanded;
-      render();
-    },
+    // Minimized only shrinks the cover to the small one beside the text; every control stays.
+    image: settings.showArt ? (minimized ? cover : (big ?? cover)) : undefined,
+    imageExpanded: !minimized && !!settings.showArt,
+    onImagePress: () => album?.id && open("album", album.id),
     onImageContextMenu: () => coverMenu(album, big ?? cover),
     background: big ?? cover,
     hoverControls: !!settings.hoverControls,
+    style: {
+      titleWeight: "bold",
+      subtitleColor: "muted",
+      padding: 10,
+      radius: 12,
+      accent: SPOTIFY_GREEN,
+      hoverBackground: "#ffffff1a",
+    },
+    volume: canVolume && volumeOpen ? { value: volume / 100, onChange: (f) => { setVolume(Math.round(f * 100)); render(); } } : undefined,
     title: [piece(type, item.id, item.name)],
     progress: settings.showProgress
       ? {
@@ -499,14 +529,15 @@ function buildPanel() {
       },
       { label: L("Önceki", "Previous"), icon: ICONS.prev, onPress: previous },
       playButton,
-      { label: L("Sonraki", "Next"), icon: ICONS.next, onPress: () => act("POST", "/next") },
+      { label: L("Sonraki", "Next"), icon: ICONS.next, onPress: next },
       {
         label: L("Tekrarla", "Repeat"),
         icon: ICONS.repeat,
         active: repeat !== "off",
         badge: repeat === "track" ? "1" : undefined,
-        onPress: () => act("PUT", "/repeat", `?state=${nextRepeat}`),
+        onPress: () => act("PUT", "/repeat", `?state=${nextRepeat}`, { repeat_state: nextRepeat }),
       },
+      ...volumeButtons,
       toggle,
     ],
   };

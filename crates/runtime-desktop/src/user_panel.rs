@@ -37,7 +37,6 @@ use phoenix_sigs::locate::user_panel::{
 };
 
 use crate::{
-   accessories,
    health::Outcome,
    gpui::{
       RawDiv,
@@ -88,6 +87,34 @@ pub struct Progress {
    pub seek:  Option<u64>,
 }
 
+/// An inline volume slider under the progress bar: `value` (0 to 1), and the id its
+/// drags report under (as [`Press::Seek`]).
+pub struct Volume {
+   pub value:  f32,
+   pub slider: u64,
+}
+
+/// Optional looks of a panel. Colors are `#rrggbb`, `#rrggbbaa` or a theme token (`text`,
+/// `strong`, `muted`, `accent`, `border`, `icon`, `surface`); one that does not parse is
+/// ignored, so the theme's own shows.
+#[derive(Default)]
+pub struct Style {
+   pub title_color:    Option<String>,
+   pub subtitle_color: Option<String>,
+   /// Font weight of the title (400 to 900); 600 when unset.
+   pub title_weight:   Option<f32>,
+   pub title_size:     Option<f32>,
+   pub subtitle_size:  Option<f32>,
+   /// The card's padding and corner radius, in px.
+   pub padding:        Option<f32>,
+   pub radius:         Option<f32>,
+   /// The card's own background, and the one behind a hovered button.
+   pub background:     Option<String>,
+   pub hover:          Option<String>,
+   /// The progress bar's fill and the active buttons' color.
+   pub accent:         Option<String>,
+}
+
 /// A run of text in a panel line, pressable when it has an id.
 pub struct Piece {
    pub text: String,
@@ -128,6 +155,8 @@ pub struct Panel {
    pub background:      Option<String>,
    /// Shows the buttons only while the pointer is over them.
    pub hover_controls:  bool,
+   pub volume:          Option<Volume>,
+   pub style:           Style,
 }
 
 static PANELS: Mutex<Vec<Panel>> = Mutex::new(Vec::new());
@@ -201,6 +230,7 @@ const SEEK_PX: f32 = SLIDER_PX + TIMES_GAP_PX + TIMES_PX;
 const BACKGROUND_OPACITY: f32 = 0.25;
 /// The card's rounding, which its background image follows.
 const CARD_RADIUS_PX: f32 = 8.0;
+const CARD_PADDING_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -219,10 +249,43 @@ fn height(panel: &Panel) -> f32 {
    if let Some(progress) = &panel.progress {
       px += GAP_PX + if progress.seek.is_some() && seekable() { SEEK_PX } else { PROGRESS_PX };
    }
+   if panel.volume.is_some() && seekable() {
+      px += GAP_PX + SLIDER_PX;
+   }
    if !panel.buttons.is_empty() {
       px += GAP_PX + BUTTONS_PX;
    }
-   px
+   // The frame counts the default 8 px padding on each side.
+   px + 2.0 * (padding(panel) - CARD_PADDING_PX)
+}
+
+fn padding(panel: &Panel) -> f32 {
+   panel.style.padding.map_or(CARD_PADDING_PX, |px| px.clamp(0.0, 24.0))
+}
+
+/// A style color: a hex value or a theme token.
+fn resolve(spec: Option<&str>, palette: &mana_theme::FourCordPalette) -> Option<[f32; 4]> {
+   let spec = spec?.trim();
+   let token = |color| Some(mana_theme::color_to_hsla(color, None));
+   match spec {
+      "text" | "strong" => return token(palette.text),
+      "muted" => return token(palette.text_muted),
+      "accent" => return token(palette.accent),
+      "border" => return token(palette.border),
+      "icon" => return token(palette.icon),
+      "surface" => return token(palette.bg_surface),
+      _ => {},
+   }
+   let hex = spec.strip_prefix('#')?;
+   if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
+      return None;
+   }
+   let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+   let mut color = phoenix_themes::Color::rgb(byte(0)?, byte(2)?, byte(4)?);
+   if hex.len() == 8 {
+      color.a = byte(6)?;
+   }
+   token(color)
 }
 
 /// Hooks the user panel render from [`crate::prepare`], after the composer
@@ -385,7 +448,35 @@ pub fn set(panel: Panel) {
       Err(at) => panels.insert(at, panel),
    }
    drop(panels);
-   accessories::invalidate_discord_windows();
+   redraw_now();
+}
+
+/// Redraws Discord's windows for a panel change without the 100 ms gap
+/// `accessories::invalidate_discord_windows` keeps between redraws (which held a press's
+/// answer back after the second-by-second progress redraw). Updates that come in while a
+/// redraw runs share the one after it.
+fn redraw_now() {
+   static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+   static WORKER: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+   if PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+      return;
+   }
+   let worker = WORKER.get_or_init(|| {
+      let (tx, rx) = mpsc::channel::<()>();
+      let _ = std::thread::Builder::new()
+         .name("fourcord-panel-redraw".to_owned())
+         .spawn(move || {
+            while rx.recv().is_ok() {
+               PENDING.store(false, std::sync::atomic::Ordering::Release);
+               modal::force_redraw();
+            }
+         });
+      tx
+   });
+   if worker.send(()).is_err() {
+      PENDING.store(false, std::sync::atomic::Ordering::Release);
+      modal::force_redraw();
+   }
 }
 
 pub fn remove(ids: &[u64]) {
@@ -394,7 +485,7 @@ pub fn remove(ids: &[u64]) {
    panels.retain(|panel| !ids.contains(&panel.id));
    if panels.len() != before {
       drop(panels);
-      accessories::invalidate_discord_windows();
+      redraw_now();
    }
 }
 
@@ -476,9 +567,14 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
    let palette = mana_theme::fourcord_palette();
    let line = mana_theme::color_to_hsla(palette.border, None);
    let icon = mana_theme::color_to_hsla(palette.icon, None);
-   let accent = mana_theme::color_to_hsla(palette.accent, None);
+   let style = &panel.style;
+   let accent = resolve(style.accent.as_deref(), &palette)
+      .unwrap_or_else(|| mana_theme::color_to_hsla(palette.accent, None));
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
-   let surface = mana_theme::color_to_hsla(palette.bg_surface, Some(1.0));
+   let surface = resolve(style.background.as_deref(), &palette)
+      .unwrap_or_else(|| mana_theme::color_to_hsla(palette.bg_surface, Some(1.0)));
+   let radius = style.radius.map_or(CARD_RADIUS_PX, |px| px.clamp(0.0, 32.0));
+   let hover = resolve(style.hover.as_deref(), &palette);
    let mut card = v_stack(GAP_PX)?;
    style_div(&mut card, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
@@ -491,14 +587,14 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
       s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
-      s.lengths(&s.at.padding, gpui_px(8.0));
-      s.lengths(&s.at.corner_radii, gpui_px(CARD_RADIUS_PX));
+      s.lengths(&s.at.padding, gpui_px(padding(panel)));
+      s.lengths(&s.at.corner_radii, gpui_px(radius));
       s.solid_background(surface);
       s.length(s.at.border_widths[2], gpui_px(1.0));
       s.hsla(s.at.border_color, line);
    });
    if let Some(url) = &panel.background {
-      card = push_div(card, background(url)?);
+      card = push_div(card, background(url, radius)?);
    }
    if panel.image_expanded
       && let Some(url) = &panel.image
@@ -509,6 +605,11 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
    if let Some(progress) = &panel.progress {
       card = push_div(card, progress_bar(panel.id, progress, line, accent, muted)?);
    }
+   if let Some(volume) = &panel.volume
+      && let Some(row) = volume_row(panel.id, volume)
+   {
+      card = push_div(card, row);
+   }
    if !panel.buttons.is_empty() {
       let mut row = h_row(0.0, true)?;
       style_div(&mut row, |s| {
@@ -517,9 +618,9 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
          s.float(s.at.flex_shrink, 0.0);
          s.set(s.at.align_items, ALIGN_CENTER);
       });
-      for button in &panel.buttons {
+      for (at, button) in panel.buttons.iter().enumerate() {
          let color = if button.active { accent } else { icon };
-         if let Some(cell) = button_cell(button, color, accent) {
+         if let Some(cell) = button_cell(button, color, accent, hover.map(|hover| (hover, panel.id, at))) {
             row = push_div(row, cell);
          }
       }
@@ -540,17 +641,17 @@ fn fixed(mut div: RawDiv) -> RawDiv {
 
 /// `url` filling the panel behind its parts, dimmed, clipped and rounded like
 /// the card.
-fn background(url: &str) -> Option<RawDiv> {
+fn background(url: &str, radius: f32) -> Option<RawDiv> {
    let mut layer = raw_div()?;
    style_div(&mut layer, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui_px(0.0));
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
-      s.lengths(&s.at.corner_radii, gpui_px(CARD_RADIUS_PX));
+      s.lengths(&s.at.corner_radii, gpui_px(radius));
       s.float(s.at.opacity, BACKGROUND_OPACITY);
    });
-   if let Some(mut image) = crate::gpui::image_filling_rounded(url, CARD_RADIUS_PX) {
+   if let Some(mut image) = crate::gpui::image_filling_rounded(url, radius) {
       push_any(&mut layer, &mut image);
    }
    Some(layer)
@@ -613,7 +714,13 @@ fn pressable(div: &mut RawDiv, id: u64) {
 
 /// A line of `pieces` in `size` px text and `color`, the pressable ones
 /// pressable.
-fn piece_line(pieces: &[Piece], size: f32, line_px: f32, color: [f32; 4], bold: bool) -> Option<RawDiv> {
+fn piece_line(
+   pieces: &[Piece],
+   size: f32,
+   line_px: f32,
+   color: [f32; 4],
+   weight: Option<f32>,
+) -> Option<RawDiv> {
    let mut row = h_row(0.0, false)?;
    style_div(&mut row, |s| {
       s.length(s.at.size[0], W_FULL);
@@ -626,8 +733,10 @@ fn piece_line(pieces: &[Piece], size: f32, line_px: f32, color: [f32; 4], bold: 
          s.length(s.at.font_size, gpui_px(size));
          s.length(s.at.line_height, gpui_px(line_px));
          s.hsla(s.at.text_color, color);
-         if bold && let Some(field) = s.at.font_weight {
-            s.float(field, 600.0);
+         if let Some(weight) = weight
+            && let Some(field) = s.at.font_weight
+         {
+            s.float(field, weight);
          }
       });
       let mut text = str_to_any(&piece.text)?;
@@ -643,12 +752,25 @@ fn piece_line(pieces: &[Piece], size: f32, line_px: f32, color: [f32; 4], bold: 
 /// The title over the subtitle and the extra lines: Mana's text block for
 /// plain text, or lines of pieces.
 fn text_lines(panel: &Panel) -> Option<RawDiv> {
-   if panel.title_pieces.is_empty() && panel.subtitle_pieces.is_empty() && panel.lines.is_empty() {
+   let style = &panel.style;
+   let styled = style.title_color.is_some()
+      || style.subtitle_color.is_some()
+      || style.title_weight.is_some()
+      || style.title_size.is_some()
+      || style.subtitle_size.is_some();
+   if panel.title_pieces.is_empty()
+      && panel.subtitle_pieces.is_empty()
+      && panel.lines.is_empty()
+      && !styled
+   {
       return text_block(&panel.title, &panel.subtitle);
    }
    let palette = mana_theme::fourcord_palette();
-   let text = mana_theme::color_to_hsla(palette.text, None);
+   let text = resolve(style.title_color.as_deref(), &palette)
+      .unwrap_or_else(|| mana_theme::color_to_hsla(palette.text, None));
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
+   let sub = resolve(style.subtitle_color.as_deref(), &palette).unwrap_or(muted);
+   let size = |wanted: Option<f32>, default: f32| wanted.map_or(default, |px| px.clamp(10.0, 18.0));
    let plain = |text: &str| {
       vec![Piece {
          text: text.to_owned(),
@@ -661,12 +783,17 @@ fn text_lines(panel: &Panel) -> Option<RawDiv> {
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
    });
    let title = if panel.title_pieces.is_empty() { &plain(&panel.title) } else { &panel.title_pieces };
-   block = push_div(block, piece_line(title, 14.0, TITLE_LINE_PX, text, true)?);
+   let weight = Some(style.title_weight.map_or(600.0, |w| w.clamp(100.0, 900.0)));
+   block = push_div(
+      block,
+      piece_line(title, size(style.title_size, 14.0), TITLE_LINE_PX, text, weight)?,
+   );
    let subtitle =
       if panel.subtitle_pieces.is_empty() { &plain(&panel.subtitle) } else { &panel.subtitle_pieces };
-   block = push_div(block, piece_line(subtitle, 12.0, SUBTITLE_LINE_PX, muted, false)?);
+   let small = size(style.subtitle_size, 12.0);
+   block = push_div(block, piece_line(subtitle, small, SUBTITLE_LINE_PX, sub, None)?);
    for line in &panel.lines {
-      block = push_div(block, piece_line(line, 12.0, SUBTITLE_LINE_PX, muted, false)?);
+      block = push_div(block, piece_line(line, small, SUBTITLE_LINE_PX, sub, None)?);
    }
    Some(block)
 }
@@ -688,6 +815,28 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
 /// Whether a seek slider can be drawn on this build.
 fn seekable() -> bool {
    crate::gpui::hosted::has_slider()
+}
+
+/// The inline volume slider: Discord's slider in a row of its own. None where the build
+/// has no slider, so the plugin's volume buttons are all there is.
+fn volume_row(panel: u64, volume: &Volume) -> Option<RawDiv> {
+   if !seekable() {
+      return None;
+   }
+   let app = crate::gpui::current_app();
+   let id = format!("fourcord-panel-{panel}-volume");
+   let (slider, dragged) = modal::free_slider(&id, app, volume.value.clamp(0.0, 1.0))?;
+   if let Some(fraction) = dragged {
+      send(volume.slider, Press::Seek(fraction));
+   }
+   let mut row = h_row(0.0, false)?;
+   style_div(&mut row, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.size[1], gpui_px(SLIDER_PX));
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.align_items, ALIGN_CENTER);
+   });
+   Some(push_div(row, slider))
 }
 
 /// A bar in the theme's border color filled in its accent color, or
@@ -770,12 +919,30 @@ fn progress_bar(
 
 /// A button drawn like the chat bar's: its icon in Discord's interactive icon
 /// color, or its label in that color without one.
-fn button_cell(button: &Button, color: [f32; 4], accent: [f32; 4]) -> Option<RawDiv> {
+fn button_cell(
+   button: &Button,
+   color: [f32; 4],
+   accent: [f32; 4],
+   hover: Option<([f32; 4], u64, usize)>,
+) -> Option<RawDiv> {
    let mut cell = h_row(2.0, false)?;
    style_div(&mut cell, |s| {
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
       s.lengths(&s.at.padding, gpui_px(4.0));
+      if hover.is_some() {
+         s.lengths(&s.at.corner_radii, gpui_px(IMAGE_RADIUS_PX));
+      }
    });
+   // Builds without a native hover style draw no hover.
+   #[cfg(x86_desktop)]
+   if let Some((fill, panel, at)) = hover
+      && crate::gpui::supports_hover_style()
+   {
+      let id = format!("fourcord-panel-{panel}-button-{at}");
+      let _ = crate::gpui::hover_style(&mut cell, &id, |s| s.solid_background(fill));
+   }
+   #[cfg(not(x86_desktop))]
+   let _ = hover;
    if let Some(mut icon) = button
       .icon
       .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))

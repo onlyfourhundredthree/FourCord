@@ -12,6 +12,10 @@ use std::sync::{
 
 #[cfg(all(target_os = "linux", x86_desktop))] use crate::wheel;
 use crate::{
+   always_trust::{
+      self,
+      Trust,
+   },
    avatar_viewer,
    call_buttons,
    call_idle::{
@@ -67,8 +71,12 @@ pub enum Hold {
    NoMessageFade,
    CtrlEnterSend,
    GifPaste,
+   /// The GIF picker opens Favorites instead of its category grid.
+   GifFavoritesFirst,
    /// Attachment images load larger, and with 	rue as uploaded.
    ImageQuality(bool),
+   /// Every domain trusted, or no download suspicious, when links open.
+   AlwaysTrust(Trust),
 }
 
 struct Held {
@@ -104,7 +112,9 @@ impl Hold {
          Self::NoMessageFade => "message fade",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::GifFavoritesFirst => "GIF picker favorites",
          Self::ImageQuality(_) => "image loading",
+         Self::AlwaysTrust(_) => "link checks",
       }
    }
 }
@@ -167,6 +177,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => crate::gif_paste::ready(),
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
+      #[cfg(x86_desktop)]
+      Hold::GifFavoritesFirst => crate::gif_favorites::ready(),
+      #[cfg(not(x86_desktop))]
+      Hold::GifFavoritesFirst => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -182,6 +196,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
       Hold::TaskbarRestore => cfg!(windows),
+      Hold::AlwaysTrust(trust) => always_trust::ready(trust),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
    note(owner, hold, taken);
@@ -245,6 +260,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::GifFavoritesFirst
          | Hold::ImageQuality(_)
          | Hold::StreamQuality
          | Hold::SuperReactions
@@ -254,7 +270,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::TaskbarRestore
          | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
-         | Hold::CallIdleOff(_) => {},
+         | Hold::CallIdleOff(_)
+         | Hold::AlwaysTrust(_) => {},
       }
       false
    });
@@ -279,6 +296,9 @@ fn apply(held: &[Held]) {
    call_idle::turn_off(held.iter().filter_map(|entry| {
       if let Hold::CallIdleOff(timer) = entry.hold { Some(timer) } else { None }
    }));
+   always_trust::set(held.iter().filter_map(|entry| {
+      if let Hold::AlwaysTrust(trust) = entry.hold { Some(trust) } else { None }
+   }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
    }));
@@ -293,6 +313,8 @@ fn apply(held: &[Held]) {
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
+   #[cfg(x86_desktop)]
+   crate::gif_favorites::enable(held.iter().any(|entry| entry.hold == Hold::GifFavoritesFirst));
    image_quality::set(held.iter().fold(Mode::Off, |mode, entry| match entry.hold {
       Hold::ImageQuality(original) => mode.max(if original { Mode::Original } else { Mode::Full }),
       _ => mode,

@@ -129,6 +129,8 @@ pub struct RenderedAccessory {
    /// Mixed into the body text's own color, its alpha the share. Only the body
    /// text takes it, and a tint wins over it.
    pub text_color: Option<u32>,
+   /// `text_color` mixes in Oklab, as CSS `color-mix(in oklab, …)`, not sRGB.
+   pub text_oklab: bool,
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:      Vec<gpui::Icon>,
@@ -172,6 +174,7 @@ impl RenderedAccessory {
          color: rendered.color(),
          tint: rendered.tint,
          text_color: None,
+         text_oklab: false,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
          header: false,
@@ -633,6 +636,8 @@ enum BodyColor {
    Tint(u32),
    /// A text color, mixed into the text's color by its alpha.
    Mix(u32),
+   /// As [`Self::Mix`], mixed in Oklab as CSS `color-mix(in oklab, …)` does.
+   OklabMix(u32),
 }
 
 impl BodyColor {
@@ -646,8 +651,58 @@ impl BodyColor {
             own.mix(Color::rgba(r, g, b, own.a), f32::from(share) / 255.0)
                .to_rgba_u32()
          },
+         Self::OklabMix(argb) => {
+            let [r, g, b, share] = argb_to_rgba(argb).to_be_bytes();
+            let [own_r, own_g, own_b, own_a] = own.to_be_bytes();
+            let share = f32::from(share) / 255.0;
+            let from = oklab([own_r, own_g, own_b]);
+            let to = oklab([r, g, b]);
+            let mixed: [f32; 3] = std::array::from_fn(|i| (to[i] - from[i]).mul_add(share, from[i]));
+            let [r, g, b] = from_oklab(mixed);
+            u32::from_be_bytes([r, g, b, own_a])
+         },
       }
    }
+}
+
+/// An sRGB color's Oklab coordinates (Björn Ottosson's matrices).
+#[expect(clippy::many_single_char_names, reason = "the names of Oklab's own definition")]
+fn oklab(rgb: [u8; 3]) -> [f32; 3] {
+   let linear = rgb.map(|c| {
+      let c = f32::from(c) / 255.0;
+      if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+   });
+   let [r, g, b] = linear;
+   let l = 0.412_221_47f32.mul_add(r, 0.536_332_55f32.mul_add(g, 0.051_445_995 * b)).cbrt();
+   let m = 0.211_903_5f32.mul_add(r, 0.680_699_5f32.mul_add(g, 0.107_396_96 * b)).cbrt();
+   let s = 0.088_302_46f32.mul_add(r, 0.281_718_85f32.mul_add(g, 0.629_978_7 * b)).cbrt();
+   [
+      0.210_454_26f32.mul_add(l, 0.793_617_8f32.mul_add(m, -0.004_072_047 * s)),
+      1.977_998_5f32.mul_add(l, (-2.428_592_2f32).mul_add(m, 0.450_593_7 * s)),
+      0.025_904_037f32.mul_add(l, 0.782_771_77f32.mul_add(m, -0.808_675_77 * s)),
+   ]
+}
+
+/// The sRGB color, clamped into gamut, at Oklab coordinates `lab`.
+#[expect(clippy::many_single_char_names, reason = "the names of Oklab's own definition")]
+fn from_oklab([l, a, b]: [f32; 3]) -> [u8; 3] {
+   let l_ = 0.396_337_78f32.mul_add(a, 0.215_803_76 * b) + l;
+   let m_ = (-0.105_561_346f32).mul_add(a, -0.063_854_17 * b) + l;
+   let s_ = (-0.089_484_18f32).mul_add(a, -1.291_485_5 * b) + l;
+   let [l, m, s] = [l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_];
+   let linear = [
+      4.076_741_7f32.mul_add(l, (-3.307_711_6f32).mul_add(m, 0.230_969_94 * s)),
+      (-1.268_438f32).mul_add(l, 2.609_757_4f32.mul_add(m, -0.341_319_38 * s)),
+      (-0.004_196_086_3f32).mul_add(l, (-0.703_418_6f32).mul_add(m, 1.707_614_7 * s)),
+   ];
+   linear.map(|c| {
+      let c = c.clamp(0.0, 1.0);
+      let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055f32.mul_add(c.powf(1.0 / 2.4), -0.055) };
+      // In 0..=255 after the clamp.
+      #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+      let byte = (c * 255.0).round() as u8;
+      byte
+   })
 }
 
 /// How plugins recolor `message_id`'s body text, for the body detour (called
@@ -656,9 +711,12 @@ fn cached_body_color(message_id: u64) -> Option<BodyColor> {
    let cache = CACHE.read().ok()?;
    let items = cache.get(message_id)?.shown();
    let last = |color: fn(&RenderedAccessory) -> Option<u32>| items.iter().rev().find_map(color);
-   let color = last(|item| item.tint)
-      .map(BodyColor::Tint)
-      .or_else(|| last(|item| item.text_color).map(BodyColor::Mix));
+   let color = last(|item| item.tint).map(BodyColor::Tint).or_else(|| {
+      items.iter().rev().find_map(|item| {
+         let mix = if item.text_oklab { BodyColor::OklabMix } else { BodyColor::Mix };
+         item.text_color.map(mix)
+      })
+   });
    drop(cache);
    color
 }
@@ -1004,10 +1062,44 @@ const MOST_PLACED: usize = 4096;
 /// there; one that built none [`NO_BODY_RENDERS`] renders in a row keeps them
 /// at the top of its row.
 fn placement(message_id: u64, body: Option<BodyAbove>) -> Placement {
+   let (next, settled) = settle(message_id, body);
+   if settled {
+      static LOGGED: AtomicUsize = AtomicUsize::new(0);
+      if LOGGED.fetch_add(1, Ordering::Relaxed) < MOST_SETTLE_LOGS {
+         log::info!(
+            "desktop accessories: message {message_id}'s above lines settled {next:?} (its body: \
+             {body:?})"
+         );
+      }
+   }
+   next
+}
+
+/// Settles logged by [`placement`], enough to show the next live test where
+/// edited messages' lines went.
+const MOST_SETTLE_LOGS: usize = 16;
+
+/// Where a row draws `above` lines that settled in it ([`Placement::Row`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RowSpot {
+   /// At its top, before its content: nothing sits over it.
+   Top,
+   /// Under its content: at its top they would sit over its author's name and
+   /// read as the previous message's.
+   UnderContent,
+}
+
+/// [`RowSpot`] for a row that does (`has_header`) or does not start a group.
+const fn row_spot(has_header: bool) -> RowSpot {
+   if has_header { RowSpot::UnderContent } else { RowSpot::Top }
+}
+
+/// [`placement`], and whether this render settled it.
+fn settle(message_id: u64, body: Option<BodyAbove>) -> (Placement, bool) {
    PLACEMENT
       .try_with(|map| {
          let Ok(mut map) = map.try_borrow_mut() else {
-            return Placement::Unsettled(0);
+            return (Placement::Unsettled(0), false);
          };
          if map.len() >= MOST_PLACED && !map.contains_key(&message_id) {
             map.clear();
@@ -1023,9 +1115,10 @@ fn placement(message_id: u64, body: Option<BodyAbove>) -> Placement {
             (None, None | Some(BodyAbove::Other(_))) => Placement::Unsettled(1),
          };
          map.insert(message_id, next);
-         next
+         let settled = !matches!(next, Placement::Unsettled(_)) && held != Some(next);
+         (next, settled)
       })
-      .unwrap_or(Placement::Unsettled(0))
+      .unwrap_or((Placement::Unsettled(0), false))
 }
 
 /// Whether `message_id`'s `above` lines settled at the top of its row, so a
@@ -1054,6 +1147,27 @@ fn note_above_missed(message_id: u64, body: Option<BodyAbove>) {
          "desktop accessories: message {message_id}'s above lines not drawn ({reason}); \
           they are never drawn under its content"
       );
+   }
+}
+
+/// Logs once that a body read its row's id (`body == row`), and once that one
+/// did not, so a live log shows whether the body's id offset is right: one
+/// that never matches its row leaves every row bodiless.
+fn note_body_match(body: u64, row: u64) {
+   static LOGGED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+   if row == 0 {
+      return;
+   }
+   let matched = body == row;
+   if !LOGGED[usize::from(matched)].swap(true, Ordering::Relaxed) {
+      if matched {
+         log::info!("desktop accessories: message {row}'s body read its row's id");
+      } else {
+         log::info!(
+            "desktop accessories: a body read message id {body} while row {row} rendered (a \
+             reply's, or a wrong id offset if no body ever reads its row's)"
+         );
+      }
    }
 }
 
@@ -1131,6 +1245,7 @@ unsafe fn above_body(msg: *const c_void, body: *mut c_void) -> *mut c_void {
    // decoded from `build_message_body`'s own `message_id` read.
    let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
    let rendering = current_rendering_message_id();
+   note_body_match(message_id, rendering);
    if message_id == 0 || message_id != rendering {
       // A reply's body, say; the row's own body overwrites this.
       if rendering != 0 {
@@ -1328,13 +1443,14 @@ fn decorate(
    // the body missed is what flipped them under it and back. Ones the body
    // had not seen yet arrived during this render and go there on the next.
    // A message that builds no body of its own keeps them at the top of its
-   // row once that settled ([`placement`]), never under its content. Without
-   // the column setters the row draws them.
+   // row once that settled ([`placement`]), never over a header: a row that
+   // starts a group draws them under its content ([`row_spot`]). Without the
+   // column setters the row draws them.
    let mut at_top = false;
    let above = if BODY_COLUMN.get().is_some() && !above.is_empty() {
       match placement(message_id, body) {
          Placement::Row => {
-            at_top = true;
+            at_top = row_spot(crate::headers::has_header(message_id)) == RowSpot::Top;
             above
          },
          Placement::Body => {
@@ -1368,8 +1484,7 @@ fn decorate(
    let mut lines = lines.into_iter().map(line).collect::<Vec<_>>();
    // Lines above a row that starts a group would sit over its author's name,
    // where they read as the previous message's. Such a row draws them first
-   // under its content instead, but for one without a body of its own: those
-   // stay above its content wherever it is drawn.
+   // under its content instead; only a headerless one keeps them at its top.
    if !at_top && !above.is_empty() && crate::headers::has_header(message_id) {
       above.append(&mut lines);
       lines = std::mem::take(&mut above);
@@ -1586,6 +1701,18 @@ mod tests {
    }
 
    #[test]
+   fn oklab_mix_matches_css_color_mix() {
+      let theme = 0xDBDE_E1FF;
+      // The ends are the colors themselves, the text's alpha kept.
+      assert_eq!(BodyColor::OklabMix(0x00FF_0000).over(theme), 0xFF00_00FF);
+      assert_eq!(BodyColor::OklabMix(0xFF00_FF00).over(0x1020_3080), 0x00FF_0080);
+      // `color-mix(in oklab, red 50%, white)` is about rgb(255, 162, 145).
+      let [r, g, b, a] = BodyColor::OklabMix(0x80FF_0000).over(0xFFFF_FFFF).to_be_bytes();
+      assert_eq!((r, a), (255, 255));
+      assert!((158..=166).contains(&g) && (140..=150).contains(&b), "{g} {b}");
+   }
+
+   #[test]
    fn above_lines_settle_once_per_message() {
       // A row without a body of its own settles at its top after a few
       // renders, and stays there when a body shows up after all.
@@ -1604,6 +1731,22 @@ mod tests {
          assert_eq!(placement(body, None), Placement::Body);
       }
       assert!(!placed_in_row(body));
+   }
+
+   #[test]
+   fn settling_is_reported_once_and_rows_never_go_over_headers() {
+      let row = 0xA0_0003;
+      for _ in 1..NO_BODY_RENDERS {
+         assert!(!settle(row, None).1);
+      }
+      assert_eq!(settle(row, None), (Placement::Row, true));
+      assert_eq!(settle(row, None), (Placement::Row, false));
+      let body = 0xA0_0004;
+      assert_eq!(settle(body, Some(BodyAbove::Drew)), (Placement::Body, true));
+      assert_eq!(settle(body, Some(BodyAbove::Drew)), (Placement::Body, false));
+      // A bodiless row starting a group keeps its lines off its author's name.
+      assert_eq!(row_spot(true), RowSpot::UnderContent);
+      assert_eq!(row_spot(false), RowSpot::Top);
    }
 }
 

@@ -12,8 +12,17 @@ use std::{
 };
 
 use phoenix_runtime::{
+   Align,
    Chosen,
    Control,
+   PageControl,
+   PageEvent,
+   PageKind,
+   PageNode,
+   Platform as _,
+   SliderMark,
+   Space,
+   TextStyle,
    i18n::{
       t,
       tf,
@@ -334,6 +343,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       Control::Multi { options, chosen } => {
          select_section(&plugin, &key, setting, options, Picked::Many(chosen))
       },
+      Control::Slider { .. } => slider_section(&plugin, &key, setting),
       Control::Button => {
          ModalSection::Buttons {
             title:   setting.description.clone(),
@@ -399,6 +409,113 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
             })],
          }
       },
+   }
+}
+
+/// The first tree id of plugin sliders, clear of the ids wasm pages count up
+/// from 1 and of the theme dialogs' from `1 << 62`.
+const SLIDER_TREES: u64 = 1 << 61;
+/// The plugin and key of each slider given a tree id, which is its place here
+/// plus [`SLIDER_TREES`], so a slider keeps its native state across rebuilds.
+static SLIDER_KEYS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn slider_tree(plugin: &str, key: &str) -> u64 {
+   let at = {
+      let mut keys = SLIDER_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+      keys
+         .iter()
+         .position(|(owner, held)| owner == plugin && held == key)
+         .unwrap_or_else(|| {
+            keys.push((plugin.to_owned(), key.to_owned()));
+            keys.len() - 1
+         })
+   };
+   SLIDER_TREES + at as u64
+}
+
+/// The slider's value as dragging reports it, snapped to the setting's own
+/// range and step.
+fn dragged_value(plugin: &str, key: &str, text: &str) -> Option<f64> {
+   let number = text.trim().parse::<f64>().ok()?;
+   let info = phoenix_runtime::plugins()
+      .into_iter()
+      .find(|info| info.name == plugin)?;
+   let setting = info.settings.into_iter().find(|setting| setting.key == key)?;
+   let Control::Slider { min, max, step, .. } = setting.control else {
+      return None;
+   };
+   Some(phoenix_runtime::js::snap_slider(number, min, max, step))
+}
+
+/// A slider setting as Discord's slider under its title and current value.
+/// Where this build has no slider it is a dropdown of the same stops.
+#[expect(clippy::cast_possible_truncation, reason = "the slider takes f32")]
+fn slider_section(plugin: &str, key: &str, setting: &phoenix_runtime::Setting) -> ModalSection {
+   let Control::Slider {
+      min,
+      max,
+      step,
+      markers,
+      value,
+   } = &setting.control
+   else {
+      unreachable!("only slider settings come here");
+   };
+   if crate::Desktop.page_control(PageControl::Slider).is_err() {
+      let stops = setting.control.stops();
+      let shown = value.to_string();
+      return select_section(plugin, key, setting, &stops, Picked::One(&shown));
+   }
+   let node = |key: u32, kind: PageKind| {
+      PageNode {
+         key,
+         kind,
+         children: Vec::new(),
+      }
+   };
+   let mut label = format!("{} · {value}", setting.title);
+   if let Some(description) = setting.description.as_deref().filter(|text| !text.is_empty()) {
+      label.push_str(" · ");
+      label.push_str(description);
+   }
+   let mut root = node(0, PageKind::Column {
+      gap:   Space::Xs,
+      align: Align::Stretch,
+   });
+   root.children = vec![
+      node(1, PageKind::Text {
+         text:  label,
+         style: TextStyle::Label,
+         color: None,
+      }),
+      node(2, PageKind::Slider {
+         min:   *min as f32,
+         max:   *max as f32,
+         step:  *step as f32,
+         value: *value as f32,
+         marks: markers
+            .iter()
+            .map(|mark| {
+               SliderMark {
+                  value: *mark as f32,
+                  label: Some(mark.to_string()),
+               }
+            })
+            .collect(),
+      }),
+   ];
+   let (owner, held) = (plugin.to_owned(), key.to_owned());
+   ModalSection::Tree {
+      page: slider_tree(plugin, key),
+      root,
+      on_event: Arc::new(move |event| {
+         if let PageEvent::Typed(2, text) = event
+            && let Some(number) = dragged_value(&owner, &held, &text)
+         {
+            phoenix_runtime::set_setting(&owner, &held, Chosen::Number(number));
+            refresh(&owner);
+         }
+      }),
    }
 }
 
@@ -531,10 +648,12 @@ fn select_section(
                .find(|info| info.name == plugin)
                .and_then(|info| info.settings.into_iter().find(|setting| setting.key == key))
                .and_then(|setting| {
-                  let (Control::Select { options, .. } | Control::Multi { options, .. }) =
-                     &setting.control
-                  else {
-                     return None;
+                  let options = match &setting.control {
+                     Control::Select { options, .. } | Control::Multi { options, .. } => {
+                        options.clone()
+                     },
+                     Control::Slider { .. } => setting.control.stops(),
+                     _ => return None,
                   };
                   let at = options.iter().position(|choice| choice.value == value)?;
                   setting.control.pick(at)

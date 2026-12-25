@@ -10,9 +10,11 @@
 //! display name ([`NAME_ROW_ID`]) instead, in its flow, on every profile where
 //! that row is found; where it is not, they stay by the badges. On 2.0.102170
 //! the badge row is the first `Div` under `Hosted<…profile_badges::RowMsg>`
-//! and the name is `profile-open-name` ([`is_row_msg_host`], [`OPEN_NAME_ID`]).
-//! Whose profile it is comes from its `profile-open-username-<id>` ID where it
-//! has one, else from the profile Discord fetched last. Plugins render on
+//! and the name is `profile-open-name` ([`is_row_msg_host`], [`OPEN_NAME_ID`]),
+//! made a row so they follow the name. Whose profile it is comes from its own
+//! `profile-open-username-<id>` ID, per profile ([`Root`]) and window, never
+//! another profile's; the full profile, without one, takes the profile
+//! Discord fetched last. Plugins render on
 //! a worker thread and what they return is kept per user, so the layout never
 //! waits on them.
 
@@ -116,64 +118,69 @@ struct Seen {
 }
 
 /// Profiles [`SEEN`] tells apart at once: a popout, a side profile and a full
-/// profile, with one to spare.
-const SEEN_SLOTS: usize = 4;
+/// profile (and one under none of their IDs) in two windows.
+const SEEN_SLOTS: usize = 8;
 
 /// By window and [`Root`], the user a profile's username ID named last, and
 /// when.
 static SEEN: Mutex<[Option<Seen>; SEEN_SLOTS]> = Mutex::new([None; SEEN_SLOTS]);
 
-/// How long before a new user is noted for one profile the last one must
-/// have been, for it to redraw: two profiles in one frame that share a slot
-/// (no [`Root`] found) take turns well within it, so they never redraw each
-/// other on and on.
+/// How long before a new user is noted for a profile under no [`Root`] the
+/// last one must have been, for it to redraw: two such profiles in one frame
+/// share a slot and take turns well within it, so they never redraw each
+/// other on and on. A profile with its own [`Root`] redraws at once.
 const SEEN_SWITCH: Duration = Duration::from_millis(250);
 
 /// Notes that the profile `root` in `window` shows `user`, by its username's
-/// ID. Whether that is another user than the one noted for it before, noted a
-/// while ago, so the profile redraws with that user's decorations.
+/// ID. Whether that is another user than the one noted for it before (for a
+/// profile under no [`Root`], noted a while ago), so the profile redraws with
+/// that user's decorations.
 pub fn note_profile_user(window: usize, root: Option<Root>, user: u64) -> bool {
    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
    let now = Instant::now();
    let at = seen
       .iter()
       .position(|slot| slot.is_some_and(|slot| slot.window == window && slot.root == root));
-   let changed = at
-      .and_then(|at| seen[at])
-      .is_none_or(|held| held.user != user && held.when.elapsed() >= SEEN_SWITCH);
-   // Its own slot, else a free or stale one, else the oldest.
+   let changed = at.and_then(|at| seen[at]).is_none_or(|held| {
+      held.user != user && (root.is_some() || held.when.elapsed() >= SEEN_SWITCH)
+   });
+   // Its own slot, else a free one, else the oldest.
    let at = at.unwrap_or_else(|| {
-      seen
-         .iter()
-         .position(|slot| slot.is_none_or(|slot| slot.when.elapsed() >= SEEN_HELD))
-         .unwrap_or_else(|| {
-            (0..SEEN_SLOTS)
-               .min_by_key(|&at| seen[at].map(|slot| slot.when))
-               .unwrap_or(0)
-         })
+      seen.iter().position(Option::is_none).unwrap_or_else(|| {
+         (0..SEEN_SLOTS)
+            .min_by_key(|&at| seen[at].map(|slot| slot.when))
+            .unwrap_or(0)
+      })
    });
    seen[at] = Some(Seen { window, root, user, when: now });
    changed
 }
 
-/// The user a profile's username ID named just now: the profile `root` in
-/// `window` (else the last one in `window`) when `window` is given, else the
-/// last one anywhere.
-fn seen_user(window: Option<(usize, Option<Root>)>) -> Option<u64> {
-   let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-   let last = |wanted: &dyn Fn(&Seen) -> bool| {
-      seen
-         .iter()
-         .flatten()
-         .filter(|slot| slot.when.elapsed() < SEEN_HELD && wanted(slot))
-         .max_by_key(|slot| slot.when)
-         .map(|slot| slot.user)
-   };
-   match window {
-      Some((window, root)) => last(&|slot| slot.window == window && slot.root == root)
-         .or_else(|| last(&|slot| slot.window == window)),
-      None => last(&|_| true),
-   }
+/// The user the profile `root` in `window` showed by its username ID last,
+/// however long ago: a profile only lays out again (its username with it)
+/// when something in it changes, and a part of it (the badge row's own view)
+/// may lay out alone. Never another profile's, which is how a popout over the
+/// DM side profile got the side profile's decorations.
+fn seen_in(window: usize, root: Option<Root>) -> Option<u64> {
+   SEEN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .flatten()
+      .find(|slot| slot.window == window && slot.root == root)
+      .map(|slot| slot.user)
+}
+
+/// The user a profile's username ID named just now, in any profile.
+fn seen_last() -> Option<u64> {
+   SEEN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .flatten()
+      .filter(|slot| slot.when.elapsed() < SEEN_HELD)
+      .max_by_key(|slot| slot.when)
+      .map(|slot| slot.user)
 }
 
 /// Whether a profile's username ID named `user` just now, in any profile.
@@ -186,10 +193,19 @@ fn seen_any(user: u64) -> bool {
       .any(|slot| slot.user == user && slot.when.elapsed() < SEEN_HELD)
 }
 
-/// The user whose profile `root` shows in `window`: the one its username's
-/// ID named (else another profile's in `window`), or else [`current`].
+/// The user whose profile `root` shows in `window`: the one its own username's
+/// ID named ([`seen_in`]). A popout or side profile whose username has not
+/// laid out yet gets nobody (its username redraws it as it lays out,
+/// [`note_profile_user`]); the full profile, which may show no such ID, gets
+/// the one Discord fetched a profile of last; a profile under no known ID,
+/// [`current`].
 pub fn current_in(window: usize, root: Option<Root>) -> Option<u64> {
-   seen_user(Some((window, root))).or_else(current)
+   let own = seen_in(window, root);
+   match root {
+      Some(Root::Side | Root::Popout) => own,
+      Some(Root::Full) => own.or_else(phoenix_runtime::badges::last_profile_user),
+      None => own.or_else(current),
+   }
 }
 
 /// Whether `user`'s profile may be open: a username ID named them just now,
@@ -239,26 +255,52 @@ impl Spot {
 }
 
 /// How long the name row having drawn a user's decorations keeps them off the
-/// badges: a profile lays out every frame it is shown, the name before the
-/// badges, so this only has to outlast a frame or two.
-const NAME_HELD: Duration = Duration::from_millis(1500);
+/// badges: the name lays out before the badges, but a profile only lays out
+/// again when something in it changes, and its badge row may lay out alone
+/// (its own view), long after the name did.
+const NAME_HELD: Duration = Duration::from_secs(30);
 
-/// The window and user whose name row last drew decorations, and when.
-static NAME_DRAWN: Mutex<Option<(usize, u64, Instant)>> = Mutex::new(None);
-
-/// Notes that the name row in `window` drew `user`'s name decorations.
-pub fn note_name_drawn(window: usize, user: u64) {
-   *NAME_DRAWN.lock().unwrap_or_else(PoisonError::into_inner) = Some((window, user, Instant::now()));
+/// One profile's name row having drawn a user's decorations.
+#[derive(Clone, Copy)]
+struct NameDrawn {
+   window: usize,
+   root:   Option<Root>,
+   user:   u64,
+   when:   Instant,
 }
 
-/// Whether the name row in `window` drew `user`'s name decorations just now,
-/// so the badges leave them out. Otherwise they go by the badges, so they never
-/// vanish from both.
-pub fn name_drawn(window: usize, user: u64) -> bool {
+/// By window and [`Root`], the user whose decorations the name row drew last,
+/// and when: two profiles showing at once each keep their own.
+static NAME_DRAWN: Mutex<[Option<NameDrawn>; SEEN_SLOTS]> = Mutex::new([None; SEEN_SLOTS]);
+
+/// Notes that the name row of the profile `root` in `window` drew `user`'s
+/// name decorations.
+pub fn note_name_drawn(window: usize, root: Option<Root>, user: u64) {
+   let mut drawn = NAME_DRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+   let at = drawn
+      .iter()
+      .position(|slot| slot.is_some_and(|slot| slot.window == window && slot.root == root))
+      .or_else(|| {
+         drawn
+            .iter()
+            .position(|slot| slot.is_none_or(|slot| slot.when.elapsed() >= NAME_HELD))
+      })
+      .unwrap_or(0);
+   drawn[at] = Some(NameDrawn { window, root, user, when: Instant::now() });
+}
+
+/// Whether the name row of the profile `root` in `window` drew `user`'s name
+/// decorations just now, so its badges leave them out. Otherwise they go by
+/// the badges, so they never vanish from both.
+pub fn name_drawn(window: usize, root: Option<Root>, user: u64) -> bool {
    NAME_DRAWN
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .is_some_and(|(at, held, when)| at == window && held == user && when.elapsed() < NAME_HELD)
+      .iter()
+      .flatten()
+      .any(|slot| {
+         slot.window == window && slot.root == root && slot.user == user && slot.when.elapsed() < NAME_HELD
+      })
 }
 
 /// What one plugin's decoration drew for one user.
@@ -317,7 +359,7 @@ pub fn set_active_count(count: usize) {
 /// The user whose profile is open now: the one a profile's username ID named
 /// just now (2.0.102170), else the one Discord fetched a profile of last.
 pub fn current() -> Option<u64> {
-   seen_user(None).or_else(phoenix_runtime::badges::last_profile_user)
+   seen_last().or_else(phoenix_runtime::badges::last_profile_user)
 }
 
 /// Where the cache stands, read before a render so [`store`] drops what was
@@ -501,9 +543,41 @@ mod tests {
       assert!(!note_profile_user(window, Some(Root::Popout), 22));
       assert_eq!(current_in(window, Some(Root::Side)), Some(11));
       assert_eq!(current_in(window, Some(Root::Popout)), Some(22));
-      // A profile whose username has not laid out yet gets the window's last.
-      assert_eq!(current_in(window, Some(Root::Full)), Some(22));
+      // Another window's popout is its own.
+      assert_eq!(current_in(window + 1, Some(Root::Popout)), None);
       *SEEN.lock().unwrap() = [None; SEEN_SLOTS];
+   }
+
+   #[test]
+   fn a_profile_never_takes_another_profiles_user() {
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+      let window = 0x5EE0_0002;
+      assert!(note_profile_user(window, Some(Root::Side), 11));
+      // The popout's name lays out before its username: nobody yet, not the
+      // side profile's user.
+      assert_eq!(current_in(window, Some(Root::Popout)), None);
+      // Its username names its user, which redraws it.
+      assert!(note_profile_user(window, Some(Root::Popout), 22));
+      assert_eq!(current_in(window, Some(Root::Popout)), Some(22));
+      assert_eq!(current_in(window, Some(Root::Side)), Some(11));
+      // Another user in the same popout redraws at once.
+      assert!(note_profile_user(window, Some(Root::Popout), 33));
+      assert_eq!(current_in(window, Some(Root::Popout)), Some(33));
+      assert_eq!(current_in(window, Some(Root::Side)), Some(11));
+      *SEEN.lock().unwrap() = [None; SEEN_SLOTS];
+   }
+
+   #[test]
+   fn the_name_rows_of_two_profiles_keep_apart() {
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+      let window = 0x5EE0_0003;
+      note_name_drawn(window, Some(Root::Side), 11);
+      note_name_drawn(window, Some(Root::Popout), 22);
+      assert!(name_drawn(window, Some(Root::Side), 11));
+      assert!(name_drawn(window, Some(Root::Popout), 22));
+      assert!(!name_drawn(window, Some(Root::Popout), 11));
+      assert!(!name_drawn(window, Some(Root::Full), 22));
+      *NAME_DRAWN.lock().unwrap() = [None; SEEN_SLOTS];
    }
 
    #[test]
@@ -544,11 +618,11 @@ mod tests {
       assert_eq!(texts(Spot::Badges { by_name: true, inline: true }), ["badges"]);
       assert_eq!(texts(Spot::Name), ["name"]);
       // Only the window and user whose name row drew them.
-      assert!(!name_drawn(7, user));
-      note_name_drawn(7, user);
-      assert!(name_drawn(7, user));
-      assert!(!name_drawn(8, user));
-      assert!(!name_drawn(7, user + 1));
+      assert!(!name_drawn(7, None, user));
+      note_name_drawn(7, None, user);
+      assert!(name_drawn(7, None, user));
+      assert!(!name_drawn(8, None, user));
+      assert!(!name_drawn(7, None, user + 1));
    }
 
    #[test]

@@ -621,7 +621,23 @@ const LAYOUT: u32 = 5000;
 /// Opens the dialog for a new theme, or for `file`, one it made, prefilled
 /// from it and what its gear set.
 pub(super) fn open(file: Option<String>) {
+   log::info!("theme creator: opening for {:?}", file.as_deref().unwrap_or("a new theme"));
    std::thread::spawn(move || {
+      // A panic here would end the thread without a word in the log.
+      if let Err(payload) = std::panic::catch_unwind(move || open_now(file)) {
+         let why = payload
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+         log::warn!("theme creator: opening panicked: {why}");
+      }
+   });
+}
+
+/// [`open`] on its worker thread.
+fn open_now(file: Option<String>) {
+   {
       if !crate::modal::hooked() {
          return report(Err(
             t("Tema ayarları, Discord'un bu derlemede bulunmayan diyaloglarını ister").to_owned(),
@@ -652,6 +668,11 @@ pub(super) fn open(file: Option<String>) {
       crate::modal::refill_page_fields();
       let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || close(tree));
       creator.shown = crate::modal::open_page_closing(dialog(&creator), Some(closed));
+      log::info!(
+         "theme creator: opened as page {} for {:?}",
+         creator.shown,
+         creator.file.as_deref().unwrap_or("a new theme"),
+      );
       let older = CREATOR
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
@@ -661,7 +682,7 @@ pub(super) fn open(file: Option<String>) {
          crate::modal::close_page(older.shown);
          crate::modal::recycle_sliders(older.tree);
       }
-   });
+   }
 }
 
 /// Forgets the dialog drawn as `tree` once it closed.

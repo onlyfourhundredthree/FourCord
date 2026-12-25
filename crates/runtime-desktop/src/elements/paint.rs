@@ -35,7 +35,9 @@ use crate::{
    elements::{
       Call,
       FOUND,
+      Found,
       Hook,
+      InEffect,
       guard,
       layout::at_zoom,
       path::{
@@ -108,19 +110,55 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
 /// `x` are the arguments of the hooked paint function `kind`.
 unsafe fn repaint(kind: usize, x: &mut [usize]) {
    let window = x[0];
-   let wanted = |sheet: &Sheet| sheet.index.any_ending_in(ENDINGS[kind]);
-   let (Some(sheet), Some(found)) = (sheet(wanted), FOUND.get()) else {
+   let Some(found) = FOUND.get() else {
       return;
    };
+   let wanted = |sheet: &Sheet| sheet.index.any_ending_in(ENDINGS[kind]);
+   let sheet = sheet(wanted);
+   // One relaxed load while no plugin recolors text.
+   let recoloring = kind == GLYPH && super::recolor::wanted();
+   if sheet.is_none() && !recoloring {
+      return;
+   }
    // SAFETY: the window being painted.
    let Some(stack) = (unsafe { found.stack(window) }) else {
       return;
    };
    let subject = found.paints.subject[kind];
+   if let Some(sheet) = sheet {
+      // SAFETY: as the caller's.
+      unsafe { by_rules(found, kind, x, &sheet, stack, subject) };
+   }
+   if recoloring
+      && x[subject] != 0
+      && let Some([hue, saturation, lightness]) = super::recolor::color(stack)
+   {
+      // SAFETY: the glyph's color GPUI reads, four floats: Discord's or the
+      // copy a rule left in `FLOATS`, which is read before it is written.
+      let [.., alpha] = unsafe { (x[subject] as *const Floats).read_unaligned() };
+      x[subject] = FLOATS.with(|cell| {
+         cell.set([hue, saturation, lightness, alpha]);
+         cell.as_ptr() as usize
+      });
+   }
+}
+
+/// Points the call's argument at a copy changed by the rules of `sheet`.
+///
+/// # Safety
+/// As [`repaint`]'s, `stack` the window's and `subject` the argument's slot.
+unsafe fn by_rules(
+   found: &'static Found,
+   kind: usize,
+   x: &mut [usize],
+   sheet: &InEffect,
+   stack: Stack<'_>,
+   subject: usize,
+) {
    let _ = MEMO.try_with(|memo| {
       let mut memo = memo.borrow_mut();
       let memo = &mut memo[kind];
-      matched(memo, &sheet, sheet.generation, kind, stack);
+      matched(memo, sheet, sheet.generation, kind, stack);
       let props = memo.rules.iter().flat_map(|&rule| sheet.rules[rule as usize].props.iter());
       if memo.rules.is_empty() || x[subject] == 0 {
          return;

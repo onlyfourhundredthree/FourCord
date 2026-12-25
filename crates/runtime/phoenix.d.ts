@@ -996,6 +996,20 @@ declare namespace Phoenix {
         onChange?(value: string[]): void;
       })
     | (SpecBase & { type: "number"; default?: number; onChange?(value: number): void })
+    /// A number dragged along a track from `min` to `max` in steps of `step` (default 1), shown
+    /// with its current value. The value is always a number clamped and snapped to the step, and a
+    /// string saved by an earlier select of the same key reads as that number. `markers` are
+    /// values ticked under the track. Defaults to `min`. Builds without a native slider show a
+    /// dropdown of the steps instead.
+    | (SpecBase & {
+        type: "slider";
+        min: number;
+        max: number;
+        step?: number;
+        default?: number;
+        markers?: readonly number[];
+        onChange?(value: number): void;
+      })
     | (SpecBase & { type: "button"; onPress(): void })
     /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
     /// and mobile.
@@ -1010,7 +1024,7 @@ declare namespace Phoenix {
       ? V[]
       : S extends { type: "text" | "secret" }
       ? string
-      : S extends { type: "number" }
+      : S extends { type: "number" | "slider" }
         ? number
         : never;
 
@@ -1127,8 +1141,19 @@ declare namespace Phoenix {
     readonly themes?: Themes;
     /// Spotify behaviors to turn off, on Desktop Phoenix.
     readonly spotify?: Spotify;
+    /// GIF picker behaviors, on Desktop Phoenix (x86-64).
+    readonly gifPicker?: GifPicker;
     /// Discord's fonts swapped for installed ones on Desktop Phoenix.
     readonly fonts?: Fonts;
+  }
+
+  /// Each method is absent when this build's code for it was not found. The change applies while
+  /// any plugin holds it, until the returned function runs.
+  interface GifPicker {
+    /// The picker opens on Favorites instead of its category grid, once per opening; the back
+    /// arrow still leads to the grid. x86-64 desktops only; the redesigned picker layout keeps
+    /// its own start.
+    openFavoritesFirst?(): Remover;
   }
 
   /// Each method is absent when this build's code for it was not found. The change applies while
@@ -1456,7 +1481,8 @@ declare namespace Phoenix {
 
   interface MessageContext extends UiContext {
     messageId: string;
-    /// The message as Phoenix cached it, when it did.
+    /// The message as Phoenix cached it, when it did. It carries no send state, so a message
+    /// that failed to send (`SEND_FAILED` on the web) cannot be told apart yet.
     message?: Message;
   }
 
@@ -1476,6 +1502,14 @@ declare namespace Phoenix {
   }
 
   type NodeMatch = string | { exact: string } | { prefix: string };
+
+  /// What `addTextRecolor` returns. `set` replaces the whole table (ID number as a decimal
+  /// string to a color); `clear` empties it; `remove` takes the recolor out.
+  interface TextRecolor {
+    set(colors: Record<string, number | { primary: number; secondary?: number | null }>): void;
+    clear(): void;
+    remove(): void;
+  }
 
   interface NodeInfo {
     readonly id: number;
@@ -1567,6 +1601,9 @@ declare namespace Phoenix {
         color?: number;
         tint?: number;
         textColor?: number;
+        /// How `textColor` mixes: `"srgb"` (the default) or `"oklab"`, as CSS
+        /// `color-mix(in oklab, textColor share%, text)`. Desktop Phoenix only.
+        textColorMix?: "srgb" | "oklab";
         icons?: RenderedIcon[];
         markup?: boolean;
         /// Under a message's content, on Desktop Phoenix: a wash (32-bit ARGB, its alpha how
@@ -1729,7 +1766,31 @@ declare namespace Phoenix {
     /// slider, and `onSeek` runs with the fraction (0 to 1) it is dragged to, on each step of a
     /// drag; for about 1.5 s after a drag the slider ignores `value`, so debounce and update.
     progress?: { value: number; start?: string; end?: string; onSeek?(fraction: number): void };
+    /// A horizontal volume slider in its own row above the buttons (Discord's slider; left out
+    /// on builds without it). `value` is 0 to 1; `onChange` runs with the fraction on each drag step.
+    volume?: { value: number; onChange(fraction: number): void };
+    /// Looks of the panel; unknown keys are ignored. Colors are `#rrggbb`, `#rrggbbaa` or a theme
+    /// token: `text`, `strong`, `muted`, `accent`, `border`, `icon`, `surface`.
+    style?: UserPanelStyle;
     buttons?: UserPanelButton[];
+  }
+
+  interface UserPanelStyle {
+    titleColor?: string;
+    subtitleColor?: string;
+    /// 100 to 900, or `normal`, `medium`, `semibold`, `bold`. Default `semibold`.
+    titleWeight?: number | "normal" | "medium" | "semibold" | "bold";
+    /// Px, 10 to 18; the line height stays fixed.
+    titleSize?: number;
+    subtitleSize?: number;
+    /// Px, 0 to 24 (default 8), and the corner radius, 0 to 32 (default 8).
+    padding?: number;
+    radius?: number;
+    /// The card's own background, and the one behind a hovered button.
+    background?: string;
+    hoverBackground?: string;
+    /// The plain progress bar's fill and the active buttons' color.
+    accent?: string;
   }
 
   interface UserPanelButton {
@@ -1962,6 +2023,21 @@ declare namespace Phoenix {
       fullProfile?: "badges" | "name";
       render(ctx: { userId: string }): ProfileBadgeDecoration | ProfileBadgeDecoration[];
     }): Remover;
+    /// Recolors text Discord paints under an element whose ID matches `match` (a string is an
+    /// exact ID), by the number that ends that ID (`id: "suffix"`, the only kind): `set` takes
+    /// that number (a user id for `user-mention:<id>`, `reactor-…-<id>`, `voter-<id>`) to a
+    /// 32-bit ARGB color, the text keeping its own alpha. `inner` picks the text: `"own"` (the
+    /// default) only text with no named ID between it and the match, `"any"` everything under
+    /// it, or a `NodeMatch` the deepest named ID over the text must match. `{ primary,
+    /// secondary }` draws `primary` alone for now (no gradient yet). Icons, emoji and images
+    /// keep their colors. The ID names are Discord's and may change in a build; DevTools
+    /// Elements shows them. Desktop Phoenix only; where the element hooks were not found the
+    /// handle does nothing. Costs nothing while no table has a color.
+    addTextRecolor?(options: {
+      match: NodeMatch;
+      id?: "suffix";
+      inner?: "own" | "any" | NodeMatch;
+    }): TextRecolor;
     /// Gives `userId` these badges on their profile (the popout and the full profile), after
     /// Discord's own and FourCord's, replacing what this plugin set for them before; `null`
     /// or an empty list takes them away. Like Vencord's badge API, `description` is the tooltip.
@@ -2159,6 +2235,11 @@ declare namespace Phoenix {
     /// guild AFK move and disconnect (`"guildAfk"`) until the returned function runs. Desktop
     /// only.
     disableCallIdle?(timer: "dmCall" | "guildAfk"): Remover;
+    /// Skips one of Discord's link checks until the returned function runs: `"domain"` trusts
+    /// every web link's domain, so no "Leaving Discord" dialog asks first (protocol links and
+    /// blocked domains keep their checks), and `"file"` stops the "Potentially Dangerous
+    /// Download" warning for links to files that can run code. Desktop only.
+    alwaysTrust?(kind: "domain" | "file"): Remover;
     /// Works around a Discord bug where, during a call, switching to the minimized window from the
     /// taskbar or Alt+Tab makes it foreground but leaves it minimized: the main window is restored
     /// when that happens, and the Windows "ding" COM plays for input it discards while the voice

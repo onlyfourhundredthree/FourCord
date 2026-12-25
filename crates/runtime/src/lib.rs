@@ -450,6 +450,15 @@ pub enum Control {
       chosen:  Vec<String>,
    },
    Number(f64),
+   /// A number from `min` to `max` in steps of `step`, `value` already clamped
+   /// and snapped. `markers` are the values ticked under the track.
+   Slider {
+      min:     f64,
+      max:     f64,
+      step:    f64,
+      markers: Vec<f64>,
+      value:   f64,
+   },
    Button,
    Notice {
       danger: bool,
@@ -462,7 +471,34 @@ pub enum Control {
    },
 }
 
+/// The most stops a slider offers as a list, for builds without a native one.
+const MAX_STOPS: u16 = 201;
+
 impl Control {
+   /// A slider's values as select options, for where no native slider is
+   /// drawn. Empty for every other control.
+   #[must_use]
+   pub fn stops(&self) -> Vec<Choice> {
+      let Self::Slider { min, max, step, .. } = self else {
+         return Vec::new();
+      };
+      (0..MAX_STOPS)
+         .map(|at| js::snap_slider(f64::from(at).mul_add(*step, *min), *min, *max, *step))
+         .scan(f64::NEG_INFINITY, |last, value| {
+            // Past the end the snapped value stops growing.
+            let fresh = value > *last;
+            *last = value;
+            fresh.then_some(value)
+         })
+         .map(|value| {
+            Choice {
+               value: value.to_string(),
+               label: value.to_string(),
+            }
+         })
+         .collect()
+   }
+
    /// What picking option `option` sets, a select's value or a multiselect's
    /// choices with that option toggled.
    #[must_use]
@@ -481,6 +517,10 @@ impl Control {
                .map(|choice| choice.value.clone())
                .collect();
             Some(Chosen::List(next))
+         },
+         Self::Slider { .. } => {
+            let stop = self.stops().into_iter().nth(option)?;
+            stop.value.parse().ok().map(Chosen::Number)
          },
          Self::Switch(_)
          | Self::Text(_)

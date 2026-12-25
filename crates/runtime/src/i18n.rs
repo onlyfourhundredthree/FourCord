@@ -181,6 +181,7 @@ const ENGLISH_PAIRS: &[(&str, &str)] = &[
    ("İlişki Bildirici", "RelationshipNotifier"),
    ("Platform Göstergeleri", "PlatformIndicators"),
    ("Rolleri Her Zaman Genişlet", "AlwaysExpandRoles"),
+   ("Her Zaman Güven", "AlwaysTrust"),
    ("Karakter Sayacı", "CharacterCounter"),
    ("Dosya İçeriğini Kopyala", "CopyFileContents"),
    ("Arama Boşta Kalmayı Kapat", "DisableCallIdle"),

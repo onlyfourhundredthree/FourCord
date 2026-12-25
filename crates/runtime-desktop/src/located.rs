@@ -386,6 +386,8 @@ pub static BUILTIN_SECTIONS: Locator<BuiltinSections> =
    });
 pub static GUILD_AFK: Locator<GuildAfk> =
    Locator::new("call_idle::guild_afk", |ix| call_idle::guild_afk(ix));
+pub static LINKS: Locator<locate::links::Links> =
+   Locator::new("links::links", |ix| locate::links::links(ix));
 pub static VIEWS: Locator<Views> = Locator::new("views::views", |ix| views::views(ix));
 pub static PANE_COMMANDS: Locator<PaneCommands> =
    Locator::new("chat::pane_commands", |ix| chat::pane_commands(ix));
