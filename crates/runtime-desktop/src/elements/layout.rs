@@ -1029,8 +1029,9 @@ struct Around {
 }
 
 /// Where the profile sections go: right after the role list's host among
-/// its parent's children, the parent known by its window, ID stack length
-/// and path as its layout begins, and by its children's count.
+/// its parent's children (after the last child of a container around it,
+/// for a host laying out one row), the parent known by its window, ID stack
+/// length and path as its layout begins, and by its children's count.
 #[derive(Clone, Copy)]
 struct RolesPlace {
    window: usize,
@@ -1152,8 +1153,9 @@ unsafe fn sections_inside(div: *mut u8, misses: u32) {
 /// users' alike. Notes its place among the children of the `Div` around it,
 /// where [`roles_parent`] puts the sections next frame, right after it.
 /// Where that place can't be told (the host a component rendered), the
-/// sections go last inside the host. Whether it is the host, so the
-/// containers inside it are not.
+/// sections go last inside the host. A host laying out one row, a role's
+/// own, gets none of that: [`roles_row`] places them instead. Whether it is
+/// the host, so the containers inside it are not.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
@@ -1183,6 +1185,12 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
       })
       .ok()
       .flatten();
+   // SAFETY: the live `Div` being laid out.
+   if unsafe { is_one_row(found, div) } {
+      // SAFETY: called as `div` lays out, inside the `Div`s on `AROUND`.
+      unsafe { roles_row(found, window, &stack, at) };
+      return true;
+   }
    let place = parent.and_then(|parent| {
       // SAFETY: the `Div` around this one, whose layout is under way and
       // which reads its children without changing them.
@@ -1201,18 +1209,7 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
    let logged = LOGGED.load(Ordering::Relaxed) < 4;
    let mut said = None;
    if let Some(place) = place {
-      let kept = ROLES_SLOT
-         .try_with(|slot| {
-            let other = slot.get().filter(|old| {
-               (old.window, old.len, old.path) != (place.window, place.len, place.path)
-                  && old.seen.elapsed() < ROLES_HELD
-            });
-            if other.is_none() {
-               slot.set(Some(place));
-            }
-            other.is_none()
-         })
-         .unwrap_or(false);
+      let kept = hold_place(place);
       let inserted = parent.is_some_and(|parent| parent.inserted);
       // Frames in a row the sibling insert did not happen in: past a few,
       // the sections go last inside the host, so they never stay away.
@@ -1262,6 +1259,158 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
    true
 }
 
+/// Notes `place` as where the profile sections go, unless another profile's
+/// role list, laid out within [`ROLES_HELD`], has them. Whether it was noted.
+fn hold_place(place: RolesPlace) -> bool {
+   ROLES_SLOT
+      .try_with(|slot| {
+         let other = slot.get().filter(|old| {
+            (old.window, old.len, old.path) != (place.window, place.len, place.path)
+               && old.seen.elapsed() < ROLES_HELD
+         });
+         if other.is_none() {
+            slot.set(Some(place));
+         }
+         other.is_none()
+      })
+      .unwrap_or(false)
+}
+
+/// GPUI's `Display::Flex`, a `StyleRefinement`'s `Option<Display>` byte:
+/// `Block`, `Flex`, `Grid`, `None`, then the niche of none set.
+const DISPLAY_FLEX: u8 = 1;
+/// `FlexDirection::Row` and `RowReverse` in Taffy's order, which GPUI's copy
+/// keeps (`row`, `column`, `row-reverse`, `column-reverse`, as the theme
+/// parser writes them and the `flex_col` builder stores `1`), and none set.
+const DIRECTION_ROW: u8 = 0;
+const DIRECTION_ROW_REVERSE: u8 = 2;
+const DIRECTION_UNSET: u8 = 4;
+/// `FlexWrap::NoWrap` (then `Wrap`, `WrapReverse`), and none set.
+const WRAP_NONE: u8 = 0;
+const WRAP_UNSET: u8 = 3;
+
+/// Whether a `Div` whose style has `display`, `direction` and `wrap` (each
+/// `Option<enum>` byte, none where unread) lays out its children in one row,
+/// as `h_flex` does: one taller than the row sits beside the others, centered
+/// on it, and spills over what is above and below. A byte no build writes is
+/// no row, nor is an unread one.
+const fn lays_out_one_row(display: Option<u8>, direction: Option<u8>, wrap: Option<u8>) -> bool {
+   matches!(display, Some(DISPLAY_FLEX))
+      && matches!(direction, Some(DIRECTION_ROW | DIRECTION_ROW_REVERSE | DIRECTION_UNSET))
+      && matches!(wrap, Some(WRAP_NONE | WRAP_UNSET))
+}
+
+/// Whether the live `Div` at `div` lays out one row ([`lays_out_one_row`])
+/// by its base style; not where that style can't be read.
+///
+/// # Safety
+/// `div` is a live `Div`, laying out or about to.
+unsafe fn is_one_row(found: &Found, div: *mut u8) -> bool {
+   // SAFETY: as `style` reads it, the base style box of the `Div`.
+   let boxed = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      if interactivity.is_null() {
+         return false;
+      }
+      Boxed::open(interactivity.add(found.styles.style).cast::<*mut u8>().read_unaligned(), found)
+   };
+   boxed.is_some_and(|Boxed { style, .. }| {
+      lays_out_one_row(
+         style.byte_at(style.at.display),
+         style.byte_at(style.at.flex_direction),
+         style.byte_at(style.at.flex_wrap),
+      )
+   })
+}
+
+/// The innermost of `around`, `(ID stack length as its layout began, whether
+/// it lays out one row)` outermost first, that is no row and lays out under
+/// at least the first `at` entries of the stack: at or inside the parent of
+/// the role list host's entry `at`, never above it.
+fn container_for(around: &[(usize, bool)], at: usize) -> Option<usize> {
+   around.iter().rposition(|&(len, one_row)| !one_row && len >= at)
+}
+
+/// [`roles_list`] for a host laying out one row ([`is_one_row`]), a role's
+/// own (the editable list's `pb-role-` rows) rather than the list: sections
+/// inside it or beside it in that row squeeze the role and spill over the
+/// cards above and below. Notes the end of the innermost container around it
+/// that is no row ([`container_for`]) instead, where [`roles_parent`] puts
+/// them next frame; with none, none are drawn.
+///
+/// # Safety
+/// Called from [`roles_list`] as a `Div` lays out in `window`, whose ID stack
+/// is `stack`, the host's entry at `at`: [`AROUND`] holds the live `Div`s
+/// whose layout is under way around it.
+unsafe fn roles_row(found: &Found, window: usize, stack: &Stack<'_>, at: usize) {
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
+   let container = AROUND
+      .try_with(|around| {
+         let mut around = around.try_borrow_mut().ok()?;
+         // Only those it can pick are read.
+         let rows = around
+            .iter()
+            .map(|entry| {
+               // SAFETY: a `Div` around the one laying out, whose layout is
+               // under way, as the caller says.
+               (entry.len, entry.len >= at && unsafe { is_one_row(found, entry.div as *mut u8) })
+            })
+            .collect::<Vec<_>>();
+         let entry = &mut around[container_for(&rows, at)?];
+         // The role list lays out inside it: its insert is this profile's,
+         // which `Leave` must not take back.
+         entry.hosted = true;
+         Some(*entry)
+      })
+      .ok()
+      .flatten();
+   let place = container.and_then(|entry| {
+      // SAFETY: a `Div` around this one, whose layout is under way and which
+      // reads its children without changing them.
+      let children = unsafe { crate::views::children(entry.div as *mut u8) }?;
+      let count = children.len().checked_sub(usize::from(entry.inserted))?;
+      Some(RolesPlace {
+         window,
+         len: entry.len,
+         path: path_hash_to(stack, entry.len),
+         count,
+         // After the last: `roles_parent` puts them at its end.
+         index: count.checked_sub(1)?,
+         seen: Instant::now(),
+      })
+   });
+   let logged = LOGGED.load(Ordering::Relaxed) < 4;
+   let said = place.map_or_else(
+      || logged.then(|| "and no container around it takes them, so none are drawn".to_owned()),
+      |place| {
+         let kept = hold_place(place);
+         let inserted = container.is_some_and(|entry| entry.inserted);
+         // Counted as for a host's parent, but never answered by going
+         // inside the row, where they would sit beside the role again.
+         let misses = roles_misses((place.window, place.len, place.path), inserted);
+         (logged && !inserted).then(|| {
+            if kept {
+               format!(
+                  "so sections go last inside the container at ID stack {}, after its {} children \
+                   ({misses} frame(s) without them)",
+                  place.len, place.count
+               )
+            } else {
+               "so sections go nowhere, another profile's role list has them".to_owned()
+            }
+         })
+      },
+   );
+   if let Some(said) = said {
+      LOGGED.fetch_add(1, Ordering::Relaxed);
+      log::info!(
+         target: SECTIONS_LOG,
+         "profile sections: the role list host under {} is one row (a role's own), {said}",
+         describe(stack)
+      );
+   }
+}
+
 /// Puts the profile sections right after the role list's host when `div` is
 /// the parent [`roles_list`] noted last frame, before it lays out its
 /// children, and notes it as laying out around the ones that follow. Whether
@@ -1293,6 +1442,13 @@ unsafe fn roles_parent(window: usize, div: *mut u8) -> bool {
          && slot.len == len
          && count() == Some(slot.count)
          && path_hash(&stack) == slot.path
+         // Once a container around this one took them this frame, an ID-less
+         // `Div` inside it with the same depth, path and child count doesn't.
+         && !AROUND
+            .try_with(|around| {
+               around.try_borrow().is_ok_and(|around| around.iter().any(|entry| entry.inserted))
+            })
+            .unwrap_or(false)
          && crate::profile_section::element().is_some_and(|sections| {
             // SAFETY: the live `Div` being laid out, before it lays out its
             // children, nothing else touching them.
@@ -2603,6 +2759,56 @@ mod tests {
       let [hue, saturation, lightness, alpha] = color_to_hsla(blue, None);
       assert_eq!(boxed.style.solid(), Some([hue, saturation, lightness, 0.5 * alpha]));
       assert_eq!(bytes[0x78], 4);
+   }
+
+   /// A one-byte field reads as it is, and none past the refinement's end.
+   #[test]
+   fn a_style_byte_reads_inside_the_refinement_only() {
+      let at = offsets();
+      let mut bytes = [0_u8; 0x100];
+      bytes[0x78] = 4;
+      bytes[0xFF] = 7;
+      // SAFETY: a buffer of `at.bytes` bytes.
+      let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
+      assert_eq!(style.byte_at(0x78), Some(4));
+      assert_eq!(style.byte_at(at.bytes - 1), Some(7));
+      assert_eq!(style.byte_at(at.bytes), None);
+   }
+
+   /// `h_flex` (flex, a row, no wrap, set or not) lays out one row; a
+   /// wrapping list, a column, a block, grid, hidden or unset display, an
+   /// unread byte and one no build writes do not.
+   #[test]
+   fn only_an_unwrapped_flex_row_is_one_row() {
+      let flex = |direction, wrap| lays_out_one_row(Some(1), direction, wrap);
+      assert!(flex(Some(0), Some(0)), "h_flex");
+      assert!(flex(Some(4), Some(3)), "flex alone");
+      assert!(flex(Some(2), Some(0)), "row-reverse");
+      assert!(!flex(Some(0), Some(1)), "flex_wrap");
+      assert!(!flex(Some(0), Some(2)), "wrap-reverse");
+      assert!(!flex(Some(1), Some(0)), "column");
+      assert!(!flex(Some(3), Some(0)), "column-reverse");
+      for display in [0, 2, 3, 4, 0x7F] {
+         assert!(!lays_out_one_row(Some(display), Some(0), Some(0)), "display {display}");
+      }
+      assert!(!flex(Some(5), Some(0)), "odd direction");
+      assert!(!flex(Some(0), Some(4)), "odd wrap");
+      assert!(!lays_out_one_row(None, Some(0), Some(0)), "unread display");
+      assert!(!flex(None, Some(0)), "unread direction");
+      assert!(!flex(Some(0), None), "unread wrap");
+   }
+
+   /// Around a role's row, the sections go in the innermost container that is
+   /// no row and lays out at or inside the host entry's parent, else nowhere.
+   #[test]
+   fn a_role_rows_sections_go_in_the_innermost_container_around_it() {
+      // The host's entry at 5: `profile-body` (5), the list (7), the row (8).
+      assert_eq!(container_for(&[(2, false), (5, false), (7, false), (8, true)], 5), Some(2));
+      assert_eq!(container_for(&[(2, false), (5, false), (7, true), (8, true)], 5), Some(1));
+      assert_eq!(container_for(&[(2, false), (6, false), (6, true)], 5), Some(1));
+      assert_eq!(container_for(&[(2, false), (4, false), (7, true)], 5), None, "above the parent");
+      assert_eq!(container_for(&[(5, true), (7, true)], 5), None, "all rows");
+      assert_eq!(container_for(&[], 5), None);
    }
 
    /// With nothing in effect, a hook calls its original once with every

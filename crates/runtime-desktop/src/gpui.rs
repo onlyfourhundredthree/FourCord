@@ -1083,6 +1083,14 @@ impl Style {
          .then(|| unsafe { self.ptr.add(field).cast::<u64>().read_unaligned() })
    }
 
+   /// The one-byte enum field [`Self::set`] writes, as it is, or none past the
+   /// refinement's end.
+   pub fn byte_at(&self, field: usize) -> Option<u8> {
+      // SAFETY: as `put`: the read is inside the live `StyleRefinement` of
+      // `at.bytes` bytes.
+      (field < self.at.bytes).then(|| unsafe { self.ptr.add(field).read() })
+   }
+
    pub fn lengths(&self, fields: &[usize], value: u64) {
       for &field in fields {
          self.length(field, value);
