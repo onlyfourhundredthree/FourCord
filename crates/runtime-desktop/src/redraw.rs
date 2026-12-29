@@ -99,6 +99,9 @@ pub enum Target {
    Settings,
    /// The view the user area's plugin panels draw in.
    UserPanel,
+   /// The view a profile's role list lays out in, which its plugin sections
+   /// draw in.
+   ProfileSections,
    Overlays,
 }
 

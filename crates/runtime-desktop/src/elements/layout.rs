@@ -1176,6 +1176,16 @@ unsafe fn roles_list(window: usize, div: *mut u8) -> bool {
    let Some(at) = claim_by(&ROLES_CLAIM, window, &stack, crate::profile_section::is_roles_host) else {
       return false;
    };
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   // SAFETY: GPUI's UI thread lays `div` out in the live `window`, whose
+   // render stack tops with the view the role list draws in, the one a fold
+   // or a plugin's answer notifies.
+   unsafe {
+      crate::redraw::capture(
+         crate::redraw::Target::ProfileSections,
+         ptr::with_exposed_provenance_mut(window),
+      );
+   }
    let parent = AROUND
       .try_with(|around| {
          let mut around = around.try_borrow_mut().ok()?;

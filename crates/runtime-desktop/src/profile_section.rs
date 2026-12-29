@@ -148,6 +148,17 @@ pub fn clear(user: Option<u64>) {
       None => cache.clear(),
    }
    drop(cache);
+   redraw();
+}
+
+/// Notifies the view the role list lays out in, then forces a frame. A forced
+/// frame alone re-renders no cached view nobody notified, so a fold or a
+/// plugin's answer waited for an unrelated notify, as the user panels' presses
+/// did (`user_panel::redraw_panels`). Both reach GPUI's UI thread in that
+/// order, so the frame finds the view dirty.
+fn redraw() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   let _ = crate::redraw::invalidate(&[crate::redraw::Target::ProfileSections]);
    crate::accessories::invalidate_discord_windows();
 }
 
@@ -169,7 +180,7 @@ pub fn store(key: Key, id: u64, section: Option<Section>, generation: u64) {
    }
    drop(cache);
    if current() == Some(key) {
-      crate::accessories::invalidate_discord_windows();
+      redraw();
    }
 }
 
@@ -296,7 +307,7 @@ unsafe fn title_press(
       }
       let id = data as u64;
       let folded = toggle(id);
-      crate::accessories::invalidate_discord_windows();
+      redraw();
       if let Some(tx) = worker() {
          let _ = tx.send(Job::Toggled(id, folded));
       }
